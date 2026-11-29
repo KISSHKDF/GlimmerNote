@@ -1,6 +1,6 @@
 {
  "chunk-roundtrip.cjs": 25,
- "e2e-ui.mjs": 69,
+ "e2e-ui.mjs": 73,
  "e2e-writepath.cjs": 0,
  "fixtures-smoke.cjs": 15,
  "gates-contract.mjs": 8,
@@ -41,7 +41,7 @@
  "neg-libfind-convergence.cjs": 13,
  "neg-lock-migration-and-cache.cjs": 25,
  "neg-lock-reclaim-race.cjs": 17,
- "neg-mark-review-gates.cjs": 67,
+ "neg-mark-review-gates.cjs": 69,
  "neg-meta-escape.cjs": 7,
  "neg-orig-address-verify.cjs": 22,
  "neg-orig-backup-fallback.cjs": 19,
@@ -64,7 +64,7 @@
  "neg-parent-report.cjs": 26,
  "neg-path-rewrite.cjs": 32,
  "neg-pending-answer-visible.cjs": 29,
- "neg-conflict-bridge.cjs": 15,
+ "neg-conflict-bridge.cjs": 16,
  "neg-pending-dupid-resolve.mjs": 14,
  "neg-pending-gate-parity.mjs": 13,
  "neg-pending-reply-cases.cjs": 55,
@@ -165,5 +165,7 @@
  "neg-print-preview-close-latency.cjs": 20,
  "neg-split-contamination.cjs": 15,
  "neg-record-extra-sections.cjs": 25,
- "neg-open-subjective-gate.cjs": 30
+ "neg-open-subjective-gate.cjs": 30,
+ "neg-ink-conflict-false-positive.cjs": 40,
+ "e2e-pending-conflict-ruling.mjs": 8
 }

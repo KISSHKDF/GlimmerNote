@@ -27,7 +27,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { libraryRoot, toolPath } from './_库根.mjs';
-import { readJsonStrict, writeJsonAtomic, acquireLibLock, openTransaction } from './_安全写.mjs';
+import { readJsonStrict, writeJsonAtomic, acquireLibLock, openTransaction, writeIndexGuarded } from './_安全写.mjs';
 import { procPath } from './_过程目录.mjs';
 import { parseArgs, COMMON_VALUE_FLAGS } from './_参数.mjs';
 import { extractJsonText } from './_配方.mjs';
@@ -35,6 +35,7 @@ import { slotCount } from './_空位.mjs';
 import { displaySize } from './_图尺寸.mjs';
 import { resolveByPath } from './_原图寻址.mjs';
 import { judgeOpenSubjective } from './_主观题.mjs';
+import { isRealInkConflict, normInk } from './_红字冲突.mjs';
 /* ★ 2026-11-12（审计 F03）：判据⑦「该画线却没画线」的语境判定**唯一真源是 `_划线.mjs`**
    （零副作用模块）。此前这里是**逐字抄的第二份**（3 个正则 + `mentionsUnderlineSense`），
    而测试只覆盖门禁侧 ⇒ 两处一旦分叉：要么把好题拒收（入库侧），要么放过废题（门禁侧），**且测试全绿**。
@@ -81,9 +82,13 @@ function testPrelockHook() {
 }
 /** 文件是否存在且是普通文件（改卡动作找原图时用） */
 const isFile = p => { try { return fs.statSync(p).isFile(); } catch { return false; } };
-/** 红色批注与采用答案是否冲突（去空白、全半角归一后比；没写 ⇒ 不算冲突） */
-const normAns = v => String(v || '').normalize('NFKC').replace(/\s+/g, '');
-const teacherConflictOf = c => typeof c.teacherAnswer === 'string' && c.teacherAnswer.trim() !== '' && normAns(c.teacherAnswer) !== normAns(c.answer);
+/** 红色批注与采用答案是否冲突（**唯一判据在 `_红字冲突.mjs`**，此处只做转发）
+ *  ★ 2026-11-29（真实假阳性风暴，用户报障）：原判据是 `normAns(红字) !== normAns(答案)` 纯字面不等，
+ *    而 `teacherAnswer` 的契约是「**红色批注的原文**」—— 红笔在卷面上本来就可以写
+ *    「划了一道线」（没有答案主张）或「y<−2」（答案的一个片段）⇒ 字面不等 ⇒ 每张都挂假异议。
+ *    实测真库 10 条待办里 10 条全是这类假阳性 ⇒ 工作台变成"10 条要人裁决的噪音"。
+ *    修法：真冲突只有一个形态 —— **红字提出了一个与采用答案不同的答案主张**。 */
+const teacherConflictOf = c => isRealInkConflict(c);
 
 /* ★ 2026-11-07（红字归属，用户裁定）：**卷面上的红字不一定是老师批的** ——
  * 可能是孩子自己订正的、家长订改的、同学互批的。红字**单独不能当权威答案**。
@@ -979,11 +984,49 @@ function cmdFix() {
        不许默默沿用旧归属（红字内容变了，归属可能也变了）。 */
     it.inkAttribution = typeof c.inkAttribution === 'string' ? c.inkAttribution
       : (typeof c.teacherAnswer === 'string' && c.teacherAnswer.trim() !== '' ? '未确认' : (it.inkAttribution || ''));
-    it.teacherConflict = teacherConflictOf(c) ? { teacher: c.teacherAnswer, adopted: c.answer || '', source: c.answerSource, note: String(c.notes || '').slice(0, 300), at: today() } : null;
+    /* ★ 2026-11-29（真实分叉，用户报障）：**改卡不许抹掉已裁决的记录**。
+       修前（无条件重置）：`it.teacherConflict = teacherConflictOf(c) ? {...} : null`
+       ⇒ 只要本次改卡的 cards.json 里**没带**红字（或带了但字面不等），整条 teacherConflict
+       就被置成 null —— 包括**已经裁决过的**那一份（`resolvedAt`/`resolvedAs`/`resolvedNote` 全丢）。
+       而卡面 md 是**另一个文件**、不受影响 ⇒ 于是出现「卡面写着 ✔ 已裁决，索引却显示未裁决」
+       ⇒ 异议桥把它重新派生成待办 ⇒ 用户看到一条"早就裁过却又冒出来"的待办（实测 6 条）。
+       修法（分三种情形，逐条说清）：
+         ① 本次改卡**产生了新冲突**（红字与新答案真冲突）⇒ 挂**新的**冲突对象，
+            但若**旧冲突已裁决**，把裁决痕迹（resolvedAt/resolvedAs/resolvedNote）**继承**过去
+            —— 因为裁决针对的是"红字 vs 当时那个答案"，而改卡若没动红字内容，裁决依然成立。
+         ② 本次改卡**没产生冲突**（红字没变、或红字只是描述/答案片段）⇒ **保留原冲突对象**
+            （含裁决痕迹），不再置 null。
+         ③ 改卡**明确换掉了红字**（本次给了不同的 teacherAnswer）⇒ 旧裁决针对的是旧红字，
+            **裁决失效**，重置为新冲突（未裁决）——这是唯一允许清掉裁决痕迹的情形。 */
+    const prevConflict = (it.teacherConflict && typeof it.teacherConflict === 'object') ? it.teacherConflict : null;
+    const inkChanged = c.teacherAnswer !== undefined && normInk(c.teacherAnswer) !== normInk(it.teacherAnswer);
+    if (teacherConflictOf(c)) {
+      const nc = { teacher: c.teacherAnswer, adopted: c.answer || '', source: c.answerSource, note: String(c.notes || '').slice(0, 300), at: today() };
+      if (prevConflict && prevConflict.resolvedAt && !inkChanged) {
+        /* ① 红字没变 ⇒ 原裁决继续有效（继承留痕） */
+        nc.resolvedAt = prevConflict.resolvedAt;
+        nc.resolvedAs = prevConflict.resolvedAs;
+        nc.resolvedNote = prevConflict.resolvedNote;
+      }
+      it.teacherConflict = nc;
+    } else if (inkChanged) {
+      /* ③ 红字换了 ⇒ 旧裁决针对旧红字，失效 */
+      it.teacherConflict = null;
+    } else {
+      /* ② 没换红字且当前不冲突 ⇒ 原样保留（含裁决痕迹），绝不置 null */
+      it.teacherConflict = prevConflict;
+    }
     if (cropped) it.hasImage = true;
     else if (cropBlank) it.hasImage = false;
     hit.j.updatedAt = today();
-    tx.writeJson(hit.idxFile, hit.j, { backup: !DRY, newline: true });
+    /* ★ 2026-11-29：走**索引写守卫**（裁决痕迹单调性保护）。
+       这条路径正是 2026-11-28 抹掉 E0080~E0085 裁决痕迹的元凶（改卡无条件重置 teacherConflict）。
+       现在上面那三情形已把痕迹保住，守卫是**第二道防线**：万一将来又有别的写法漏了，
+       它会**响亮拒绝写入**而不是静默丢字段。 */
+    writeIndexGuarded(hit.idxFile, hit.j, {
+      write: (f, o) => tx.writeJson(f, o, { backup: !DRY, newline: true }),
+      label: '_录题入库 改卡 ' + cardId,
+    });
 
     /* ④e 配图登记（如实登记，见入库器里同一段注释的说明）：
      *   修卡时配图状态可能变了（重裁了图 / 撤了空图 / 补裁了题图），登记必须跟着改，

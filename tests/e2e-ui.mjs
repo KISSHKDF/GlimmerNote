@@ -6,6 +6,7 @@
 /* 本文件是 .mjs（ESM）⇒ 必须用 import，不能用 require（否则报
    "require is not defined in ES module scope"。2026-10-12 踩过一次。） */
 import path from 'path';
+import os from 'os';
 import { fileURLToPath } from 'url';
 const __dirname_ = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname_, '..');   // 2026-10-12：原写死真库绝对路径，改为自推导
@@ -124,6 +125,75 @@ const S = (name, why) => { skipped++; P('[SKIP]' + name + '  → ' + why); };
     process.exit(2);
   }
 
+  /* ★ 2026-11-29：自造一条**非派生**的待办样本（跑前造、跑完删）。
+     起因：下面两组断言（灯箱办结流 / 证据图全量加载）都**隐式依赖"台账里至少有一条
+       带证据图的未办结待办"**；真库待办清零后它们只能 SKIP ⇒ 断言数下降 ⇒
+       门禁的断言数对账 fail-closed 判红（2026-11-29 实测：e2e-ui 69 → 68）。
+     ⇒ 这组断言自己准备样本，不再依赖真库状态。
+     ⚠ 样本用**工具**造（`_待确认.mjs 加`）与删（`删`：仅限未确认且无答案），
+       走的正是用户界面那条路径 ⇒ 顺带证明那条路径可用。
+     ⚠ 收尾一定删掉（见文末 cleanup）——否则污染用户台账。 */
+  const SAMPLE = { id: '', made: false };
+  {
+    /* 样本要带**证据图**（灯箱与证据图两组断言都要图）。
+       ⚠ 图路径**从界面里问**（页面知道壳自己的库根与相对路径），不去猜盘上目录：
+         壳可能跑在**副本**上（真库是冻结区时 launch-dev 会自建副本），
+         而副本的目录层级/学生名都可能与真库不同 ⇒ 盘上扫出来的那张图在壳的库里**不存在**。 */
+    /* 取一张卡的**裁图**路径（相对库根）：状态包里的 `img` 字段就是它（URL 编码形态）。
+       ⚠ 要 decodeURIComponent —— 待办的 --evidence 收的是**未编码**相对路径。
+       ⚠ 路径从**界面**拿（页面知道壳自己的库根与卡片结构），不去猜盘上目录：
+         壳可能跑在副本上（真库是冻结区时 launch-dev 会自建副本）。 */
+    const evInfo = await cdp.evalJs(`(function(){
+      try {
+        var cards = (window.CTB && CTB.model && CTB.model.cards) ? CTB.model.cards : [];
+        for (var i = 0; i < cards.length; i++) {
+          var c = cards[i];
+          var cd = (c && c.card) ? c.card : null;
+          if (!cd || !cd.img) continue;
+          var rel = '';
+          try { rel = decodeURIComponent(String(cd.img)); } catch (e) { rel = String(cd.img); }
+          rel = rel.split('\\\\').join('/');
+          return JSON.stringify({ img: rel, stu: String(c.kid || ''), subj: String(c.subject || '') });
+        }
+        return "";
+      } catch (e) { return ""; }
+    })()`);
+    let ev = '', evStu = '', evSubj = '';
+    try { const j = JSON.parse(evInfo || '{}'); ev = String(j.img || ''); evStu = String(j.stu || ''); evSubj = String(j.subj || ''); } catch (e) { }
+    if (ev) {
+      /* 借壳的 pendingAdd 通道造（界面那条路）——比命令行更贴近用户操作 */
+      /* ⚠ 必须在**同一次调用**里把 pendingAdd 返回的 state 应用进模型：
+         壳的 pendingAdd 会返回刷新后的状态包，但它**不替页面**调 applyState
+         ⇒ 不应用的话界面还停在旧状态（实测：样本建了，界面却报"未办结待办 0 条"）。 */
+      const added = await cdp.evalJs(`CTB.host.pendingAdd({
+        student: ${JSON.stringify(evStu)},
+        subject: ${JSON.stringify(evSubj || '数学')}, card: '', kind: '卷面辨认', ask: '原卷',
+        q: 'E2E 样本：这条卷面红字写的是什么？（界面回归自造，跑完即删）',
+        detail: 'E2E 样本（界面回归自造）', source: 'E2E 样本',
+        evidence: ${JSON.stringify(ev)}
+      }).then(function(r){
+        try { if (r && r.state && window.CTB && CTB.model && CTB.model.applyState) CTB.model.applyState(r.state); } catch(e) {}
+        return r;
+      }).catch(e=>({err:String(e&&e.message||e)}))`);
+      SAMPLE.made = !!(added && added.newId);
+      SAMPLE.id = (added && added.newId) || '';
+      if (SAMPLE.made) {
+        await sleep(1200);
+        await cdp.evalJs(`CTB.shell.route('pending')`);
+        await sleep(600);
+        const nOpen = await cdp.evalJs(`(function(){
+          var m = (window.CTB && CTB.model && CTB.model.pendingOpen) ? CTB.model.pendingOpen().length : -1;
+          return m;
+        })()`);
+        P('  · 已自造 E2E 样本待办：' + SAMPLE.id + '（证据图 ' + ev + '；界面未办结数 ' + nOpen + '）');
+      } else {
+        P('  · 自造样本失败（' + JSON.stringify(added).slice(0, 120) + '）⇒ 灯箱/证据图两组将 SKIP');
+      }
+    } else {
+      P('  · 卡片上没有现成的证据图字段 ⇒ 无法自造带图样本 ⇒ 灯箱/证据图两组将 SKIP');
+    }
+  }
+
   A('通道=shell（桌面壳直连）', await cdp.evalJs(`CTB.host.mode`) === 'shell', await cdp.evalJs(`CTB.host.mode`));
   // rc.5：用户状态保护——测试会动篮子/主题/筛选，开局快照、收尾原样恢复
   const lsSnap = await cdp.evalJs(`(function(){var o={};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(/^ctb2\\./.test(k))o[k]=localStorage.getItem(k);}return JSON.stringify(o)})()`);
@@ -225,10 +295,9 @@ const S = (name, why) => { skipped++; P('[SKIP]' + name + '  → ' + why); };
     })()`));
     await cdp.evalJs(`CTB.shell.closeLightbox()`);
   } else {
-    S('待办灯箱办结流（3 条）', `没有可进灯箱的待办样本（台账里剩下的都是**派生条目**（红字异议），` +
-      `按设计不进灯箱 —— 它们的办结按钮写 T 台账、对派生条目必失败）⇒ 无样本可点。` +
-      `不是回归失败，是覆盖缺口：要用 node _待确认.mjs 加 造一条**非派生**的未确认条目再跑 quick` +
-      `（跑完记得 删/作废）。`);
+    S('待办灯箱办结流（3 条）', `没有可进灯箱的待办样本（台账里没有**带图的非派生**未办结条目：` +
+      `派生条目按设计不进灯箱——它们的办结按钮写 T 台账、对派生条目必失败）⇒ 无样本可点。` +
+      `本用例已尝试**自造样本**（走 pendingAdd 通道，见日志「已自造/自造失败」），失败时多半是库里找不到原卷截图。`);
   }
   const fakeRes = await cdp.evalJs(`CTB.host.pendingResolve([{id:'T999',action:'答',answer:'E2E 安全探针：不存在的 id，应被工具拒绝、不落库'}]).then(r=>r).catch(e=>({err:String(e&&e.message||e)}))`);
   A('pendingResolve 全链路可达且幂等（T999→missing，不崩库）', !!(fakeRes && (fakeRes.results || fakeRes.state)), JSON.stringify(fakeRes).slice(0, 200));
@@ -580,6 +649,34 @@ const S = (name, why) => { skipped++; P('[SKIP]' + name + '  → ' + why); };
   await cdp.evalJs(`(function(){var snap=${lsSnap};var keys={};for(var k in snap)keys[k]=1;for(var i=localStorage.length-1;i>=0;i--){var kk=localStorage.key(i);if(/^ctb2\\./.test(kk)&&!keys[kk])localStorage.removeItem(kk);}for(var k in snap)localStorage.setItem(k,snap[k]);})()`);
   await cdp.evalJs(`CTB.shell.route('dash')`);
   A('用户 localStorage 已恢复', await cdp.evalJs(`(function(){var snap=${lsSnap};for(var k in snap){if(localStorage.getItem(k)!==snap[k])return false}return true})()`));
+
+  /* ★ 2026-11-29：**删掉自造的样本待办**（必须删 —— 否则污染用户台账）。
+     ⚠ **库根必须从壳手里拿**，不能猜：`launch-dev.cjs` 在真库是**冻结区**时会**自建副本**
+       （真库 `GLIMMERNOTE_PROD\数据` 正是冻结区）⇒ 壳跑在**副本**上。
+       ⇒ 用 CTB_DATA=真库 去删 ⇒ "找不到 Txxx"（样本在副本里）。
+     ⇒ 权威口径 = `CTB.host.dataRoot`（壳 hello 回执里报的库根，host.js:180 存下来）。 */
+  if (SAMPLE.made && SAMPLE.id) {
+    let lib2 = '';
+    try { lib2 = String(await cdp.evalJs(`(window.CTB && CTB.host && CTB.host.dataRoot) ? CTB.host.dataRoot : ''`)) || ''; } catch (e) { }
+    if (!lib2) lib2 = process.env.CTB_DATA || (process.env.CTB_TEST_LIB || '');
+    const { execFileSync } = await import('child_process');
+    let delOk = false, delErr = '';
+    try {
+      const out = execFileSync(process.execPath, [path.join(ROOT, 'src', 'tools', '_待确认.mjs'), '删', '--id', SAMPLE.id],
+        { encoding: 'utf8', env: Object.assign({}, process.env, { CTB_DATA: lib2 }), cwd: ROOT, timeout: 120000 });
+      delOk = /已删/.test(String(out || ''));
+      if (!delOk) delErr = String(out || '').slice(0, 120);
+    } catch (e) { delErr = String((e && e.stderr || e.message || '')).slice(0, 120); }
+    A('★ 自造样本已删除（不污染用户台账）', delOk, delOk ? (SAMPLE.id + ' @ ' + lib2) : ('删除失败：' + delErr));
+    if (delOk) {
+      /* 删完刷一次状态包，让待办数回到原样（否则界面还挂着已删条目）。 */
+      try {
+        execFileSync(process.execPath, [path.join(ROOT, 'src', 'tools', '生成状态.mjs')],
+          { encoding: 'utf8', env: Object.assign({}, process.env, { CTB_DATA: lib2 }), cwd: ROOT, timeout: 300000 });
+      } catch (e) { P('  · 样本删除后刷新状态包失败：' + String(e && e.message || e).slice(0, 120)); }
+    }
+  }
+
   A('全程无 JS 异常/控制台错误', cdp.jsErrors.length === 0, cdp.jsErrors.slice(0, 5).join(' || '));
 
   cdp.close();

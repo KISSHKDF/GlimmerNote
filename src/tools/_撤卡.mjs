@@ -30,7 +30,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { libraryRoot } from './_库根.mjs';
-import { readJsonStrict, writeJsonAtomic, acquireLibLock } from './_安全写.mjs';
+import { readJsonStrict, writeJsonAtomic, acquireLibLock, writeIndexGuarded } from './_安全写.mjs';
 import { parseArgs, COMMON_VALUE_FLAGS } from './_参数.mjs';
 
 const ROOT = libraryRoot();
@@ -190,7 +190,13 @@ if (!PATCH) fs.writeFileSync(path.join(archiveAbs, '_本批说明.md'), restoreM
   const bucket = j.subjects ? j.subjects[hit.subject] : { items: j.items };
   const before = bucket.items.length;
   bucket.items = bucket.items.filter(x => x.id !== hit.item.id);
-  writeJsonAtomic(hit.idxFile, j, { backup: true });
+  /* ★ 2026-11-29：走**索引写守卫**。
+     ⚠ 撤卡是**整条移除**（不是"同卡丢字段"）⇒ 守卫不会误报（条目不在新对象里了）。
+     ⇒ 保留守卫是为了**统一入口**：将来若有别的写索引路径忘了带守卫，这里仍是一道网。 */
+  writeIndexGuarded(hit.idxFile, j, {
+    write: (f, o) => writeJsonAtomic(f, o, { backup: true }),
+    label: '_撤卡 ' + hit.item.id,
+  });
   console.log('  · 索引移除：' + hit.subject + ' ' + before + ' → ' + bucket.items.length + ' 条');
 }
 

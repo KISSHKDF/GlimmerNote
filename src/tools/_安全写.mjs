@@ -710,3 +710,94 @@ export function withLibWrite(root, label, fn, { timeoutMs } = {}) {
     release();
   }
 }
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * 索引写入口 · 裁决痕迹**单调性保护**（2026-11-29 立，取证代理建议 D）
+ *
+ * 事故原话：卡面写着「✔ 已裁决」、索引却显示「未裁决」⇒ 待办工作台把它**复活**成
+ *   一条"早就裁过、却又冒出来、而且没有裁决入口"的噪音条目。
+ * 根因：`_录题入库.mjs 改卡` **无条件重置** `it.teacherConflict = … ? {…} : null`
+ *   ⇒ 改一张卡就把**已裁决的记录整条抹掉**（含 resolvedAt/resolvedAs/resolvedNote）。
+ *
+ * 本函数是**通用解药**：所有写索引的路径都该走它。判据：
+ *   旧文件里某条目**已有** `teacherConflict.resolvedAt`，
+ *   而新对象里对应条目**没有** ⇒ **拒绝写入并报错**，
+ *   除非调用方显式声明 `{ allowDropAdjudication: true }`（并在日志留痕）。
+ * ⇒ 把"丢字段"从**静默**变成**响亮**。
+ *
+ * ⚠ 为什么默认是"拒绝"而不是"自动继承"：自动继承会**猜**调用方的意图
+ *   （是"故意推翻旧裁决"还是"手滑漏了"？）⇒ 猜错就把错的答案写进真源。
+ *   响亮拒绝 ⇒ 调用方必须明确表态。
+ *
+ * ⚠ 只看**同一张卡**（按 id 配对），不做跨卡比较；索引的两种形态
+ *   （学科级 items[] / 学生级 subjects{学科:{items[]}}）都要支持。
+ * ══════════════════════════════════════════════════════════════════════════ */
+
+/** 索引 → [{id, item}]（兼容两种形态；与各工具的 itemsOf 同口径） */
+function indexItemsOf(j) {
+  const out = [];
+  if (Array.isArray(j && j.items)) for (const it of j.items) out.push({ id: String(it && it.id || ''), item: it });
+  if (j && j.subjects && typeof j.subjects === 'object') {
+    for (const v of Object.values(j.subjects)) {
+      for (const it of (v && v.items) || []) out.push({ id: String(it && it.id || ''), item: it });
+    }
+  }
+  return out;
+}
+
+/** 这条卡有没有裁决痕迹 */
+function adjudicatedOf(it) {
+  const tc = it && it.teacherConflict;
+  return !!(tc && typeof tc === 'object' && tc.resolvedAt);
+}
+
+/**
+ * 找出"新对象丢了旧对象的裁决痕迹"的条目。
+ * @param {object} oldJson 旧索引（读自盘上）
+ * @param {object} newJson 新索引（待写）
+ * @returns {Array<{id, resolvedAt, resolvedAs}>} 丢失清单（空数组 = 没有丢）
+ */
+export function droppedAdjudications(oldJson, newJson) {
+  const oldMap = new Map(indexItemsOf(oldJson).map(x => [x.id, x.item]));
+  const dropped = [];
+  for (const { id, item } of indexItemsOf(newJson)) {
+    const o = oldMap.get(id);
+    if (!o) continue;                       // 新增卡：没有"丢"可言
+    if (!adjudicatedOf(o)) continue;        // 旧卡本来就没裁过
+    if (adjudicatedOf(item)) continue;      // 新对象仍带着裁决痕迹 ⇒ 没丢
+    dropped.push({ id, resolvedAt: o.teacherConflict.resolvedAt, resolvedAs: o.teacherConflict.resolvedAs || '' });
+  }
+  return dropped;
+}
+
+/**
+ * 写索引（**带裁决痕迹单调性保护**的唯一入口）。
+ * @param {string} file 索引文件路径
+ * @param {object} obj  新索引对象
+ * @param {object} opts
+ *   · write: 实际的写函数（tx.writeJson / writeJsonAtomic 等）——本函数不自己写盘，
+ *     只负责**校验**，这样它既能用在事务里也能用在单文件写里。
+ *   · allowDropAdjudication: true ⇒ 允许丢弃裁决痕迹（**必须在日志里留痕**）。
+ *   · label: 留痕用的调用方名字。
+ * @returns {*} write 的返回值
+ */
+export function writeIndexGuarded(file, obj, { write, allowDropAdjudication = false, label = '' } = {}) {
+  if (typeof write !== 'function') throw new Error('[索引写] 缺少 write 回调');
+  let old = null;
+  try { old = readJsonStrict(file, { label: path.basename(file) }); } catch { old = null; }
+  if (old) {
+    const dropped = droppedAdjudications(old, obj);
+    if (dropped.length) {
+      const detail = dropped.map(d => d.id + '（已裁决 ' + d.resolvedAt + (d.resolvedAs ? ' / ' + d.resolvedAs : '') + '）').join('、');
+      if (!allowDropAdjudication) {
+        throw new Error('[索引写] 拒绝写入：' + dropped.length + ' 张卡的**裁决痕迹会被丢掉** —— ' + detail +
+          '。\n  索引与卡面已因此分叉过一次（卡面写着「✔ 已裁决」、索引显示「未裁决」⇒ 待办复活成噪音）。' +
+          '\n  若确实要推翻旧裁决：请显式传 allowDropAdjudication（并在说明里写清理由）；' +
+          '\n  若只是漏带字段：把旧的 teacherConflict 带进新对象即可（改卡路径见 _录题入库.mjs 的三情形处理）。' +
+          '\n  调用方：' + (label || '(未标注)'));
+      }
+      console.error('[索引写] ⚠ 允许丢弃裁决痕迹（' + (label || '未标注') + '）：' + detail);
+    }
+  }
+  return write(file, obj);
+}

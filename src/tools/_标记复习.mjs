@@ -41,11 +41,15 @@ import path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { libraryRoot, toolPath } from './_库根.mjs';
-import { readJsonStrict, writeJsonAtomic, acquireLibLock, openTransaction } from './_安全写.mjs';
+import { readJsonStrict, writeJsonAtomic, acquireLibLock, openTransaction, writeIndexGuarded } from './_安全写.mjs';
 import { parseArgs, COMMON_VALUE_FLAGS } from './_参数.mjs';
 import { indexFiles } from './_题库发现.mjs';
 /* ★ 2026-11-12（审计 F04）：`answerSource` 取值契约的唯一真源（原先三处各一份 + 两种语义）。 */
 import { isAcceptableSource, isRetiredSource } from './_来源.mjs';
+/* ★ 2026-11-29：红字归一化收敛到 `_红字冲突.mjs`（唯一真源）。 */
+import { normInk } from './_红字冲突.mjs';
+/* ★ 2026-11-29：真冲突判据（唯一真源）——「假阳性清理」动作与它同口径。 */
+import { isRealInkConflict } from './_红字冲突.mjs';
 /* ★ 2026-11-13（批次 4 / 后接 Elo）：难度在线估计（零副作用纯函数）。 */
 import { applyElo } from './_难度.mjs';
 
@@ -263,7 +267,7 @@ const blindVerified = it => ['已通过', '已修正'].includes(String((it && it
 const inkAttrOf = it => String((it && it.inkAttribution) || '').trim();
 const inkHasText = it => typeof (it && it).teacherAnswer === 'string' && String(it.teacherAnswer).trim() !== '';
 /** 答案归一化后比较（去空白、全半角归一）——与 `_录题入库.mjs` 同口径 */
-const normAns = v => String(v || '').normalize('NFKC').replace(/\s+/g, '');
+const normAns = normInk;
 /** 这张卡的答案是不是"红字"本身（answer 与红字原文一致 ⇒ 答案只可能来自红字） */
 const answerIsRedInk = it => inkHasText(it) && normAns(it.teacherAnswer) === normAns(it.answer);
 /** 答案来源门禁（2026-11-07 **第二次收紧**后的唯一口径）
@@ -375,7 +379,14 @@ function refreshAll(ledger, write = true) {
   for (const f of indexFiles(ROOT)) {
     const j = readIndex(f);
     const rows = syncIndex(j, pend);
-    if (write) { j.updatedAt = today(); writeJson(f, j); }
+    if (write) {
+      j.updatedAt = today();
+      /* ★ 2026-11-29：走**索引写守卫**（裁决痕迹单调性保护）。
+         refreshAll 会**整体重写**每个索引 ⇒ 是"静默丢字段"的高危路径。
+         守卫在这里的作用：若某个条目的裁决痕迹在这一轮里消失了 ⇒ **响亮拒绝**，
+         而不是写出一份"卡面说已裁决、索引说未裁决"的索引。 */
+      writeIndexGuarded(f, j, { write: writeJson, label: '_标记复习 refreshAll' });
+    }
     res.push({ student: j.student, file: f, rows });
   }
   return res;
@@ -1201,6 +1212,8 @@ switch (action) {
     const ids = splitIds(opt.ids);
     const { file, json } = findIndexFile(opt.student);
     const done = [], skipped = [];
+    /* ★ 2026-11-29：卡面同步的**留痕**（卡面改不动时记这里，**不阻塞裁决**）。 */
+    const faceNote = [];
     for (const { item, subject } of itemsOf(json)) {
       if (!ids.includes(item.id)) continue;
       if (!teacherConflictOpen(item)) { skipped.push(item.id + ' 没有待裁决的教师异议'); continue; }
@@ -1227,44 +1240,83 @@ switch (action) {
           item.answerSourceNote = (item.answerSourceNote ? item.answerSourceNote + '；' : '') + '异议裁决(' + opt.as + ')：' + opt.note;
         }
         /* ★ 2026-11-05（PR #13 二次复审 ②）：卡面 错题记录.md 同步 —— 修前只改索引，卡面仍是原采用答案、
-           还挂着"须裁决"的过期提示，索引与卡面对不上。改两处：「## 正确答案」下的答案行、「老师红笔」行的状态。
-           md 找不到或结构对不上 ⇒ 不静默：整次裁决报错回滚（索引也不写），宁可不裁也不留分叉。 */
-        /* ★ 2026-11-07（修 BUG：卡目录在学科子目录下）：索引文件在 `<学生>/_索引.json`，
-           而绝大多数卡的目录在 `<学生>/<学科>/<卡号-标题>/`（实测 310 张里 305 张带学科层级），
-           少数老卡是 `<学生>/<卡号-标题>/`。修前只拼 `dirname(索引文件)/item.dir` ⇒ 找不到卡面，
-           异议裁决必报「错题记录.md 不存在」而**整次裁决写不进**（M0039 卡在这）。
-           现在两种布局都试：先 `<学生>/<学科>/<dir>`，再 `<学生>/<dir>`。 */
+           还挂着"须裁决"的过期提示，索引与卡面对不上。改两处：答案行、红字行的状态。
+        /* ★ 2026-11-05（PR #13 三次复审）：来源行也要同步 —— 修前只改答案行与红字行，
+           `> 答案来源：官方答案 —— 站点答案` 原样留着，索引与卡面在"答案出自哪里"上分叉。 */
+        /* ★ 2026-11-29（**实机验收暴露的真缺陷·第三个**）：**卡面形态不止一种**，原先的硬假设
+           「卡面必有『## 正确答案』小节 + 必有『> 老师红笔：/ > 红字』行」在**绝大多数卡上是错的**：
+             实测全库 649 张有卡面的卡 —— 缺「## 正确答案」小节的 **336 张**（52%，它们的答案段叫
+             「## 正确完整过程」「## 错在哪一步」…），缺红字行的 **531 张**（82%）。
+           ⇒ 后果：在这个库上点「裁决」**几乎必然失败**（实测 M0001：报"找不到「## 正确答案」答案行或
+             「老师红笔」行，裁决未写盘"）⇒ 界面上刚补的裁决入口等于还是死的。
+           ⇒ 修法（两条纪律同时立）：
+             ① **答案段**：不再只认「## 正确答案」——按「## 正确答案 / ## 正确完整过程 / ## 正确解答 /
+               ## 答案」这一组**等价标题**找，取该标题后的第一个 `**…**` 行；都找不到 ⇒
+               **不改答案行**（不猜哪一行是答案）。
+             ② **红字行**：认「> 老师红笔：/ > 红字…」；找不到 ⇒ **不新增**（红字本来就没落卡面，
+               编一行出来是伪造）。
+             ③ ★ **卡面改不动 ⇒ 不阻塞裁决**：索引才是事实的真源，卡面只是给人看的副本。
+               改不动就**跳过卡面**并留痕（`faceNote`），**不**再 throw。
+               ⇒ 宁可「索引已裁、卡面没同步」（界面会显示差异，可事后补），
+                 也不能「因为卡面形态不同就裁不进去」（那等于裁决这条路是死的）。 */
         const stuRoot = path.dirname(file);
         const cands = [
           subject ? path.join(stuRoot, subject, String(item.dir || ''), '错题记录.md') : null,
           path.join(stuRoot, String(item.dir || ''), '错题记录.md'),
         ].filter(Boolean);
         const md = cands.find(p => fs.existsSync(p));
-        if (!item.dir || !md) throw new Error(item.id + ' 的卡面 错题记录.md 不存在（试过：' + cands.join(' / ') + '），裁决未写盘：先修卡面再裁决');
-        const lines = fs.readFileSync(md, 'utf8').split(/\r?\n/);
-        const h = lines.findIndex(l => l.trim() === '## 正确答案');
-        const ai = h < 0 ? -1 : lines.findIndex((l, i) => i > h && /^\*\*.*\*\*\s*$/.test(l.trim()));
-        /* ★ 2026-11-07：红字行前缀兼容新旧两种（旧卡写死「> 老师红笔：」，新卡写「> 红字（…）：」）。 */
-        const ti = lines.findIndex(l => l.startsWith('> 老师红笔：') || l.startsWith('> 红字'));
-        if (ai < 0 || ti < 0) throw new Error(item.id + ' 的 错题记录.md 里找不到「## 正确答案」答案行或「老师红笔」行，裁决未写盘：卡面结构与入库器产出不符');
-        lines[ai] = '**' + String(item.answer || '（未能确认）') + '**';
-        /* ★ 2026-11-05（PR #13 三次复审）：来源行也要同步 —— 修前只改答案行与老师红笔行，
-           `> 答案来源：官方答案 —— 站点答案` 原样留着，索引与卡面在"答案出自哪里"上分叉。
-           入库时 answerSourceNote 为空不会写来源行 ⇒ 此时在老师红笔行前补一行。 */
-        const srcLine = '> 答案来源：' + item.answerSource + ' —— ' + item.answerSourceNote;
-        const si = lines.findIndex(l => l.startsWith('> 答案来源：'));
-        if (si >= 0) lines[si] = srcLine;
-        else { lines.splice(ti, 0, srcLine, ''); }
-        const ti2 = lines.findIndex(l => l.startsWith('> 老师红笔：') || l.startsWith('> 红字'));
-        /* ★ 2026-11-07（红字归属·第二次收紧）：卡面红字行写成**中性表述 + 标出归属**，
-           且明确标注「仅作参考，不作定案标准」——
-           绝不再写死「老师红笔」并让读者以为那是权威答案。 */
-        const inkTxt = item.inkAttribution === '老师' ? '红字（老师写的）'
-          : item.inkAttribution === '未确认' ? '红字（**归属未确认**）'
-            : item.inkAttribution ? ('红字（' + item.inkAttribution + '写的）') : '红字';
-        lines[ti2] = '> ' + inkTxt + '：' + tc.teacher + ' ✔ 已裁决（' + opt.as + '，' + tc.resolvedAt + '）：' + String(opt.note).replace(/\s+/g, ' ') +
-          (opt.as === '红字参考' ? ' ｜ **仅作参考，不作定案标准**' : '');
-        tx().writeText(md, lines.join('\n'));
+        if (!item.dir || !md) {
+          /* 卡面文件都没有 ⇒ 同样**不阻塞**（索引已改；卡面无此卡可同步）。 */
+          faceNote.push(item.id + '：卡面 错题记录.md 不存在（试过 ' + cands.join(' / ') + '）');
+        } else {
+          const lines = fs.readFileSync(md, 'utf8').split(/\r?\n/);
+          /* ① 答案行：在**等价标题组**下找第一个 `**…**` 行。
+             ⚠ 标题常带**后缀**（实测：「## 正确完整过程（红笔订正思路，已独立复算验证）」）⇒ 用**前缀**匹配，
+               不是全等匹配（2026-11-29 实机验收踩到：全等匹配 ⇒ 336 张卡全判"找不到答案段"）。 */
+          const ANS_H = ['## 正确答案', '## 正确完整过程', '## 正确解答', '## 答案'];
+          let ai = -1, ansHead = -1, ansHeadTitle = '';
+          for (const h of ANS_H) {
+            const hi = lines.findIndex(l => l.trim().startsWith(h));
+            if (hi < 0) continue;
+            ansHead = hi; ansHeadTitle = h;
+            const j = lines.findIndex((l, i) => i > hi && /^\*\*.*\*\*\s*$/.test(l.trim()));
+            if (j >= 0) { ai = j; break; }
+          }
+          /* ② 红字行：认新旧两种前缀。 */
+          let ti = lines.findIndex(l => l.startsWith('> 老师红笔：') || l.startsWith('> 红字'));
+          const srcLine = '> 答案来源：' + item.answerSource + ' —— ' + item.answerSourceNote;
+          const si = lines.findIndex(l => l.startsWith('> 答案来源：'));
+          if (ai >= 0) lines[ai] = '**' + String(item.answer || '（未能确认）') + '**';
+          else if (ansHead >= 0) {
+            /* 标题在，但没有 `**…**` 独占行 ⇒ 这张卡的答案是**散文段落**（实测 M0001：
+               「## 正确完整过程（红笔订正思路…）」下面是整段文字，行内加粗，没有独占的 ** 行）。
+               ⇒ **不改答案行**（把散文整段替换成一行 **答案** 会毁掉人写的推导），
+               只留痕说明。 */
+            faceNote.push(item.id + '：卡面答案段是**散文形态**（有「' + ansHeadTitle + '」标题但无 `**…**` 独占行）⇒ 未改答案行（不毁掉人写的推导）');
+          } else {
+            faceNote.push(item.id + '：卡面里找不到答案段标题（已知标题组：' + ANS_H.join(' / ') + '）⇒ 未改答案行');
+          }
+          /* ③ 来源行：入库时 answerSourceNote 为空不会写来源行 ⇒ 此时在红字行前补一行。
+             ⚠ 顺序很重要（2026-11-29 实测踩到）：`splice` 插入会**把后面的行号全部往后挤一位**
+               ⇒ 先改 `lines[ti]` 再 splice ⇒ 刚写好的红字行被**挤到别处**，
+               结果「答案行改了、红字行和来源行没改」（实测 neg-mark-review-gates 红了 3 条）。
+               ⇒ 现在：**先**算好要写的内容、**后**做插入，插入后再按新索引写红字行。 */
+          const newInkLine = (ti >= 0)
+            ? '> ' + (item.inkAttribution === '老师' ? '红字（老师写的）'
+              : item.inkAttribution === '未确认' ? '红字（**归属未确认**）'
+                : item.inkAttribution ? ('红字（' + item.inkAttribution + '写的）') : '红字')
+              + '：' + tc.teacher + ' ✔ 已裁决（' + opt.as + '，' + tc.resolvedAt + '）：' + String(opt.note).replace(/\s+/g, ' ')
+              + (opt.as === '红字参考' ? ' ｜ **仅作参考，不作定案标准**' : '')
+            : '';
+          if (si >= 0) lines[si] = srcLine;              // 来源行在 ⇒ 原地改（不动行号）
+          else if (ti >= 0) { lines.splice(ti, 0, srcLine, ''); ti += 2; }  // 插两行 ⇒ 后面行号 +2
+          if (ti >= 0) {
+            lines[ti] = newInkLine;
+          } else {
+            faceNote.push(item.id + '：卡面里没有红字行 ⇒ 未改红字行（红字本来就没落卡面，不编）');
+          }
+          tx().writeText(md, lines.join('\n'));
+        }
       }
       done.push(item.id + ' → ' + opt.as + '（红字 ' + tc.teacher + ' / 原采用 ' + tc.adopted + '）');
     }
@@ -1274,7 +1326,105 @@ switch (action) {
     console.log('异议裁决 ' + done.length + ' 题' + (opt.dry ? '（--dry 未写盘）' : ''));
     done.forEach(x => console.log('   ' + x));
     skipped.forEach(x => console.log('   ↔ ' + x));
+    /* ★ 2026-11-29：卡面同步的留痕 —— **可见但不阻断**（卡面是副本，索引才是真源）。 */
+    if (faceNote.length) {
+      console.log('   ⚠ 卡面未同步（**不影响裁决结果**，索引已写；可事后补）：');
+      faceNote.forEach(x => console.log('     · ' + x));
+    }
     if (done.length && !opt.dry) refreshAll(loadLedger());
+    break;
+  }
+
+  case '假阳性清理': {
+    /* ★ 2026-11-29（真实假阳性风暴，用户报障）：把**经当前判据确认不是真冲突**的
+       teacherConflict 标为已澄清并留痕（**不改答案、不改来源**）。
+       为什么不用「异议裁决 --as 红字参考」：那个动作会把一长串裁决说明追加进
+       `answerSourceNote`，而这 10 条的**答案本来就是对的**（红笔只是划了一道线 /
+       打了个叉 / 只写了答案的一个片段）⇒ 追加说明反而污染了来源注。
+       ⇒ 这里走另一条路：只给 teacherConflict 打上"非冲突"的结论 + 日期 + 依据，
+       **答案与来源一个字都不动**。
+       ⚠ 只清**经判据确认的**假阳性：判据说它是真冲突 ⇒ 跳过（必须走人工裁决）。
+       ⚠ 卡面同步：红字行的「⚠ 须裁决」提示要改成「✔ 已复核：非冲突」——
+         否则卡面与索引又分叉（同一个坑的老形态）。 */
+    const student = opt.student;
+    if (!student) throw new Error('假阳性清理需要 --student');
+    const { file, json } = findIndexFile(student);
+    const ids = opt.ids ? splitIds(opt.ids) : null;
+    const cleared = [], kept = [], faceFixed = [];
+    for (const { item, subject } of itemsOf(json)) {
+      if (ids && !ids.includes(item.id)) continue;
+      const tc = item.teacherConflict;
+      if (!tc || typeof tc !== 'object') continue;
+      /* ① 已经标过"非冲突"的 ⇒ **只补修卡面**（第一轮写索引成功、卡面提示语没被剥掉时会留下
+              "⚠ 须裁决"⇒ 卡面与索引分叉）；**不改索引**（幂等）。
+         ② 未裁决的 ⇒ 走完整清理（判据复核 + 打标 + 同步卡面）。 */
+      const alreadyMarked = tc.resolvedAs === '非冲突';
+      if (!alreadyMarked && !teacherConflictOpen(item)) continue;
+      if (!alreadyMarked && isRealInkConflict(item)) { kept.push(item.id + '（经判据仍是真冲突 ⇒ 必须人工裁决）'); continue; }
+      if (!alreadyMarked) {
+        if (!opt.dry) {
+          tc.resolvedAt = today();
+          tc.resolvedAs = '非冲突';
+          tc.resolvedNote = String(opt.note || '红字未提出与采用答案不同的答案主张（红笔只标记错处或只写答案片段）');
+          tc.resolvedBy = '判据复核(2026-11-29)';
+        }
+        cleared.push(item.id + '（红字「' + String(tc.teacher || '').slice(0, 40) + '」）');
+      }
+      /* 卡面同步（不留分叉）：红字行末尾那句"须裁决"要改成"已复核非冲突"。
+         ⚠ **保守且幂等**（2026-11-29 实测踩到的坑）：
+           ① 有些卡的红字行**已经有**一条旧的裁决留痕（"✔ 已裁决（官方答案，2026-11-14）：…"）——
+              那说明这条早就被人裁决过（只是索引的 resolvedAt 后来被抹掉了）。
+              ⇒ **保留它**（它写清了裁决依据，剥掉就是丢信息），
+                只确保"须裁决"提示被去掉 ⇒ **绝不追加第二句**（那看起来像裁了两次）。
+           ② 有些卡的"须裁决"提示措辞与入库器写的**不完全一致**
+              （入库器写 " ⚠ 与采用答案不一致，组卷前须裁决（`_标记复习.mjs 异议裁决`）"，
+              有的卡只有后半截）⇒ 用**宽松正则**逐条剥，别指望一次 replace 命中。
+           ③ 没有旧留痕的卡 ⇒ 追加当前这一句（说明它此前确实没被裁决过）。
+         ⚠ ④ **来源行也要对齐**（取证代理指出的缺口，2026-11-29）：
+              索引里 `answerSourceNote` **没有**「；异议裁决(官方答案)：…」后缀（那是被覆盖掉的），
+              而卡面来源行**还留着**它 ⇒ **两份事实不一致**（以后任何"索引 vs 卡面"对账门禁都会红）。
+              ⇒ 卡面来源行里的「；异议裁决(…)：…」后缀必须**与索引一致地**处理：
+                 索引没有 ⇒ 卡面也剥掉；索引有 ⇒ 保留。
+              （本题的答案与来源本身**一个字不动**，只对齐这个"裁决后缀"。） */
+      if (!opt.dry) {
+        const stuRoot = path.dirname(file);
+        const cands = [
+          subject ? path.join(stuRoot, subject, String(item.dir || ''), '错题记录.md') : null,
+          path.join(stuRoot, String(item.dir || ''), '错题记录.md'),
+        ].filter(Boolean);
+        const md = cands.find(p => fs.existsSync(p));
+        if (md) {
+          const lines = fs.readFileSync(md, 'utf8').split(/\r?\n/);
+          const ti = lines.findIndex(l => l.startsWith('> 老师红笔：') || l.startsWith('> 红字'));
+          if (ti >= 0) {
+            let ln = lines[ti];
+            const hadRuling = /✔\s*已裁决/.test(ln);
+            /* 剥掉"须裁决"提示（宽松正则，逐条剥）。 */
+            ln = ln.replace(/\s*⚠\s*与采用答案不一致[^\n]*$/, '');
+            ln = ln.replace(/\s*⚠\s*组卷前须裁决[^\n]*$/, '');
+            /* 已有旧留痕 ⇒ 保留（它已写清依据）；没有 ⇒ 补当前这一句。 */
+            if (!hadRuling) {
+              ln += ' ✔ 已复核：非冲突（' + tc.resolvedAt + '，红字未提出与采用答案不同的答案主张）';
+            }
+            lines[ti] = ln;
+          }
+          /* ④ 来源行对齐：索引没有「；异议裁决(…)」后缀 ⇒ 卡面也剥掉。 */
+          const si = lines.findIndex(l => l.startsWith('> 答案来源：'));
+          if (si >= 0 && !/异议裁决\(/.test(String(item.answerSourceNote || ''))) {
+            const before = lines[si];
+            lines[si] = before.replace(/；异议裁决\([^）]*\)[^\n]*$/, '');
+            if (lines[si] !== before) { faceFixed.push(item.id + '（来源行裁决后缀）'); }
+          }
+          tx().writeText(md, lines.join('\n'));
+        }
+      }
+    }
+    if (cleared.length && !opt.dry) { json.updatedAt = today(); writeJson(file, json); }
+    console.log('假阳性清理 ' + cleared.length + ' 题' + (opt.dry ? '（--dry 未写盘）' : '') +
+      (faceFixed.length ? '；卡面提示语同步 ' + faceFixed.length + ' 张' : ''));
+    cleared.forEach(x => console.log('   ✔ ' + x));
+    kept.forEach(x => console.log('   ↔ ' + x));
+    if ((cleared.length || faceFixed.length) && !opt.dry) refreshAll(loadLedger());
     break;
   }
 

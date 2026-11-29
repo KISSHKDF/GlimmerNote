@@ -418,12 +418,35 @@ console.log('\n═══ 复审③ 红字异议：准入/组卷同判据拦，�
     JSON.stringify({ a: ixRetired.answer, s: ixRetired.answerSource }));
   const bad = rt(['异议裁决', '--student', '测试生', '--ids', 'M0003', '--as', '官方答案']);
   A('异议裁决缺 --note ⇒ 拒', bad.code !== 0);
-  /* 卡面缺失 ⇒ 整次裁决拒、索引不动（不许留下"索引已裁、卡面未裁"的分叉） */
+  /* ★ 2026-11-29（**契约变更**，实机验收引出）：卡面缺失 ⇒ **不再整次拒绝**，改为
+     「索引照裁（真源）+ 卡面留痕（可事后补）」。
+     为什么改：实测全库 649 张有卡面的卡里，**336 张**没有「## 正确答案」小节、**531 张**没有红字行
+     ⇒ 裁决器对卡面形态的硬假设在**绝大多数卡上是错的** ⇒ 旧契约（卡面结构对不上就整次拒绝）
+     等于「裁决这条路在绝大多数卡上是死的」（实测 M0001：点界面裁决必然报"找不到…答案行…裁决未写盘"）。
+     ⇒ 新契约：**索引才是事实的真源**，卡面只是给人看的副本；卡面改不动 ⇒ 跳过卡面 + 留痕，
+       绝不因为副本形态不同就**裁不进去**。
+     ⚠ 但「索引一个字都不许动」这条仍然成立（那才是危险方向）。 */
   fs.renameSync(mdP, mdP + '.bak');
   const miss = rt(['异议裁决', '--student', '测试生', '--ids', 'M0003', '--as', '官方答案', '--note', 'x']);
   const ixMiss = JSON.parse(fs.readFileSync(ip, 'utf8')).items[2];
-  A('★ 卡面 md 缺失 ⇒ 裁决拒且索引未改', miss.code !== 0 && ixMiss.answer === '2' && !ixMiss.teacherConflict.resolvedAt, 'exit=' + miss.code);
+  A('★ 卡面 md 缺失 ⇒ **裁决仍成立**（索引是真源，卡面只是副本）',
+    miss.code === 0 && !!ixMiss.teacherConflict.resolvedAt, 'exit=' + miss.code);
+  A('★ 卡面 md 缺失 ⇒ 答案与来源一字未改（只动裁决痕迹）',
+    ixMiss.answer === '2' && ixMiss.answerSource === '官方答案',
+    JSON.stringify({ a: ixMiss.answer, s: ixMiss.answerSource }));
+  A('★ 卡面 md 缺失 ⇒ **有留痕**（说清卡面没同步，不静默）',
+    /卡面未同步|不存在/.test(String(miss.out || '') + String(miss.err || '')),
+    String(miss.out || '').slice(0, 120) + String(miss.err || '').slice(0, 120));
   fs.renameSync(mdP + '.bak', mdP);
+  /* 卡面缺失那步**已经真的裁了**（新契约）⇒ 下面要测"卡面同步"就得先把它**撤回**，
+     否则下一步会被"已有裁决痕迹 ⇒ 跳过"挡住，测的就不是卡面同步了。 */
+  {
+    const ix0 = JSON.parse(fs.readFileSync(ip, 'utf8'));
+    const it0 = ix0.items[2];
+    it0.teacherConflict = { teacher: '3', adopted: '2', source: '官方答案', note: 't', at: '2026-11-05' };
+    if (it0.answerSourceNote) it0.answerSourceNote = it0.answerSourceNote.replace(/；异议裁决\(官方答案\)[^\n]*$/, '');
+    fs.writeFileSync(ip, JSON.stringify(ix0, null, 1), 'utf8');
+  }
   const ok = rt(['异议裁决', '--student', '测试生', '--ids', 'M0003', '--as', '官方答案', '--note', '独立解：1+1=2，官方答案页一致']);
   const mdAfter = fs.readFileSync(mdP, 'utf8');
   A('★ 裁决同步卡面：答案行保留采用答案（官方答案口径不改答案）', /## 正确答案\n\n\*\*2\*\*\n/.test(mdAfter), mdAfter.slice(0, 120));

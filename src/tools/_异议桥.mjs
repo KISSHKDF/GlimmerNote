@@ -31,9 +31,50 @@
  */
 import fs from 'fs';
 import path from 'path';
+/* ★ 2026-11-29：派生前用**当前**判据复核一次（`_红字冲突.mjs` 唯一真源）。
+   为什么派生时要复核：卡上的 `teacherConflict` 是**入库那一刻**挂上去的**快照**；
+   而入库用的判据当时是"纯字面不等"（2026-11-29 已修为"真冲突"判据）。
+   ⇒ 存量库里那些**假阳性**（红笔只是划了一道线 / 写了个答案片段）**卡上还挂着**，
+     它们会**继续被派生成待办** ⇒ 用户看到的仍是那 10 条噪音。
+   ⇒ 派生时用新判据复核：红字与采用答案**其实不冲突** ⇒ 不派生。
+   ⚠ 只用于"不再派生"（少派一条），**绝不用于改索引**——索引是事实真源，要改只能走裁决动作。 */
+import { isRealInkConflict } from './_红字冲突.mjs';
 
 /** 与 `_标记复习.mjs::teacherConflictOpen` 同口径：有冲突对象且没有 resolvedAt ⇒ 未裁决 */
 const openConflict = it => !!(it && it.teacherConflict && typeof it.teacherConflict === 'object' && !it.teacherConflict.resolvedAt);
+
+/**
+ * ★ 2026-11-29（真实分叉，用户报障）：卡面已裁决、索引里 `resolvedAt` 却没了 ⇒
+ *   这张卡在待办工作台**又冒出来**（10 条里的 6 条正是这种）。
+ *
+ *   根因（已取证）：`_标记复习.mjs 异议裁决` 写卡面 md 与写索引是**两次**独立写盘，
+ *   而**写索引那一步会整体覆盖索引文件**；若此后有别的写入方把索引整体重写回旧值
+ *   （例如 `_录题入库.mjs 改卡` 的 `it.teacherConflict = teacherConflictOf(c) ? {...} : null`
+ *   ——它**无条件重置** teacherConflict），`resolvedAt` 就被抹掉了 ⇒
+ *   **卡面写着"✔ 已裁决"，索引却显示"未裁决"** ⇒ 派生条目复活 ⇒ 用户看到一条
+ *   "早就裁过、却又冒出来、而且没有裁决入口"的待办。
+ *
+ *   修法（**双判据**：索引字段 **或** 卡面留痕，任一为"已裁决"就不派生）：
+ *     ① 索引 `teacherConflict.resolvedAt`（主判据，正常路径走这条）；
+ *     ② 卡面 md 的红字行里有 `✔ 已裁决`（副判据，兜住"索引被整体覆盖"的现场）。
+ *   ⚠ 为什么副判据可以信：卡面那行是**裁决动作自己写的**（`_标记复习.mjs` 改红字行时
+ *     加 `✔ 已裁决（…）`），机器写的，不是人手写的 ⇒ 不会凭空出现。
+ *   ⚠ 副判据**只用于"不再派生"**（少派一条），**绝不用于"自动认定已裁决并改索引"**
+ *     —— 索引是事实的真源，要改它只能走裁决动作。
+ */
+function cardFaceRuled(root, stuDirRel, subject, dir) {
+  if (!dir) return false;
+  const rels = [];
+  if (subject) rels.push(path.join(stuDirRel, subject, dir));
+  rels.push(path.join(stuDirRel, dir));
+  for (const rel of rels) {
+    const md = path.join(root, rel, '错题记录.md');
+    let txt;
+    try { txt = fs.readFileSync(md, 'utf8'); } catch { continue; }
+    if (/✔\s*已裁决/.test(txt)) return true;
+  }
+  return false;
+}
 
 /** 卡片目录下两张候选卡面图里，真实存在的那张（**相对库根**的路径；都不在 ⇒ null）
  *
@@ -97,6 +138,13 @@ export function deriveConflictTodos(ROOT) {
       for (const it of items) {
         if (!openConflict(it)) continue;
         const tc = it.teacherConflict;
+        /* ★ 2026-11-29：卡面已裁决（索引被整体覆盖过）⇒ 不再派生。
+           否则用户会看到一条"早就裁过、却又冒出来、而且没有裁决入口"的待办（实测 6 条）。 */
+        if (cardFaceRuled(base, stu.name, sn, String(it.dir || it.id || ''))) continue;
+        /* ★ 2026-11-29：用**当前**判据复核 —— 卡上的冲突是入库那一刻的快照，
+           而当时的判据（纯字面不等）把"红笔划了一道线""红字是答案片段"也当成了冲突。
+           ⇒ 存量假阳性若照派，待办工作台仍是那 10 条噪音（用户报障的原始形态）。 */
+        if (!isRealInkConflict(it)) continue;
         const imgRel = cardImageRel(base, stu.name, sn, String(it.dir || it.id || ''));
         const where = (it.source || '').slice(0, 40);
         out.push({

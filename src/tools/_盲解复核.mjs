@@ -61,6 +61,8 @@ import { parseArgs, COMMON_VALUE_FLAGS } from './_参数.mjs';
 import { indexFiles } from './_题库发现.mjs';
 /* ★ 2026-11-12（审计 F04）：`answerSource` 取值契约与合格性判据的唯一真源。 */
 import { isAcceptableSource } from './_来源.mjs';
+/* ★ 2026-11-29：红字归一化收敛到 `_红字冲突.mjs`（唯一真源，避免两处各抄一份必然漂移）。 */
+import { normInk } from './_红字冲突.mjs';
 
 /* ★ 2026-10-23 程序与数据分家：ROOT 现在是**用户库根**，不再是"本脚本所在目录"。
    兄弟工具一律用 toolPath(...)，见 _库根.mjs。 */
@@ -134,7 +136,7 @@ const blindVerified = it => VERIFIED.includes(it.blindStatus) && !!it.blindFinge
  *        不是"老师写的所以对"。
  *  `inkAttribution` 降级为"如实记录红字是谁写的"，不再参与答案权威性判定。
  *  与 `_标记复习.mjs` 的 answerSourceOk 同口径（两处各抄一份必然漂移 —— 见 L-530 族）。 */
-const normAns = v => String(v || '').normalize('NFKC').replace(/\s+/g, '');
+const normAns = normInk;
 const inkAttrOf = it => String((it && it.inkAttribution) || '').trim();
 const inkHasText = it => typeof (it && it).teacherAnswer === 'string' && String(it.teacherAnswer).trim() !== '';
 const answerIsRedInk = it => inkHasText(it) && normAns(it.teacherAnswer) === normAns(it.answer);
