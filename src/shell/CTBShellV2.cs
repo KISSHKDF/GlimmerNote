@@ -502,7 +502,14 @@ namespace CTBShell2
         }
 
         // ---- op: mark → _标记复习.mjs（动作与 flag 双白名单，壳不解释语义）----
-        static readonly HashSet<string> MARK_ACTIONS = new HashSet<string> { "组卷", "批改", "撤批", "归档", "撤归档", "状态" };
+        /* ★ 2026-11-29：「异议裁决」进白名单 —— 界面上终于能给红字异议一个**真的裁决出口**。
+           起因（用户报障原话）：「是需要我作为用户来裁决吗？可是我连选择或者填入意见的地方都没有啊」
+           ⇒ 派生条目（XC-）在台账里没有行，前端一直不渲染「确认办结/作废」（点了必报"台账里没有这个编号"），
+           唯一的出口是命令行 `node _标记复习.mjs 异议裁决 …` ⇒ 用户在界面上无路可走。
+           现在：界面上直接裁决（两个方向 + 依据框），壳只做**透明转发**（语义与校验全在工具侧，
+           与 MARK_ACTIONS 的既有纪律一致）。`--as` 只有两个取值：「官方答案」/「红字参考」
+           （「老师定案」已于 2026-11-07 废除，工具侧响亮拒绝）。 */
+        static readonly HashSet<string> MARK_ACTIONS = new HashSet<string> { "组卷", "批改", "撤批", "归档", "撤归档", "状态", "异议裁决" };
         public string Mark(string payload)
         {
             string action0 = ExtractString(payload, "action");
@@ -535,6 +542,9 @@ namespace CTBShell2
                 AddFlag(args, payload, "reason", "--reason");
                 AddFlag(args, payload, "at", "--at");
                 AddFlag(args, payload, "to", "--to");
+                /* ★ 2026-11-29：异议裁决的 `--as`（官方答案 / 红字参考）—— 只在动作=异议裁决时有意义。
+                   壳只透传，取值校验在工具侧（那里对「老师定案」有响亮拒绝，比壳白名单更合适）。 */
+                AddFlag(args, payload, "as", "--as");
                 string force = ExtractString(payload, "force");
                 if (force == "1" || force == "true") args.Add("--force");
                 // v2.7（2026-10-16）：组卷洗牌权在界面。界面洗过牌的卷面顺序必须原样入账，
@@ -560,6 +570,71 @@ namespace CTBShell2
             catch (Exception ex)
             {
                 return "{\"ok\":false,\"code\":-1,\"out\":\"\",\"err\":\"" + Esc(ex.Message) + "\"}";
+            }
+            finally { if (held) { try { RegenMachineMutex.ReleaseMutex(); } catch { } } WriteGate.Release(); }
+        }
+
+        // ---- op: conflictResolve → _标记复习.mjs 异议裁决（2026-11-29 新增）----
+        /* 为什么要有这个通道（用户报障原话：「是需要我作为用户来裁决吗？可是我连选择或者填入意见的地方都没有啊」）：
+           派生条目（红字异议）在 _待确认.json 台账里**没有行** ⇒ 前端不能给它「确认办结/作废」按钮
+           （点了必然 "台账里没有这个编号"）⇒ 此前唯一的出口是命令行手敲 `node _标记复习.mjs 异议裁决 …`，
+           用户在界面上**无路可走**。现在：界面上直接裁决。
+           纪律与既有通道一致：
+             · 壳**只做透明转发**（参数逐个映射，语义与校验全在工具侧）；
+             · 写用户库 ⇒ 进写闸 + 机器级互斥（与 pendingResolve/pendingAdd 同口径）；
+             · 裁决成功后**重刷状态包**（派生条目随即消失，界面才能立刻反映）。
+           返回 {ok, code, out, err, state}：前端据此提示成功/失败。 */
+        public string ConflictResolve(string payload)
+        {
+            string student = ExtractString(payload, "student");
+            string ids = ExtractString(payload, "ids");
+            /* ⚠ 2026-11-29：变量名**不能叫 as** —— 那是 C# 关键字（`x as Type`）。
+               写完编译才报错：CS1041「标识符"as"为关键字」。改名为 asOf。 */
+            string asOf = ExtractString(payload, "as");
+            string note = ExtractString(payload, "note");
+            /* 白名单：`--as` 只有两个方向（「老师定案」已于 2026-11-07 废除，工具侧也会响亮拒绝，
+               这里先拦一道，给出更清楚的人话）。 */
+            if (asOf != "官方答案" && asOf != "红字参考")
+                return "{\"ok\":false,\"error\":\"裁决方向只能是「官方答案」或「红字参考」（红字只作参考，不作定案标准）\"}";
+            if (string.IsNullOrEmpty(student) || string.IsNullOrEmpty(ids))
+                return "{\"ok\":false,\"error\":\"裁决需要学生与卡号\"}";
+            if (string.IsNullOrEmpty(note))
+                return "{\"ok\":false,\"error\":\"裁决必须写明依据（独立解法的关键步骤 / 官方答案页出处）\"}";
+            if (!WriteGate.Wait(1200000)) return "{\"ok\":false,\"error\":\"等待写入闸超时（另有落库/重建在跑）\"}";
+            bool held = false;
+            try
+            {
+                try { held = RegenMachineMutex.WaitOne(TimeSpan.FromMinutes(10)); } catch (AbandonedMutexException) { held = true; }
+                if (!held) return "{\"ok\":false,\"error\":\"另一进程正在重建/刷盘，稍后再试\"}";
+                var args = new List<string> { ToolPath("_标记复习.mjs"), "异议裁决" };
+                AddFlag(args, payload, "student", "--student");
+                AddFlag(args, payload, "ids", "--ids");
+                AddFlag(args, payload, "as", "--as");
+                AddFlag(args, payload, "note", "--note");
+                int code; string err;
+                string out1 = RunNodeCapture(args.ToArray(), 180000, null, out code, out err);
+                int admitCode = code;                 /* 裁决动作的真实退出码（下面刷新会复用 code） */
+                HostBridge.Log("conflictResolve " + student + " " + ids + " as=" + asOf + " exit=" + code + " out=" + SliceForLog((out1 ?? "").Replace("\r\n", " | ")));
+                if (code != 0)
+                    return "{\"ok\":false,\"code\":" + code + ",\"error\":\"" + Esc(TrimTail(err + "\\n" + out1)) + "\"}";
+                /* 裁决落库后重刷状态包（派生条目随即消失）；失败不吞——裁决已成功，只是刷新失败。 */
+                string state = null;
+                try
+                {
+                    RunNodeCapture(new[] { ToolPath("_状态刷新.mjs"), "pending" }, 120000, null, out code, out err);
+                    state = ReadState();
+                }
+                catch (Exception se) { HostBridge.Log("conflictResolve 状态刷新失败：" + se.Message); }
+                /* ⚠ 2026-11-29（neg-shell-args 的源码级门禁抓到的）：**不许硬编码 code:0**。
+                   D-01 审计的原始缺陷：工具拒收时壳仍回 {"ok":true,"code":0} ⇒ 页面按 code===0
+                   渲染绿色「✔ 成功」，其下却印着「✖ 失败」。⇒ 这里回**工具的真实退出码**。 */
+                string resp = "{\"ok\":true,\"code\":" + admitCode + ",\"out\":\"" + Esc(TrimTail(out1)) + "\",\"err\":\"" + Esc(TrimTail(err)) + "\"";
+                resp += state != null ? ",\"state\":" + state : "";
+                return resp + "}";
+            }
+            catch (Exception ex)
+            {
+                return "{\"ok\":false,\"error\":\"" + Esc(ex.Message) + "\"}";
             }
             finally { if (held) { try { RegenMachineMutex.ReleaseMutex(); } catch { } } WriteGate.Release(); }
         }
@@ -1822,6 +1897,9 @@ namespace CTBShell2
                    起因（用户实测 BUG#1）：空库里没有任何地方能建"孩子"，新用户进门就堵死。 */
                 else if (op == "createStudent") resp = bridge.CreateStudent(payload);
                 else if (op == "mark") resp = bridge.Mark(payload);
+                /* ★ 2026-11-29：红字异议的界面裁决通道（用户在待办工作台直接裁决）。
+                   透明转发到 _标记复习.mjs 异议裁决，见 HostBridge.ConflictResolve 的注释。 */
+                else if (op == "conflictResolve") resp = bridge.ConflictResolve(payload);
                 /* ★ 2026-10-27 新增：配方层通道（界面「录题」页）。
                    壳只做透明转发，配方逻辑全在 _配方.mjs —— 加一条反例不需要重编壳。 */
                 else if (op == "recipe") resp = bridge.Recipe(payload);

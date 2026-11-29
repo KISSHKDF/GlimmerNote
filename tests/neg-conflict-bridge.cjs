@@ -47,14 +47,31 @@ function conflictCard(id, at) {
     id, dir: id + '-测试卡', source: '测试卷 · 第1题', question: '测试题面', answer: 'C',
     status: '在册', reviews: [], reviewStatus: '未复习', reviewCount: 0, passStreak: 0,
     blindStatus: '已通过', answerSource: '官方答案',
-    teacherConflict: { teacher: '红笔在 A 上划线，未写文字', adopted: 'C', source: '官方答案', note: '测试冲突', at },
+    /* ★ 2026-11-29：红字必须是**真冲突**形态（"B" vs 采用答案 "C"）——
+       原先这里写的是描述性红字 "红笔在 A 上划线，未写文字"，那是**假阳性**
+       （红笔只是标记了错处、没提出任何答案主张），2026-11-29 修判据后被正确消掉
+       ⇒ 本用例的夹具反而不再派生任何条目。改用真冲突红字，本用例才测它要测的东西。 */
+    teacherAnswer: 'B',
+    teacherConflict: { teacher: 'B', adopted: 'C', source: '官方答案', note: '测试冲突', at },
   };
 }
-/* 学生甲：多学科形态（subjects.英语.items），两张未裁决 + 一张已裁决 */
+/* ★ 2026-11-29 新增：描述性红字（假阳性）**不该**被派生成待办。
+   起因：真库曾一次冒出 10 条「红字异议」，逐条查证**全是假阳性**
+   （红笔只划了一道线 / 打了个叉 / 写了个答案片段）⇒ 工作台变成噪音，
+   而用户点开发现**连裁决入口都没有**（用户报障原话）。
+   ⇒ 判据修好后，派生桥必须**不再派**这类条目。 */
+function describeOnlyCard(id, at) {
+  const c = conflictCard(id, at);
+  c.teacherAnswer = '（本题红笔在孩子所选的 A 选项上划了一道线，未写文字）';
+  c.teacherConflict = { teacher: c.teacherAnswer, adopted: 'C', source: '官方答案', note: '描述性红字', at };
+  return c;
+}
+/* 学生甲：多学科形态（subjects.英语.items），两张未裁决 + 一张已裁决 + 一张描述性红字（假阳性） */
 mkStudent(BASE, '甲', {
   student: '甲', grade: '九年级',
   subjects: { 英语: { items: [conflictCard('E9001', '2026-11-14'), conflictCard('E9002', '2026-11-14'),
-    Object.assign(conflictCard('E9003', '2026-11-14'), { teacherConflict: Object.assign(conflictCard('E9003').teacherConflict, { resolvedAt: '2026-11-14', resolvedAs: '官方答案' }) })] } },
+    Object.assign(conflictCard('E9003', '2026-11-14'), { teacherConflict: Object.assign(conflictCard('E9003').teacherConflict, { resolvedAt: '2026-11-14', resolvedAs: '官方答案' }) }),
+    describeOnlyCard('E9004', '2026-11-14')] } },
 });
 /* 学生乙：单学科形态（顶层 subject + items），一张未裁决 */
 mkStudent(BASE, '乙', {
@@ -92,8 +109,11 @@ const ids = list => list.map(x => x.cardId + ':' + x.id).sort().join(' ');
 
 console.log('\n═══ §1 派生契约（正向 + 裁决后消失）═══');
 const d1 = derived(g0.out);
-A('未裁决异议 ⇒ 派生条目在场（3 条：甲2 + 乙1）', d1.length === 3, '实际 ' + d1.length + '（' + ids(d1) + '）');
+A('未裁决的**真冲突** ⇒ 派生条目在场（3 条：甲2 + 乙1）', d1.length === 3, '实际 ' + d1.length + '（' + ids(d1) + '）');
 A('已裁决卡（resolvedAt 在场）不派生', !d1.some(x => x.cardId === 'E9003'), ids(d1));
+/* ★ 2026-11-29：描述性红字（红笔只划了一道线，没提出任何答案主张）⇒ **不派生**。
+   这条正是用户报障「10 条红字异议全是噪音」的根因判据；漏了它，假阳性就会复活。 */
+A('★ 描述性红字（假阳性）不派生成待办', !d1.some(x => x.cardId === 'E9004'), ids(d1));
 const first = d1.find(x => x.cardId === 'E9001') || {};
 A('kind=红字异议 / askWho=系统 / derived=true', first.kind === '红字异议' && first.askWho === '系统' && first.derived === true,
   first.kind + '/' + first.askWho + '/' + first.derived);

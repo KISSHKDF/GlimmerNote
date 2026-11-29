@@ -129,14 +129,23 @@
       '</div>';
   }
 
-  /* ---------- 派生条目的操作条（2026-11-14，异议桥）----------
-     裁决是唯一出口（_标记复习.mjs 异议裁决）；这里给"去关联卡"与一条可复制的裁决命令。
-     不给办结/作废按钮：它们写的是 _待确认.json（真源），而派生条目在台账里没有行 ⇒ 必失败。 */
+  /* ---------- 派生条目的操作条（2026-11-14 异议桥 → 2026-11-29 补裁决入口）----------
+     裁决是唯一出口（_标记复习.mjs 异议裁决）。
+     ★ 2026-11-29（用户报障原话：「是需要我作为用户来裁决吗？可是我连选择或者填入意见的地方都没有啊」）：
+       原实现只给「去关联卡」+ 一行"裁决命令在详情里" ⇒ **界面上没有任何裁决入口**：
+       没有方向选择、没有依据输入框、没有提交按钮 ⇒ 用户只能去命令行手敲命令。
+       现在：**界面上直接裁决** —— 两个方向的按钮（官方答案 / 红字参考）+ 依据输入框。
+       为什么不给「确认办结/作废」按钮：它们写的是 _待确认.json（真源），
+       而派生条目在台账里没有行 ⇒ 必失败（这条约束保持不变）。 */
   function derivedFoot(p) {
-    return '<div class="pd-foot">' +
+    return '<div class="pd-foot" data-cf="' + U.esc(p.id) + '">' +
+      '<div class="pd-note"><textarea data-cfnote="' + U.esc(p.id) + '" placeholder="裁决依据（必填）：独立解法的关键步骤 / 官方答案页出处 —— 例：独立复算得 x=8，与官方答案页一致" rows="2"></textarea></div>' +
+      '<div class="pd-foot">' +
+      '<button class="btn sm ok" data-cfsolve="官方答案" data-cf="' + U.esc(p.id) + '">✓ 保留采用答案（官方答案）</button>' +
+      '<button class="btn sm warn" data-cfsolve="红字参考" data-cf="' + U.esc(p.id) + '">📝 只把红字记为参考</button>' +
       (p.cardId && /\w/.test(p.cardId) ? '<button class="btn sm ghost" data-card="' + U.esc(p.student) + '|' + U.esc(p.cardId) + '">🔍 去关联卡</button>' : '') +
-      '<span class="small muted" style="flex:1">裁决后本条自动消失（不用在这里办结）。裁决命令在详情里，或直接说一句「把这张卡的红字异议裁决掉」。</span>' +
-      '</div>';
+      '<span class="small muted" style="flex:1">裁决后本条自动消失。红字**只能作参考**，不作定案标准（卷面红字绝大部分不是老师批的）。</span>' +
+      '</div></div>';
   }
 
   /* ---------- 「回了但没人执行」欠账横幅（2026-11-05）----------
@@ -264,6 +273,8 @@
     });
     box.querySelectorAll('[data-solve]').forEach(b => b.onclick = () => resolve(b.dataset.solve, '答'));
     box.querySelectorAll('[data-void]').forEach(b => b.onclick = () => resolve(b.dataset.void, '作废'));
+    /* ★ 2026-11-29：派生条目（红字异议）的**界面裁决入口**（用户报障：界面上没有裁决的地方）。 */
+    box.querySelectorAll('[data-cfsolve]').forEach(b => b.onclick = () => resolveConflict(b.dataset.cf, b.dataset.cfsolve));
     box.querySelectorAll('[data-card]').forEach(b => b.onclick = () => {
       const [kid, cid] = b.dataset.card.split('|');
       const x = M.cards.find(c => c.kid === kid && c.card.id === cid);
@@ -569,11 +580,51 @@
     S.lightbox(g.map(gItem), idx);
   }
 
+  /* ---------- 红字异议：界面裁决（2026-11-29 新增）----------
+     用户报障原话：「是需要我作为用户来裁决吗？可是我连选择或者填入意见的地方都没有啊」
+     ⇒ 之前派生条目**没有任何裁决入口**（没方向按钮、没依据框、没提交），只能命令行手敲。
+
+     裁决的两个方向（`_标记复习.mjs 异议裁决` 的唯一两个取值，2026-11-07 起「老师定案」已废除）：
+       · `官方答案` —— 保留采用答案（权威性来自独立来源：独立判卷 / 官方答案页，与红笔无关）；
+       · `红字参考` —— **只把红字记为参考**，不改答案。
+     ⚠ 两者都**必须**写依据（`--note`）：工具侧硬性要求，界面这边也先拦一道。 */
+  async function resolveConflict(id, as) {
+    const p = viewList.find(x => x.id === id);
+    if (!p) return S.toast('这条已不在当前列表（可能刚被别人裁决掉了）', 'warn');
+    const ta = document.querySelector('[data-cfnote="' + id + '"]');
+    const note = (ta ? ta.value : '').trim();
+    if (!note) {
+      S.toast('裁决必须写依据（独立解法的关键步骤 / 官方答案页出处）—— 留痕才能复查', 'warn');
+      if (ta) ta.focus();
+      return;
+    }
+    if (H.mode !== 'shell' && H.mode !== 'server') {
+      return S.toast('裁决需要桌面壳通道（拾光小册.exe）—— 网页版只能看，不能落库', 'warn', 7000);
+    }
+    try {
+      const st = await H.conflictResolve({ student: p.student, ids: p.cardId, as, note });
+      /* 壳回 {ok, code, out, err, state}。`ok===false` ⇒ 工具拒绝（代码非 0）；
+         `ok===true` 但 `code!==0` ⇒ 也算失败（壳已透传工具真实退出码，D-01 审计口径）。 */
+      if (st && st.ok === false) throw new Error(st.error || st.toolOut || '工具拒绝');
+      if (st && st.code != null && Number(st.code) !== 0) throw new Error(st.err || st.out || ('工具退出码 ' + st.code));
+      try { M.applyState((st && st.state) || st); }
+      catch (e2) {
+        console.error(e2);
+        S.toast('裁决已落库，但状态包应用失败：' + e2.message + '——点右上 ⟳ 重刷', 'warn', 9000);
+      }
+      S.toast('已裁决 ' + p.cardId + '（' + as + '）—— 这条待办已自动消失', 'ok');
+      S.render();
+    } catch (e) {
+      S.toast('裁决失败：' + e.message, 'bad', 9000);
+    }
+  }
+
   async function resolve(id, action, answerIn, fromLb) {
     /* ★ 2026-11-14（异议桥）：派生条目在台账里没有行，写它必然 missing —— 前端先拦下，
-       给出真正的出口（异议裁决），不让用户点完按钮才吃一条"台账里没有这个编号"。 */
+       给出真正的出口（异议裁决），不让用户点完按钮才吃一条"台账里没有这个编号"。
+       ★ 2026-11-29：现在派生条目**有**裁决按钮了（见 resolveConflict），这条提示改成指路。 */
     const dv = viewList.find(p => p.id === id);
-    if (dv && dv.derived) { S.toast('这条是自动推进的红字异议，不走办结 —— 按详情里的裁决命令处理，裁决后它自动消失', 'warn', 8000); return; }
+    if (dv && dv.derived) { S.toast('这条是自动推进的红字异议 —— 用它自己的「保留采用答案 / 只把红字记为参考」按钮裁决（写下依据后点）', 'warn', 8000); return; }
     let answer = answerIn != null ? String(answerIn).trim() : '';
     if (answerIn == null) { const ta = document.querySelector('[data-ans="' + id + '"]'); answer = (ta ? ta.value : '').trim(); }
     if (!answer) { S.toast(action === '作废' ? '作废必须写理由（防无留痕作废）' : '先写结论再办结', 'warn'); if (!fromLb) { const ta = document.querySelector('[data-ans="' + id + '"]'); ta && ta.focus(); } return; }

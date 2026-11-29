@@ -41,11 +41,15 @@ import path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { libraryRoot, toolPath } from './_库根.mjs';
-import { readJsonStrict, writeJsonAtomic, acquireLibLock, openTransaction } from './_安全写.mjs';
+import { readJsonStrict, writeJsonAtomic, acquireLibLock, openTransaction, writeIndexGuarded } from './_安全写.mjs';
 import { parseArgs, COMMON_VALUE_FLAGS } from './_参数.mjs';
 import { indexFiles } from './_题库发现.mjs';
 /* ★ 2026-11-12（审计 F04）：`answerSource` 取值契约的唯一真源（原先三处各一份 + 两种语义）。 */
 import { isAcceptableSource, isRetiredSource } from './_来源.mjs';
+/* ★ 2026-11-29：红字归一化收敛到 `_红字冲突.mjs`（唯一真源）。 */
+import { normInk } from './_红字冲突.mjs';
+/* ★ 2026-11-29：真冲突判据（唯一真源）——「假阳性清理」动作与它同口径。 */
+import { isRealInkConflict } from './_红字冲突.mjs';
 /* ★ 2026-11-13（批次 4 / 后接 Elo）：难度在线估计（零副作用纯函数）。 */
 import { applyElo } from './_难度.mjs';
 
@@ -263,7 +267,7 @@ const blindVerified = it => ['已通过', '已修正'].includes(String((it && it
 const inkAttrOf = it => String((it && it.inkAttribution) || '').trim();
 const inkHasText = it => typeof (it && it).teacherAnswer === 'string' && String(it.teacherAnswer).trim() !== '';
 /** 答案归一化后比较（去空白、全半角归一）——与 `_录题入库.mjs` 同口径 */
-const normAns = v => String(v || '').normalize('NFKC').replace(/\s+/g, '');
+const normAns = normInk;
 /** 这张卡的答案是不是"红字"本身（answer 与红字原文一致 ⇒ 答案只可能来自红字） */
 const answerIsRedInk = it => inkHasText(it) && normAns(it.teacherAnswer) === normAns(it.answer);
 /** 答案来源门禁（2026-11-07 **第二次收紧**后的唯一口径）
@@ -375,7 +379,14 @@ function refreshAll(ledger, write = true) {
   for (const f of indexFiles(ROOT)) {
     const j = readIndex(f);
     const rows = syncIndex(j, pend);
-    if (write) { j.updatedAt = today(); writeJson(f, j); }
+    if (write) {
+      j.updatedAt = today();
+      /* ★ 2026-11-29：走**索引写守卫**（裁决痕迹单调性保护）。
+         refreshAll 会**整体重写**每个索引 ⇒ 是"静默丢字段"的高危路径。
+         守卫在这里的作用：若某个条目的裁决痕迹在这一轮里消失了 ⇒ **响亮拒绝**，
+         而不是写出一份"卡面说已裁决、索引说未裁决"的索引。 */
+      writeIndexGuarded(f, j, { write: writeJson, label: '_标记复习 refreshAll' });
+    }
     res.push({ student: j.student, file: f, rows });
   }
   return res;
@@ -1275,6 +1286,99 @@ switch (action) {
     done.forEach(x => console.log('   ' + x));
     skipped.forEach(x => console.log('   ↔ ' + x));
     if (done.length && !opt.dry) refreshAll(loadLedger());
+    break;
+  }
+
+  case '假阳性清理': {
+    /* ★ 2026-11-29（真实假阳性风暴，用户报障）：把**经当前判据确认不是真冲突**的
+       teacherConflict 标为已澄清并留痕（**不改答案、不改来源**）。
+       为什么不用「异议裁决 --as 红字参考」：那个动作会把一长串裁决说明追加进
+       `answerSourceNote`，而这 10 条的**答案本来就是对的**（红笔只是划了一道线 /
+       打了个叉 / 只写了答案的一个片段）⇒ 追加说明反而污染了来源注。
+       ⇒ 这里走另一条路：只给 teacherConflict 打上"非冲突"的结论 + 日期 + 依据，
+       **答案与来源一个字都不动**。
+       ⚠ 只清**经判据确认的**假阳性：判据说它是真冲突 ⇒ 跳过（必须走人工裁决）。
+       ⚠ 卡面同步：红字行的「⚠ 须裁决」提示要改成「✔ 已复核：非冲突」——
+         否则卡面与索引又分叉（同一个坑的老形态）。 */
+    const student = opt.student;
+    if (!student) throw new Error('假阳性清理需要 --student');
+    const { file, json } = findIndexFile(student);
+    const ids = opt.ids ? splitIds(opt.ids) : null;
+    const cleared = [], kept = [], faceFixed = [];
+    for (const { item, subject } of itemsOf(json)) {
+      if (ids && !ids.includes(item.id)) continue;
+      const tc = item.teacherConflict;
+      if (!tc || typeof tc !== 'object') continue;
+      /* ① 已经标过"非冲突"的 ⇒ **只补修卡面**（第一轮写索引成功、卡面提示语没被剥掉时会留下
+              "⚠ 须裁决"⇒ 卡面与索引分叉）；**不改索引**（幂等）。
+         ② 未裁决的 ⇒ 走完整清理（判据复核 + 打标 + 同步卡面）。 */
+      const alreadyMarked = tc.resolvedAs === '非冲突';
+      if (!alreadyMarked && !teacherConflictOpen(item)) continue;
+      if (!alreadyMarked && isRealInkConflict(item)) { kept.push(item.id + '（经判据仍是真冲突 ⇒ 必须人工裁决）'); continue; }
+      if (!alreadyMarked) {
+        if (!opt.dry) {
+          tc.resolvedAt = today();
+          tc.resolvedAs = '非冲突';
+          tc.resolvedNote = String(opt.note || '红字未提出与采用答案不同的答案主张（红笔只标记错处或只写答案片段）');
+          tc.resolvedBy = '判据复核(2026-11-29)';
+        }
+        cleared.push(item.id + '（红字「' + String(tc.teacher || '').slice(0, 40) + '」）');
+      }
+      /* 卡面同步（不留分叉）：红字行末尾那句"须裁决"要改成"已复核非冲突"。
+         ⚠ **保守且幂等**（2026-11-29 实测踩到的坑）：
+           ① 有些卡的红字行**已经有**一条旧的裁决留痕（"✔ 已裁决（官方答案，2026-11-14）：…"）——
+              那说明这条早就被人裁决过（只是索引的 resolvedAt 后来被抹掉了）。
+              ⇒ **保留它**（它写清了裁决依据，剥掉就是丢信息），
+                只确保"须裁决"提示被去掉 ⇒ **绝不追加第二句**（那看起来像裁了两次）。
+           ② 有些卡的"须裁决"提示措辞与入库器写的**不完全一致**
+              （入库器写 " ⚠ 与采用答案不一致，组卷前须裁决（`_标记复习.mjs 异议裁决`）"，
+              有的卡只有后半截）⇒ 用**宽松正则**逐条剥，别指望一次 replace 命中。
+           ③ 没有旧留痕的卡 ⇒ 追加当前这一句（说明它此前确实没被裁决过）。
+         ⚠ ④ **来源行也要对齐**（取证代理指出的缺口，2026-11-29）：
+              索引里 `answerSourceNote` **没有**「；异议裁决(官方答案)：…」后缀（那是被覆盖掉的），
+              而卡面来源行**还留着**它 ⇒ **两份事实不一致**（以后任何"索引 vs 卡面"对账门禁都会红）。
+              ⇒ 卡面来源行里的「；异议裁决(…)：…」后缀必须**与索引一致地**处理：
+                 索引没有 ⇒ 卡面也剥掉；索引有 ⇒ 保留。
+              （本题的答案与来源本身**一个字不动**，只对齐这个"裁决后缀"。） */
+      if (!opt.dry) {
+        const stuRoot = path.dirname(file);
+        const cands = [
+          subject ? path.join(stuRoot, subject, String(item.dir || ''), '错题记录.md') : null,
+          path.join(stuRoot, String(item.dir || ''), '错题记录.md'),
+        ].filter(Boolean);
+        const md = cands.find(p => fs.existsSync(p));
+        if (md) {
+          const lines = fs.readFileSync(md, 'utf8').split(/\r?\n/);
+          const ti = lines.findIndex(l => l.startsWith('> 老师红笔：') || l.startsWith('> 红字'));
+          if (ti >= 0) {
+            let ln = lines[ti];
+            const hadRuling = /✔\s*已裁决/.test(ln);
+            /* 剥掉"须裁决"提示（宽松正则，逐条剥）。 */
+            ln = ln.replace(/\s*⚠\s*与采用答案不一致[^\n]*$/, '');
+            ln = ln.replace(/\s*⚠\s*组卷前须裁决[^\n]*$/, '');
+            /* 已有旧留痕 ⇒ 保留（它已写清依据）；没有 ⇒ 补当前这一句。 */
+            if (!hadRuling) {
+              ln += ' ✔ 已复核：非冲突（' + tc.resolvedAt + '，红字未提出与采用答案不同的答案主张）';
+            }
+            lines[ti] = ln;
+          }
+          /* ④ 来源行对齐：索引没有「；异议裁决(…)」后缀 ⇒ 卡面也剥掉。 */
+          const si = lines.findIndex(l => l.startsWith('> 答案来源：'));
+          if (si >= 0 && !/异议裁决\(/.test(String(item.answerSourceNote || ''))) {
+            const before = lines[si];
+            lines[si] = before.replace(/；异议裁决\([^）]*\)[^\n]*$/, '');
+            if (lines[si] !== before) { faceFixed.push(item.id + '（来源行裁决后缀）'); }
+          }
+          tx().writeText(md, lines.join('\n'));
+        }
+      }
+    }
+    if (cleared.length && !opt.dry) { json.updatedAt = today(); writeJson(file, json); }
+    console.log('假阳性清理 ' + cleared.length + ' 题' + (opt.dry ? '（--dry 未写盘）' : '') +
+      (faceFixed.length ? '；卡面提示语同步 ' + faceFixed.length + ' 张' : ''));
+    cleared.forEach(x => console.log('   ✔ ' + x));
+    kept.forEach(x => console.log('   ↔ ' + x));
+    if ((cleared.length || faceFixed.length) && !opt.dry) refreshAll(loadLedger());
     break;
   }
 
