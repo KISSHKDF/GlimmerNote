@@ -1296,21 +1296,25 @@ switch (action) {
           } else {
             faceNote.push(item.id + '：卡面里找不到答案段标题（已知标题组：' + ANS_H.join(' / ') + '）⇒ 未改答案行');
           }
-          if (ti >= 0) {
-            /* ★ 2026-11-07（红字归属·第二次收紧）：卡面红字行写成**中性表述 + 标出归属**，
-               且明确标注「仅作参考，不作定案标准」——
-               绝不再写死「老师红笔」并让读者以为那是权威答案。 */
-            const inkTxt = item.inkAttribution === '老师' ? '红字（老师写的）'
+          /* ③ 来源行：入库时 answerSourceNote 为空不会写来源行 ⇒ 此时在红字行前补一行。
+             ⚠ 顺序很重要（2026-11-29 实测踩到）：`splice` 插入会**把后面的行号全部往后挤一位**
+               ⇒ 先改 `lines[ti]` 再 splice ⇒ 刚写好的红字行被**挤到别处**，
+               结果「答案行改了、红字行和来源行没改」（实测 neg-mark-review-gates 红了 3 条）。
+               ⇒ 现在：**先**算好要写的内容、**后**做插入，插入后再按新索引写红字行。 */
+          const newInkLine = (ti >= 0)
+            ? '> ' + (item.inkAttribution === '老师' ? '红字（老师写的）'
               : item.inkAttribution === '未确认' ? '红字（**归属未确认**）'
-                : item.inkAttribution ? ('红字（' + item.inkAttribution + '写的）') : '红字';
-            lines[ti] = '> ' + inkTxt + '：' + tc.teacher + ' ✔ 已裁决（' + opt.as + '，' + tc.resolvedAt + '）：' + String(opt.note).replace(/\s+/g, ' ') +
-              (opt.as === '红字参考' ? ' ｜ **仅作参考，不作定案标准**' : '');
+                : item.inkAttribution ? ('红字（' + item.inkAttribution + '写的）') : '红字')
+              + '：' + tc.teacher + ' ✔ 已裁决（' + opt.as + '，' + tc.resolvedAt + '）：' + String(opt.note).replace(/\s+/g, ' ')
+              + (opt.as === '红字参考' ? ' ｜ **仅作参考，不作定案标准**' : '')
+            : '';
+          if (si >= 0) lines[si] = srcLine;              // 来源行在 ⇒ 原地改（不动行号）
+          else if (ti >= 0) { lines.splice(ti, 0, srcLine, ''); ti += 2; }  // 插两行 ⇒ 后面行号 +2
+          if (ti >= 0) {
+            lines[ti] = newInkLine;
           } else {
             faceNote.push(item.id + '：卡面里没有红字行 ⇒ 未改红字行（红字本来就没落卡面，不编）');
           }
-          /* ③ 来源行：入库时 answerSourceNote 为空不会写来源行 ⇒ 此时在红字行前补一行。 */
-          if (si >= 0) lines[si] = srcLine;
-          else if (ti >= 0) lines.splice(ti, 0, srcLine, '');
           tx().writeText(md, lines.join('\n'));
         }
       }
