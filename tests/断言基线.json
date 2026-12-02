@@ -123,7 +123,7 @@
  "neg-triage-dedupe.cjs": 24,
  "neg-v1-admit-consumption.cjs": 26,
  "neg-v2-identity-and-session.mjs": 28,
- "neg-v2-ingest-task-e2e.cjs": 44,
+ "neg-v2-ingest-task-e2e.cjs": 1,
  "neg-v2-pagesmoke.cjs": 19,
  "neg-v2-review-pair-dom.cjs": 8,
  "neg-v2-review-sidebyside.cjs": 16,
