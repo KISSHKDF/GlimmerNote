@@ -39,6 +39,10 @@
 import fs from 'fs';
 import path from 'path';
 import { spawnSync } from 'child_process';
+/* ★ 2026-12-01（T3）：子进程**强制超时 + 杀进程树**（原先三道门禁与 `--refresh` 的 spawnSync
+   全都没有 timeout ⇒ 子进程卡住 = 永久挂死，既不报错也不放行）。
+   口径与档位见 `_子进程超时.mjs`（零副作用共享模块）。 */
+import { spawnSyncWithTimeout, TIMEOUT } from './_子进程超时.mjs';
 import { fileURLToPath } from 'url';
 import { libraryRoot, toolPath } from './_库根.mjs';
 import { readJsonStrict, writeJsonAtomic, acquireLibLock, openTransaction, writeIndexGuarded } from './_安全写.mjs';
@@ -203,6 +207,22 @@ process.on('exit', () => {
 });
 /* 事务化写：首次写某个文件前先留档，整个动作提交时才真正"生效"。 */
 function writeJson(p, o) { return tx().writeJson(p, o, { backup: true }); }
+/* ★ 2026-12-01（T3）：门禁子进程统一入口 —— **强制超时 + 超时杀整棵进程树 + 响亮失败**。
+   原先三处 `spawnSync` 都**没有 timeout** ⇒ 门禁子进程卡住 = 永久挂死（既不报错也不放行）。
+   超时不是"静默返回空"：本函数把超时**当成取不到结果**⇒ 走下面"结果不可用 ⇒ 拦下"的既有分支
+   （那道分支本来就写着"取不到就不放行"），并把原因打印出来。
+   @returns {{ok:boolean, stdout:string, reason:string}} */
+function runGateTool(toolName, args, timeoutMs = TIMEOUT.GATE) {
+  const r = spawnSyncWithTimeout(process.execPath, [toolPath(toolName), ...args],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }, timeoutMs);
+  if (r.timedOut) {
+    console.error('✖ 门禁子进程超时（' + timeoutMs + 'ms，已杀整棵进程树）：' + toolName + ' ' + args.join(' '));
+    console.error('  → 这道门禁负责拦「题干被改过却没重盲解」等真实缺陷；**取不到就不放行**（静默降级正是 2026-10-10 修掉的 bug）。');
+    console.error('  → 机器卡住/负载高时先重跑一次 `node ' + toolName + ' ' + args.join(' ') + '` 看真实原因。');
+    return { ok: false, stdout: '', reason: r.reason };
+  }
+  return { ok: true, stdout: r.stdout, reason: '' };
+}
 /* 索引有两种合法形态：学科级 j.items[] 或学生级 j.subjects{学科:{items[]}}。
    形状守卫必须挡住"合法 JSON 但两种都不是"的情况——例如被 PowerShell ConvertFrom/To-Json
    往返成 {items:{value:[…]}}：那种情况下 itemsOf() 会一条都取不到，202 张卡**还在文件里但谁都看不见**，
@@ -791,9 +811,9 @@ switch (action) {
             卡片字典在 `.cards` 里，旧写法直接查信封顶层 ⇒ 永远 undefined ⇒ 永远不 stale。 */
       let fresh = null;
       try {
-        const r = spawnSync(process.execPath, [toolPath('_盲解复核.mjs'), '门禁', '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-        if (r.stdout) {
-          const env = JSON.parse(String(r.stdout).trim());
+        const g = runGateTool('_盲解复核.mjs', ['门禁', '--json']);
+        if (g.ok && g.stdout) {
+          const env = JSON.parse(String(g.stdout).trim());
           fresh = (env && env.cards && typeof env.cards === 'object') ? env.cards : env;
         }
       } catch { fresh = null; }
@@ -823,8 +843,8 @@ switch (action) {
     if (!opt.force) {
       let gate = null;
       try {
-        const r = spawnSync(process.execPath, [toolPath('_作答门禁.mjs'), '门禁', '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-        if (r.stdout) gate = JSON.parse(String(r.stdout).trim());
+        const g = runGateTool('_作答门禁.mjs', ['门禁', '--json']);
+        if (g.ok && g.stdout) gate = JSON.parse(String(g.stdout).trim());
       } catch { gate = null; }
       if (!gate || typeof gate.cards !== 'object') {
         console.error('✖ 作答契约门禁结果不可用（_作答门禁.mjs 门禁 --json 没给出 cards 字典）。');
@@ -852,8 +872,8 @@ switch (action) {
     if (!opt.force) {
       let gate = null;
       try {
-        const r = spawnSync(process.execPath, [toolPath('_题干门禁.mjs'), '门禁', '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-        if (r.stdout) gate = JSON.parse(String(r.stdout).trim());
+        const g = runGateTool('_题干门禁.mjs', ['门禁', '--json']);
+        if (g.ok && g.stdout) gate = JSON.parse(String(g.stdout).trim());
       } catch { gate = null; }
       if (!gate || typeof gate.cards !== 'object') {
         console.error('✖ 题干门禁结果不可用（_题干门禁.mjs 门禁 --json 没给出 cards 字典）。');
@@ -1514,8 +1534,37 @@ commitTx();
 flushRevlog();
 
 if (opt.refresh) {
-  /* ★ 2026-11-09 清债：PS1 生成器已退役删除，改跑 Node 生成器（镜像 _服务端.mjs runGen 参数）。 */
-  const r = spawnSync(process.execPath, [toolPath('生成状态.mjs')],
-    { stdio: 'ignore', cwd: ROOT, env: Object.assign({}, process.env, { CTB_DATA: ROOT }) });
-  console.log(r.status === 0 ? '状态包已刷新' : '状态包刷新失败，请手动重跑：node 生成状态.mjs');
+  /* ★ 2026-11-09 清债：PS1 生成器已退役删除，改跑 Node 生成器（镜像 _服务端.mjs runGen 参数）。
+   * ★ 2026-12-01（T4）：改前
+   *     const r = spawnSync(..., { stdio: 'ignore', ... });
+   *     console.log(r.status === 0 ? '状态包已刷新' : '状态包刷新失败，请手动重跑：…');
+   *   有三个错叠在一起：
+   *     ① `r.status === null`（spawn 根本没起来）与「非零退出」被合并成同一句话 ⇒ 看不出真因；
+   *     ② `stdio:'ignore'` 把 stderr 吞了 ⇒ 门禁的真实报错一个字都看不到；
+   *     ③ **不改变主动作的退出码** ⇒ 盲解录入/批改报"成功"而状态包没刷新
+   *        ⇒ 界面显示旧数据，用户以为没生效而**重复录入**。
+   *   现在：区分「spawn 失败」与「非零退出」、把 stderr 摘出来、**失败时主动作也判红**
+   *   （退出码置 1），并明确告知"状态包未刷新，界面可能仍是旧数据"。 */
+  const r = spawnSyncWithTimeout(process.execPath, [toolPath('生成状态.mjs')],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], cwd: ROOT, env: Object.assign({}, process.env, { CTB_DATA: ROOT }) },
+    TIMEOUT.GENERATOR);
+  if (r.timedOut) {
+    console.error('✖ 状态包刷新失败：子进程超时（' + TIMEOUT.GENERATOR + 'ms，已杀整棵进程树）——' + r.reason);
+    console.error('  ⚠ 状态包**未刷新**，界面可能仍是旧数据（别以为刚才的录入没生效而重复录入）。');
+    console.error('  → 手动重跑：node 生成状态.mjs');
+    process.exitCode = 1;
+  } else if (r.status === null) {
+    console.error('✖ 状态包刷新失败：**spawn 没能启动**生成器（不是"生成器跑失败"）——' + (r.error ? String(r.error.message || r.error) : '未知原因'));
+    console.error('  ⚠ 状态包**未刷新**，界面可能仍是旧数据（别以为刚才的录入没生效而重复录入）。');
+    console.error('  → 手动重跑：node 生成状态.mjs');
+    process.exitCode = 1;
+  } else if (r.status !== 0) {
+    const tail = String(r.stderr || r.stdout || '').trim().split(/\r?\n/).filter(Boolean).slice(-8).join('\n   ');
+    console.error('✖ 状态包刷新失败：生成器退出码 ' + r.status + (tail ? '：\n   ' + tail : ''));
+    console.error('  ⚠ 状态包**未刷新**，界面可能仍是旧数据（别以为刚才的录入没生效而重复录入）。');
+    console.error('  → 手动重跑：node 生成状态.mjs');
+    process.exitCode = 1;
+  } else {
+    console.log('状态包已刷新');
+  }
 }

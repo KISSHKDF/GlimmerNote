@@ -56,7 +56,6 @@ window.CTB = window.CTB || {};
     return Math.round((db - da) / 864e5);
   };
   U.fmtMd = ds => (typeof ds === 'string' && ds) ? ds.slice(5).replace('-', '/') : '—';
-  U.weekLabel = ds => { const d = new Date(ds + 'T00:00:00'); const w = '日一二三四五六'[d.getDay()]; return w; };
   /* 天数的人话（null=日期非法，不写成 NaN 也不写成 0） */
   U.daysText = n => (n == null ? '日期非法' : n + ' 天');
 
@@ -69,8 +68,13 @@ window.CTB = window.CTB || {};
   U.clamp = (n, a, b) => Math.max(a, Math.min(b, n));
   U.pct = (a, b) => b ? Math.round(a / b * 100) : 0;
   U.debounce = (fn, ms) => { let t; return function () { clearTimeout(t); const a = arguments, s = this; t = setTimeout(() => fn.apply(s, a), ms); }; };
-  U.uid = p => p + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
-  U.count = (arr, fn) => { const m = {}; for (const x of arr) { const k = fn(x); if (k == null) continue; m[k] = (m[k] || 0) + 1; } return m; };
+  /* ⚠ 2026-12-01（C3-4 清理）：`U.uid` 与 `U.count` 已删除。
+     依据（全仓含 tests/ 逐符号统计，定义即唯一引用）：
+       · `U.uid`  —— 只有本行定义，全仓 0 调用点；
+       · `U.count` —— 唯一调用点是 `M.distBy`（model.js），而 `M.distBy` 本轮也已删（同样 0 调用点）
+         ⇒ 两个一起删，不留"孤儿工具函数"。
+     ⚠ 真在用的同类：需要临时 id 的地方（如 `M.sessionDrop` 用的 `kid|id` 键）都是**现算**的，
+       没有第二个"生成 id"的实现需要保留。 */
   U.sortEntries = (m, dir) => Object.entries(m).sort((a, b) => dir === 'asc' ? a[1] - b[1] : b[1] - a[1]);
   /* 简易模糊匹配（命令面板/搜索）：子序列 + 前缀加权 */
   U.fuzzy = function (q, text) {

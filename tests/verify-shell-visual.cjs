@@ -148,7 +148,12 @@ class Cdp {
   A('★ CSS 视口宽 ≤ 屏幕宽（窗口没跑出屏幕）', V.w <= V.screenW + 1, `innerWidth=${V.w} screen.width=${V.screenW}`);
   // 不变量 2：窗体确实铺满了屏幕（内缩量很小），但没有超出
   const inset = V.screenW - V.w;
-  A('★ 窗口铺满屏幕（左右内缩 ≤ 8% 屏宽，且 >0）', inset >= 0 && inset <= V.screenW * 0.08, `内缩=${inset}px / 屏宽=${V.screenW}`);
+  /* ⚠ 2026-12-02：容差要与**不变量 1 一致**（那边是 `V.w <= V.screenW + 1`）。
+     修前这里写死 `inset >= 0` ⇒ 同一组数据在两条不变量上给出相反的结论（自相矛盾）：
+     Chromium 的 `innerWidth` 可能比 `screen.width` 大 1px（边框像素口径差），
+     实测本机内缩=-1px ⇒ 不变量 1 通过、不变量 2 判红。
+     ⇒ 判据统一成「内缩 ≥ -1px（允许 1px 边框差）且 ≤ 8% 屏宽」。 */
+  A('★ 窗口铺满屏幕（左右内缩 ≤ 8% 屏宽，容许 1px 边框差）', inset >= -1 && inset <= V.screenW * 0.08, `内缩=${inset}px / 屏宽=${V.screenW}`);
   /* 不变量 3：dpr 自洽 + 物理像素在合理区间。
      ⚠⚠ 这里连踩两个坑，必须写下来：
        坑1：`screen.width` 在 Chromium 里**已经是 CSS 像素**（本机实测 screen.width=2458 == innerWidth=2458，

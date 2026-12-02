@@ -69,30 +69,6 @@
     return g;
   };
 
-  /* ---------- 横向条形榜（弱项排行用） ---------- */
-  C.hbars = function (rows, opts) {
-    opts = opts || {};
-    const max = Math.max(1, ...rows.map(r => r.value));
-    return rows.map(r =>
-      '<div class="kbar"><span class="kn" title="' + esc(r.name) + '">' + esc(r.name) + '</span>' +
-      '<div class="pbar"><i style="width:' + (r.value / max * 100) + '%;background:' + (r.color || 'var(--brand)') + '"></i></div>' +
-      '<span class="kv2">' + r.value + '</span></div>'
-    ).join('') || ('<div class="empty sm ready"><div class="e-ic">🏷️</div><b>还没有知识点标签</b>' +
-      '<div class="e-sub">错题卡填了 kpoints 之后，这里会自动排出弱项榜。</div>' +
-      '<div class="e-act"><a class="btn sm" data-go="bank">去题库浏览 →</a></div></div>');
-  };
-
-  /* ---------- sparkline ---------- */
-  C.spark = function (values, opts) {
-    opts = opts || {};
-    const W = opts.width || 120, H = opts.height || 28, color = opts.color || 'var(--brand)';
-    const max = Math.max(1, ...values);
-    if (values.length < 2) return '';
-    const pts = values.map((v, i) => (i / (values.length - 1)) * W + ',' + (H - 3 - (H - 6) * v / max));
-    return '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '">' +
-      '<polyline points="' + pts.join(' ') + '" fill="none" stroke="' + color + '" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" opacity=".8"/></svg>';
-  };
-
   /* ---------- 折线（周趋势） ---------- */
   C.line = function (labels, series, opts) {
     opts = opts || {};

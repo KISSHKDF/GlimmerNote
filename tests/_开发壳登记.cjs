@@ -30,11 +30,18 @@ function devShellRegistryPath() {
   return path.join(tmp, 'gn-dev-shell.json');
 }
 
-/** 登记刚起起来的开发壳 pid。 */
-function rememberDevShell(pid) {
+/* ★ 2026-12-02：登记里同时记**壳正在用的库目录**。
+   为什么：`tests\_测试环境.cjs::sweepStaleTempDirs()` 靠「目录名里的 pid 还活着吗」判断
+   要不要删 —— 而开发壳的副本库目录名带的是 **launch-dev 自己的 pid**（起完壳就退出 ⇒ 立刻变死）
+   ⇒ 下一个测试进程启动时把它当「崩溃残留」删掉 ⇒ 壳的库没了 ⇒ regen 出空状态包
+   ⇒ 页面 boot 不完成（实测 `verify-shell-visual.cjs` 红在「25s 内 boot 未完成」，
+      壳日志里是 `regen: 走 Node 生成器 …` 之后 `op=state bytes=129` 的空包）。
+   ⇒ 判据补一条：**这个目录正被一个活着的开发壳使用** ⇒ 不许删。
+   （本模块只做登记读写，不杀进程、不删目录 —— 零副作用纪律不变。） */
+function rememberDevShell(pid, libDir) {
   try {
     fs.writeFileSync(devShellRegistryPath(),
-      JSON.stringify({ pid: Number(pid), at: new Date().toISOString() }, null, 1) + '\n', 'utf8');
+      JSON.stringify({ pid: Number(pid), lib: libDir ? String(libDir) : '', at: new Date().toISOString() }, null, 1) + '\n', 'utf8');
   } catch { /* 登记失败不该阻断起壳 */ }
 }
 
@@ -44,7 +51,11 @@ function readDevShell() {
     const p = devShellRegistryPath();
     if (!fs.existsSync(p)) return null;
     const j = JSON.parse(fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, ''));
-    return j && Number.isFinite(Number(j.pid)) ? Number(j.pid) : null;
+    /* ★ 2026-12-02：返回形状从「裸 pid」改成 `{pid, lib}`（lib = 壳正在用的库目录，可空）。
+       调用方按 `.pid` 取 pid 的老写法要跟着改（下方 claimExclusiveShell 已改）。 */
+    return j && Number.isFinite(Number(j.pid))
+      ? { pid: Number(j.pid), lib: j.lib ? String(j.lib) : '' }
+      : null;
   } catch { return null; }
 }
 
@@ -80,8 +91,9 @@ function waitGone(pid, timeoutMs) {
  */
 function claimExclusiveShell(opts) {
   const timeoutMs = (opts && opts.timeoutMs) || 15000;
-  const pid = readDevShell();
-  if (!pid) return { closed: false, pid: null, note: '没有登记的开发壳（不杀任何进程）' };
+  const reg = readDevShell();
+  if (!reg) return { closed: false, pid: null, note: '没有登记的开发壳（不杀任何进程）' };
+  const pid = reg.pid;
   if (!pidAlive(pid)) {
     forgetDevShell();
     return { closed: false, pid, note: '登记的开发壳已死（不杀任何进程）' };

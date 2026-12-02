@@ -343,12 +343,29 @@ switch (action) {
       }
     }
     // L1+L2 单一判定、同码同判：judge 只算一次；人类模式与 --json 用同一份 problems、同一个退出码
+    /* ★ 2026-12-01（T2 空真判据）：原来 `ok: problems.length === 0` —— **扫到 0 张卡时 problems 也是 0**
+       ⇒ `ok:true` 假绿（"没发现违反"有两种原因：真检查了没问题，与**根本没有被检查的对象**）。
+       口径同 `_题干门禁.mjs` 的 `emptyButHasIndex` 与 `_数据区门禁.mjs` 的 `vacuous`：
+       **有索引文件却 0 张卡 ⇒ 判红**，并写清归因（索引有 N 个文件但扫到 0 张卡），不许只打一行 exit 1。
+       ⚠ 只在"有索引文件"时判红：压根没有索引 = 还没建库，不是门禁失败。
+       ⚠ 只作用于**门禁**动作：`清单 --json` 的形状契约是**纯 map**（首页生成器靠属性个数报"N 张卡已扫描"），
+         那里塞信封就是破契约 —— 所以清单保持空 map 不变。 */
+    const indexFileCount = indexFiles(ROOT).length;
+    const emptyButHasIndex = action === '门禁' && indexFileCount > 0 && Object.keys(map).length === 0;
+    if (emptyButHasIndex) {
+      const why = `空真：索引有 ${indexFileCount} 个文件，但扫到 0 张卡 ⇒ 没有任何被检查的对象（这不是"通过"，是"没查成"）`;
+      console.error('⛔ ' + why);
+      console.error('  → 索引读不出 / 学科目录改名 / 索引被搬走，都会长这样；先跑 `node _配图门禁.mjs 清单` 看它认出几张卡。');
+      process.exitCode = 1;
+      break;
+    }
     if (opt.json) {
       /* ⚠ 形状分两种，别混（2026-10-09 实测踩过）：`清单 --json` 是**纯 map**，首页生成器靠它的
          属性个数报「N 张卡已扫描」；`门禁 --json` 才带判定信封。把两者合一 = 页面把 ok/problems
          当成两张卡数。 */
       console.log(JSON.stringify(action === '清单' ? map : {
         ok: problems.length === 0, action, problems, warnings, archivedSkipped: archived, cards: map,
+        stats: { total: Object.keys(map).length, indexFiles: indexFileCount },
       }));
       if (action === '门禁' && problems.length) process.exitCode = 1;
       break;

@@ -34,7 +34,7 @@
   };
 
   function dueCount() {
-    let n = 0; for (const x of M.cardsOf()) { const d = M.dueInfo(x.card); if (d.code === 'due') n++; } return n;
+    return M.reviewPool().due.length;
   }
   /* 收件箱角标（2026-10-27）：只读内存里录题页缓存下来的数字。
      刻意**不在这里起进程去读收件箱** —— 侧栏每次重绘都跑一次 node 会把界面拖垮。
@@ -101,9 +101,15 @@
        为什么不塞进 M.health（dataHealth）：那不是"某道门禁读不到"，而是"整份状态包是旧的"，
        混进去会让人以为是某个门禁坏了；分开显示才能一眼归因。 */
     const hd = H.degraded;
+    /* ★ 2026-12-01（口径统一）：状态条原写 `M.cards.length`（**含已归档** 662），
+       而首页 KPI 写 `cards.length - arch`（655）⇒ 同屏两个「在册」数，用户不知哪个是真的。
+       现在统一走 `M.inBookCount()`（不含已归档），与首页一致；已归档的另计一行（不藏数据）。 */
+    const inBookN = M.inBookCount();
+    const archN = M.cards.length - inBookN;
     U.$id('statusbar').innerHTML =
       '<span><i class="dot ' + modeTxt[0] + '"></i>' + modeTxt[1] + '</span>' +
-      '<span>在册 <b class="num">' + M.cards.length + '</b> 题</span>' +
+      '<span>在册 <b class="num">' + inBookN + '</b> 题' +
+        (archN ? '<span class="muted">（已归档 ' + archN + '）</span>' : '') + '</span>' +
       '<span>未办结待办 <b class="num">' + M.pendingOpen().length + '</b></span>' +
       (bad.length ? '<span class="sb-bad" title="' + U.esc(M.healthText()) + '">⚠ 门禁降级 ' + bad.length + ' 项</span>' : '') +
       (hd ? '<span class="sb-bad" title="' + U.esc(hd.detail || '') + '">⚠ 数据可能不是最新（' + U.esc(hd.code) + '）</span>' : '') +

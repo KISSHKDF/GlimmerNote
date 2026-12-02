@@ -101,6 +101,13 @@
       if (x.c.reviewStatus === '复习中·待批改') toReview++;
       if (M.mastered(x.c)) mastered++;
     }
+    /* ★ 2026-12-01（口径统一）：本页的「到期」是**账面到期**（建议日已到，含已掌握与待批改），
+       与首页/复习流的「到期待复习」（到期且现在就能练）**不是同一个数**。
+       修前三个界面各报各的（86 / 34 / 20），用户无法互相印证 ⇒ 现在：
+         · 本页仍报账面到期（它要覆盖"所有该还账的题"，含暂时练不了的）；
+         · 但**必须说清**账面到期里有多少现在练不了，并给出与复习流一致的"可练到期"数。
+       `M.dueBuckets` 是唯一口径真源（AGENTS.md 红线 8：一份事实只住一个家）。 */
+    const dueB = M.dueBuckets(cards);
     riskList.sort((a, b) => b.dd.overdue - a.dd.overdue);
     /* ⚠ 2026-10-11：到期环在 due=0 时一律显示 **0%**，会被读成"都掌握了"，
        而真实原因往往是"从未产生过到期日"（本库实测：201 张在册题 nextDue 全为空）。
@@ -108,7 +115,11 @@
     const dueTri = !withNextDue ? 'none' : (due > 0 ? 'due' : 'clear');
     const dueRing = dueTri === 'none'
       ? { pct: 0, color: 'var(--text3)', sub: '到期 —（本范围 ' + inBook.length + ' 题都没有 nextDue：从未排过期，不是「都复习完了」）' }
-      : { pct: U.pct(due, inBook.length), color: 'var(--bad)', sub: '到期 ' + due + '（逾期 ' + overdue + '）' };
+      : { pct: U.pct(due, inBook.length), color: 'var(--bad)',
+          sub: '到期 ' + due + '（逾期 ' + overdue + '）' +
+            (dueB.duePractice !== due ? '；其中现在就能练 ' + dueB.duePractice : '') +
+            (dueB.dueMastered ? '、已掌握待清 ' + dueB.dueMastered : '') +
+            (dueB.duePending ? '、等批改 ' + dueB.duePending : '') };
 
     /* 双孩子对比（仅「全部」范围） */
     const cmp = M.isAll() ? M.students().map(k => {

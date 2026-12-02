@@ -31,6 +31,8 @@ import { libraryRoot } from './_库根.mjs';
 import { writeJsonAtomic, acquireLibLock } from './_安全写.mjs';
 /* ★ 2026-11-04（M1·实测）：参数解析改走**唯一实现** `_参数.mjs`。 */
 import { parseArgs, COMMON_VALUE_FLAGS } from './_参数.mjs';
+/* ★ 2026-12-01（T6 判据收敛）：题库发现的**唯一真源**（含「作业/假期」跳过 + 深度档位）。 */
+import { indexFiles, MAX_DEPTH_2 } from './_题库发现.mjs';
 
 const ROOT = libraryRoot();
 /* ★ 2026-10-30（外部审计 D02）：跨进程写锁（壳 / HTTP 服务端 / 命令行三条通道共用同一把，见 _安全写.mjs）。
@@ -79,21 +81,12 @@ if (grade) {
   if (/^[._]/.test(grade)) die('年级不能以 . 或 _ 开头');
 }
 
-/* ---------- 重名检查（与 生成状态.mjs 同口径：扫两层找 _索引.json 比 student 字段）---------- */
-function findIndexes(base, depth) {
-  const out = [];
-  let ents;
-  try { ents = fs.readdirSync(base, { withFileTypes: true }); } catch { return out; }
-  for (const e of ents) {
-    if (!e.isDirectory()) continue;
-    if (e.name.startsWith('.') || e.name.startsWith('_')) continue;
-    const dir = path.join(base, e.name);
-    const idx = path.join(dir, '_索引.json');
-    if (fs.existsSync(idx)) out.push(idx);
-    if (depth > 1) out.push(...findIndexes(dir, depth - 1));
-  }
-  return out;
-}
+/* ---------- 重名检查（与 生成状态.mjs 同口径：扫两层找 _索引.json 比 student 字段）----------
+ * ★ 2026-12-01（T6 判据收敛）：原先这里是**另一份** `findIndexes(base, depth)` 实现，
+ *   **没有跳过名单** ⇒ 会把「作业/假期」类目录也算进来（而其它工具都跳过）⇒ 分母不一致。
+ *   现在统一 import `_题库发现.mjs` 的 `indexFiles`（唯一真源，含「作业/假期」跳过）。
+ *   ⚠ 深度语义保持「最多 2 层」（旧 `findIndexes(ROOT, 2)` 的口径）——
+ *     `_题库发现.mjs` 新增的 `maxDepth` 参数口径已用实测对拍校准。 */
 const readJson = (p) => {
   let t = fs.readFileSync(p, 'utf8');
   if (t.charCodeAt(0) === 0xFEFF) t = t.slice(1);
@@ -141,7 +134,7 @@ if (fs.existsSync(idxPath)) {
 }
 
 /* 别处已有同名学生（历史库目录名可能是 <年级>-<姓名>）→ 拒 */
-for (const f of findIndexes(ROOT, 2)) {
+for (const f of indexFiles(ROOT, [], MAX_DEPTH_2)) {
   let j = null;
   try { j = readJson(f); } catch { continue; }
   if (String(j.student || '').trim() === name) {

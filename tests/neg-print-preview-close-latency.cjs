@@ -249,7 +249,8 @@ async function main() {
       A('N0 变异成功：把 .print-lock 的 pointer-events 改回 auto', false, '替换没生效');
     } else {
       fs.writeFileSync(cssPath, mutated, 'utf8');
-      await ev('location.reload()').catch(() => { });
+      /* 文件已变异不代表 WebView 已加载新字节；普通 reload 可能仍复用旧 CSS。 */
+      await (await cdpConnect()).send('Page.reload', { ignoreCache: true });
       await sleep(5000);
       await waitPageReady();
       const n1 = JSON.parse(await ev(`(function(){
@@ -260,17 +261,20 @@ async function main() {
           document.body.appendChild(b);
           var rect=b.getBoundingClientRect();
           var top=document.elementFromPoint(Math.round(rect.left+rect.width/2), Math.round(rect.top+rect.height/2));
+          var lock=document.getElementById('printLock');
+          var out={ hitTarget: top?(top.id||top.className||top.tagName):'null',
+                    pointerEvents: lock?getComputedStyle(lock).pointerEvents:'n/a', hidden:lock?lock.hidden:true };
           b.remove(); CTB.shell.printLock(false);
-          return JSON.stringify({ hitTarget: top?(top.id||top.className||top.tagName):'null' });
+          return JSON.stringify(out);
         } catch(e){ return JSON.stringify({err:String(e&&e.message)}); }
       })()`));
       A('N0 变异成功：把 .print-lock 的 pointer-events 改回 auto', true);
       A('N1 变异后按钮被遮罩挡住（⇒ U1 那条判据真的会因为这个变异而变红）',
-        n1.hitTarget !== '__probeBtn', JSON.stringify(n1));
+        n1.pointerEvents === 'auto' && n1.hidden === false && n1.hitTarget !== '__probeBtn', JSON.stringify(n1));
     }
   } finally {
     fs.writeFileSync(cssPath, orig, 'utf8');
-    await ev('location.reload()').catch(() => { });
+    await (await cdpConnect()).send('Page.reload', { ignoreCache: true }).catch(() => { });
     await sleep(4000);
     try { await waitPageReady(); } catch { }
   }

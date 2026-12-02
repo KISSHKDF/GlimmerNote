@@ -50,6 +50,25 @@
     if (c.reviewCount) return '复习中';
     return '未复习';
   }
+  /* ★ 2026-12-01（口径统一 · 互斥划分说明）：
+     本页的「状态」筛选是**互斥划分**（一张卡只落一个桶，判定顺序：已归档 > 已掌握 >
+     待批改 > 到期 > 复习中 > 未复习）⇒ 「状态=到期」筛出来的数**必然小于**首页的
+     「到期待复习」——差额就是「已掌握但建议日没清」与「印过卷在等家长批改」那两类。
+     这不是 bug，是**两个不同的数**；但修前界面上一个字都没说 ⇒ 用户看到
+     「统计页 86 / 复习流 34 / 题库筛 20」会以为数据在丢。
+     现在把差额写进筛选台，让三个数能互相印证（唯一口径真源 = `M.dueBuckets`）。 */
+  function stateGapNote() {
+    const b = M.dueBuckets(M.cardsOf());
+    if (!b.dueAll) return '';
+    const parts = [];
+    if (b.duePractice !== b.dueAll) parts.push('现在就能练 <b class="num">' + b.duePractice + '</b>');
+    if (b.dueMastered) parts.push('已掌握待清 <b class="num">' + b.dueMastered + '</b>');
+    if (b.duePending) parts.push('等批改 <b class="num">' + b.duePending + '</b>');
+    if (!parts.length) return '';
+    return '<div class="small muted" style="margin-top:6px">ℹ 账面到期 <b class="num">' + b.dueAll + '</b> 题；' +
+      '本页「状态」筛选是**互斥划分**（一张卡只落一个桶），所以「状态=到期」筛出的数更少：' +
+      parts.join('、') + ' 这两类会落进别的桶。</div>';
+  }
 
   V.render = function (el) {
     const all = M.cardsOf();
@@ -83,6 +102,7 @@
       row('盲解', chipRow('blind', ['全部', 'ok', 'no'], f.blind, v => v === 'ok' ? '已通过' : v === 'no' ? '未过 / 存疑' : '全部')) +
       row('考点', kpSelect(all)) +
       '</div></div>' +
+      stateGapNote() +
       '<div class="row bk-bar"><span class="small muted" id="bkCount">' + countHtml(fn) + '</span>' +
       '<span class="small muted">· 点击行看详情；勾选进组卷篮</span>' +
       '<span class="tb-sp"></span><button class="btn sm" id="bkAddBasket">➕ 把筛选结果全选进组卷篮（上限 30）</button>' +
@@ -183,8 +203,16 @@
     if (p.code) { f.code = p.code; save(); S.render(); return; }
     /* 考点联动入口（2026-11-09）：stats 薄弱知识点榜点击带 kp 进来（镜像 p.code 模式） */
     if (p.kp) { f.kp = p.kp; save(); S.render(); return; }
-    /* 复习流空态里的「看被拦的题」会带 blind=no 进来（此前没人消费这个参数 ⇒ 点了没反应） */
-    if (p.blind) { f.blind = p.blind; f.q = ''; save(); S.render(); return; }
+    /* ⚠ 2026-12-01（C3-2 清理）：此前这里还有一条 `if (p.blind) { f.blind = p.blind; f.q=''; ... }`。
+       它是**永远进不去的死分支** ——
+         · 全仓 `route('bank', {blind: ...})` 的产出者**0 个**（本次发版把复习流里的「按盲解未过筛出来看原因」
+           按钮删了；取证：src/app/js 全域搜 `blind:` 且带 route 的命中 0 处，
+           唯一提到它的只有 tests\verify-v2-route-cta.cjs 的**注释**）；
+         · 且 `neg-review-counts.cjs` 还专门断言「界面上不得再出现 `bankBlind` 入口」⇒ 那个按钮确实没了。
+       ⇒ 留着它只会让人以为"还能从外部跳进来按盲解筛"。
+       ⚠ 但 `f.blind` **这个筛选状态本身要留着** —— 题库页的「盲解」筛选胶囊行（见上方
+         `chipRow('blind', ['全部','ok','no'], ...)`）仍在用它，删了会让那个筛选器永远失效。
+         删的只是**路由参数入口**，不是筛选能力。 */
     if (p.openKey) { const x = M.cards.find(c => c.key === p.openKey); if (x) openCard(x); }
   };
 

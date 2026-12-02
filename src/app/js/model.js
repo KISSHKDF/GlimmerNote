@@ -15,12 +15,19 @@
   }
 
   /* ---------- 常量字典（与工具侧语义对齐，不自造含义） ---------- */
-  /* ⚠ 2026-10-11（F-RB-1，高）：M.LADDER 是**工具侧的历史/文案表**
-     （`_标记复习.mjs:39 LADDER`；该文件 `intervalOf` 的注释明确写着「LADDER 常量保留给文案/历史引用，
-     判定统一走本函数」）。旧 review.js 的 previewIv 却拿它当判据算「答对后下一次几天」⇒
-     答对只给 1 天，比「半对」的 3 天还短（方向反了），与工具真正写进 nextDue 的值差 6 天。
-     **凡算建议日一律走下面的 M.intervalOf（与工具 intervalOf 同口径），禁止再用 M.LADDER。** */
-  M.LADDER = [1, 3, 7, 15, 30, 60, 90];
+  /* ⚠ 2026-10-11（F-RB-1，高）·★ 2026-12-01（C3-3 清理）：**`M.LADDER` 已删除**。
+     它是**工具侧的历史/文案表**（`_标记复习.mjs:122 LADDER`；该文件 `intervalOf` 的注释明确写着
+     「LADDER 常量保留给文案/历史引用，判定统一走本函数」）。旧 review.js 的 previewIv 却拿它当判据
+     算「答对后下一次几天」⇒ 答对只给 1 天，比「半对」的 3 天还短（方向反了），
+     与工具真正写进 nextDue 的值差 6 天。
+     ⇒ 本文件头原本写着「**凡算建议日一律走 M.intervalOf，禁止再用 M.LADDER**」，
+       既然它**已经不在导出面上**，那条禁令就升级成事实：**别再把它加回来**。
+     ⚠ 删除依据（grep 全仓，含 tests/）：
+       · 生产调用点 **0 个**（src/app/js 全域只有本文件这一处定义 + 注释）；
+       · 测试断言依赖 **0 个** —— `tests\neg-v2-ui-review-bank.cjs:96-98` 断言的是
+         「review/bank 里**不得出现** `M.LADDER[`」（反向断言，删掉本文件的这行不影响它成立）；
+         `tests\neg-interval-and-axis.cjs:28` 查的是**工具侧**的 LADDER_OK，与本表无关。
+       · 真正在用的同口径表是下面这个 `M.INTERVAL_LADDER_OK`（由那条反向断言交叉校验，漂移即红）。 */
   M.INTERVAL_LADDER_OK = [7, 15, 30, 60, 90];
   /* 间隔 —— **与工具同口径的唯一实现**，照抄 `_标记复习.mjs:181 intervalOf`。
      工具在 actGrading:229 先落 reviews、:232 再算 passStreak ⇒ 传入的 pass **已含本次**。
@@ -213,11 +220,91 @@
     if (a) return a.ok;
     return M.blindOk(c);          // 兜底：旧状态包没有 admit 时退回原来的判断
   };
+  /* 常规复习池：总览、侧栏与复习流共用同一计数口径。
+     已掌握/已归档是正常退出，不能混进到期数或冒充准入校验失败。 */
+  M.reviewPool = function (all = M.cardsOf()) {
+    const pool = { cards: [], due: [], unrev: [], mastered: [], archived: [], blocked: [] };
+    for (const x of all) {
+      const c = M.cardOf(x);
+      if (c.status === '已归档' || c.reviewStatus === '已归档') { pool.archived.push(x); continue; }
+      if (M.mastered(c)) { pool.mastered.push(x); continue; }
+      if (!M.canGroup(c)) { pool.blocked.push(x); continue; }
+      pool.cards.push(x);
+      if (M.dueInfo(c).code === 'due') pool.due.push(x);
+      else if (!c.reviewCount) pool.unrev.push(x);
+    }
+    return pool;
+  };
+  /* ★ 2026-12-01（口径统一）：**「到期」在三个界面各报各的** ⇒ 同库三个数字：
+       统计页 86 / 复习流 34 / 题库筛选「状态=到期」20 —— 用户无法互相印证，
+       看起来像数据在丢。实测（真库 662 张卡，2026-12-01）：
+         86 = 账面到期（建议日已到，只排除已归档）—— 含已掌握、含「复习中·待批改」
+         34 = 复习流到期池（再排除已掌握、准入不过）—— **含**「等批改」（reviewPool 不排除它）
+         20 = 现在就能练（到期、可练、且**不是**「等批改」；题库状态筛选是互斥划分，待批改优先）
+       三者的差是**有名字的**：差额来自「已掌握但没清建议日」与「印过卷等家长批改」。
+     本函数是**唯一口径真源**：各界面报数从这里取，并在界面上说清自己报的是哪一个。
+      ⚠ 不许各界面再自己数一遍（那正是本缺陷的成因）。
+      ⚠ 口径钉死（真库实测恒等式，2026-12-01）：
+          账面到期 86 = 现在就能练 20 + 已掌握待清 52 + 等批改 14
+        「等批改」是**独立一桶**：印过卷、等家长批改的题，题库状态筛选里「待批改」优先于「到期」，
+        所以它不进「状态=到期」那一桶（20）；而复习流的 `reviewPool` **不排除**它
+        （既有契约，`tests\neg-review-counts.cjs` 钉着）⇒ 复习流那个数（34）含这 14 张。
+        ⇒ 本函数把几个口径**分开报**（duePool = 复习流口径 / duePractice = 现在就能练），
+        界面自己挑要报哪个，并说明差额去哪。 */
+  M.dueBuckets = function (all = M.cardsOf()) {
+    const b = {
+      total: 0,                    // 在册题总数（含已归档）
+      inBook: 0,                   // 在册且未归档
+      dueAll: 0,                   // 账面到期：建议日已到（只排除已归档）
+      duePractice: 0,             // 到期且可练（**不含**已掌握、不含等批改）——「现在就能练」
+      duePool: 0,                  // 复习流到期池的数（含等批改，因为 reviewPool 不排除它）
+      mastered: 0, archived: 0, blocked: 0, pendingReview: 0,
+      dueMastered: 0,              // 到期但已掌握（账面到期里"练不了"的部分）
+      duePending: 0,               // 到期且在等批改（印过卷、等家长批改）
+      overdueMax: 0,
+    };
+    const pool = M.reviewPool(all);
+    b.mastered = pool.mastered.length;
+    b.archived = pool.archived.length;
+    b.blocked = pool.blocked.length;
+    b.duePool = pool.due.length;
+    for (const x of pool.due) {
+      const o = M.dueInfo(x.card).overdue || 0;
+      if (o > b.overdueMax) b.overdueMax = o;
+    }
+    for (const x of all) {
+      const c = M.cardOf(x);
+      b.total++;
+      const arch = (c.status === '已归档' || c.reviewStatus === '已归档');
+      if (!arch) b.inBook++;
+      if (arch || M.dueInfo(c).code !== 'due') continue;
+      b.dueAll++;
+      if (M.mastered(c)) { b.dueMastered++; continue; }
+      if (c.reviewStatus === '复习中·待批改') { b.duePending++; continue; }
+      b.duePractice++;
+    }
+    b.pendingReview = all.filter(x => M.cardOf(x).reviewStatus === '复习中·待批改').length;
+    return b;
+  };
+  /* 在册题数（唯一口径）：**不含已归档**。
+     修前状态条写 `M.cards.length`（含已归档 662）、首页写 `cards.length - arch`（655），
+     同屏两个数。统一走这里。 */
+  M.inBookCount = function (all = M.cardsOf()) {
+    let n = 0;
+    for (const x of all) {
+      const c = M.cardOf(x);
+      if (c.status === '已归档' || c.reviewStatus === '已归档') continue;
+      n++;
+    }
+    return n;
+  };
   /* 准入被拒的人话理由（抽屉里显示"为什么这张卡不能进篮子"） */
   M.admitWhy = function (c) { const a = M.admitOf(c); return a && !a.ok ? (a.why || '未通过准入') : ''; };
 
   /* ---------- 错因/知识点聚合 ---------- */
-  M.distBy = function (cards, fn) { return U.count(cards, fn); };
+  /* ⚠ 2026-12-01（C3-4 清理）：`M.distBy` 已删除（定义即唯一引用：全仓含 tests/ 只有这一处）。
+     它只是 `U.count` 的一层门面，而 `U.count` 也只有它一个调用点 ⇒ 两个一起删。
+     真正在用的同族是下面两个：`M.causeKey`（判据）与 `M.kpointRank`（榜，带 F-17 的 null 不入榜）。 */
   M.causeKey = c => c.causeLayer && c.causeCode ? c.causeLayer + c.causeCode : null;
   M.kpointRank = function (cards, minN) {
     const m = {}; for (const x of cards) for (const kp of ((x.card && x.card.kpoints) || [])) { if (kp == null || kp === '') continue; m[kp] = (m[kp] || 0) + 1; }   // F-17：null 不入榜
@@ -352,6 +439,7 @@
       startedAt: s.startedAt,
       idx: s.idx,
       results: s.results,
+      gradeLog: s.gradeLog || [],           // ★ 2026-12-01：判定事件栈（撤销的真相源）
       skipped: s.skipped || {},
       committed: s.committed || {},
       refs: (s.queue || []).map(r => ({ kid: r.kid, subject: r.subject, id: r.card.id, key: r.key || (r.kid + '|' + r.subject + '|' + r.card.id) })),
@@ -372,10 +460,27 @@
       queue,
       idx: Math.min(Number(saved.idx) || 0, queue.length),
       results: saved.results || {},
+      gradeLog: Array.isArray(saved.gradeLog) ? saved.gradeLog : [],
       skipped: saved.skipped || {},
       committed: saved.committed || {},
       startedAt: saved.startedAt || new Date().toISOString(),
     };
+    /* 老会话（2026-12-01 之前落盘的）没有 gradeLog ⇒ 从 results 反推一条事件栈，
+       否则撤销会把那条判定直接抹掉（退化成修前的老行为）。反推只能恢复"每卡最后一次"，
+       老会话本来也没有"同一张卡判两次"的历史（那是修后才有的形态），所以无损失。 */
+    if (!M.session.gradeLog.length && Object.keys(M.session.results).length) {
+      const n = Object.keys(M.session.results).length;
+      M.session.gradeLog = Object.values(M.session.results).map(r => ({
+        key: r.kid + '|' + r.subject + '|' + r.id, id: r.id, kid: r.kid, subject: r.subject,
+        res: r.res, date: r.date || U.today(), by: r.by || '', note: r.note || '',
+        causeConfirmedByNote: !!r.causeConfirmedByNote,
+        /* idxBefore = -1 = "老会话，位置不可知" ⇒ 撤销时退回上一题（退化成修前的行为，
+           但至少不会把 idx 拽到 0 让人从头重做）。 */
+        idxBefore: -1,
+      }));
+      /* 让这些事件的 idxBefore 呈递减序：最后一次判定对应最近的 idx */
+      M.session.gradeLog.forEach((ev, i) => { ev.idxBefore = Math.max(0, M.session.idx - (n - i)); });
+    }
     /* 被剔除的卡（已撤/已改号）其判定一并清掉 —— 判定跟着卡走，卡没了判定留着
        会在结算屏变成"幽灵条目"（落库时对不上号）。 */
     if (dropped) {
@@ -388,35 +493,92 @@
   };
   M.startSession = function (queue) {
     if (!queue.length) return null;
-    M.session = { queue, idx: 0, results: {}, committed: {}, startedAt: new Date().toISOString() };
+    M.session = { queue, idx: 0, results: {}, gradeLog: [], committed: {}, startedAt: new Date().toISOString() };
     sessionSave();
     return M.session;
   };
-  M.sessionGrade = function (res) {
+  /* ★ 2026-12-01（修「判错后队尾重做 ⇒ 第一次判定被吞」）：
+     `s.results` 是**按卡号**索引的（kid|subject|id ⇒ 一张卡一条），
+     而复习流有「判错的题队尾再做一遍」⇒ **同一张卡在一场里会被判两次**。
+     修前：第二次判定直接覆盖第一次（`results[k] = {...}`），
+          而 `sessionUndo` 只知道"删掉这条" ⇒ 一次撤销把**两次判定一起抹掉**。
+     实测（2026-12-01，用仓库原文复现）：
+          第一次判「错」→ results = {M0001: 错}
+          第二次判「对」→ results = {M0001: 对}     ← 第一次的「错」没了
+          撤销一次      → results = {}               ← 两次判定一起没了
+     后果：孩子第一次做错、订正后做对，界面只记「对」⇒ 连对次数虚高、建议复习日被推后、
+          掌握判定提前；而用户以为「撤销只撤最后一次」，一次按 U 就丢掉两题判定。
+     修法：**统一事件栈** `s.gradeLog`（判定与跳过都 push 一条，带 idxBefore 与 kind），
+          `s.results` 改为**由 gradeLog 派生**的视图（每卡取最后一次判定）。
+          撤销 = pop 最后一个事件 → 重建 results ⇒ 第一次的判定精确恢复。
+          落库口径不变（`endSession` 仍按卡取最终判定，工具侧每批每卡只接受一个结果）。
+          ⚠ 「跳过」也进事件栈：修前跳过只动 s.skipped + idx（不进 results），
+            撤销栈若只认判定事件 ⇒ 「跳过 → 撤销」会退回到**上一题**而不是那道被跳过的题，
+            语义就错了（跳过是"我没判这道"，撤销它应该回到这道题）。 */
+  const rebuildResults = (s) => {
+    const r = {};
+    for (const ev of (s.gradeLog || [])) {
+      r[ev.key] = { id: ev.id, kid: ev.kid, subject: ev.subject, res: ev.res, date: ev.date };
+      if (ev.by) r[ev.key].by = ev.by;
+      if (ev.note) r[ev.key].note = ev.note;
+      if (ev.causeConfirmedByNote) r[ev.key].causeConfirmedByNote = true;
+    }
+    return r;
+  };
+  M.sessionGrade = function (res, extra) {
     const s = M.session; if (!s || !s.queue[s.idx]) return;
     const ref = s.queue[s.idx];
-    s.results[ref.kid + '|' + ref.subject + '|' + ref.card.id] = { id: ref.card.id, kid: ref.kid, subject: ref.subject, res, date: U.today() };
+    const k = ref.kid + '|' + ref.subject + '|' + ref.card.id;
+    const ex = extra || {};
+    s.gradeLog = s.gradeLog || [];
+    s.gradeLog.push({
+      key: k, id: ref.card.id, kid: ref.kid, subject: ref.subject,
+      res, date: U.today(), by: gradByKid(),
+      note: ex.note || '', causeConfirmedByNote: !!ex.causeConfirmedByNote,
+      idxBefore: s.idx,
+    });
+    s.results = rebuildResults(s);
+    s.idx++;
+    sessionSave();
+    M.emit();
+  };
+  /* 「跳过本题」：也记成一条事件（kind='skip'），让撤销栈语义统一
+     （跳过后按 U ⇒ 回到那道被跳过的题，而不是上一题）。 */
+  M.sessionSkip = function () {
+    const s = M.session; if (!s || !s.queue[s.idx]) return;
+    const ref = s.queue[s.idx];
+    s.skipped = s.skipped || {};
+    s.skipped[ref.key] = 1;
+    s.gradeLog = s.gradeLog || [];
+    s.gradeLog.push({ kind: 'skip', key: ref.key, idxBefore: s.idx });
     s.idx++;
     sessionSave();
     M.emit();
   };
   M.sessionUndo = function () {
     const s = M.session; if (!s) return;
-    if (s.idx < s.queue.length) {                     // 还停在未答题上：若该题已判过（重改）先清掉
-      const ref = s.queue[s.idx], k = ref.kid + '|' + ref.subject + '|' + ref.card.id;
-      if (s.results[k]) delete s.results[k];
-      else if (s.idx > 0) { const p = s.queue[s.idx - 1]; delete s.results[p.kid + '|' + p.subject + '|' + p.card.id]; s.idx--; }
-      /* ⚠ 2026-10-12（BUG-06，中）：跳过标记必须与撤销**同步清理**。
-         原实现只动 results/idx，从不碰 s.skipped ⇒ "跳过 → 撤销"后回到那道题，
-         它却仍被算作"已跳过"：结算屏照报"另 N 题跳过未判"，
-         而"只练这 N 题"会把**已经判过的题**拉进新会话（第一次判定随 M.session=null 丢失）。
-         ⚠ 第一版修复也写错过：清的是 `s.queue[s.idx].key`（撤销**前**那张），
-         而撤销会把 idx 退回**上一张** ⇒ 该清的那张标记原封不动（探针实测仍为 1）。
-         正确判据：清**退回后 idx 所指那道题**的标记 —— 那才是用户眼前、语义上"没跳过"的题。 */
-      if (s.skipped && s.idx < s.queue.length && s.queue[s.idx]) delete s.skipped[s.queue[s.idx].key];
-    } else {                                          // 已到尾部：撤最后一题的判定
-      const p = s.queue[s.queue.length - 1]; delete s.results[p.kid + '|' + p.subject + '|' + p.card.id]; s.idx--;
-      if (s.skipped) delete s.skipped[p.key];
+    /* 撤销 = 撤掉**最近一次判定事件**（gradeLog 的最后一条）⇒ 重建 results。
+       修前是"删掉这条 results"，在「同一张卡判了两次」时会把两次判定一起抹掉（见上方注释）。
+       修后：pop 一条 ⇒ 第一次的判定精确恢复，用户按一次 U 只撤最后一次。 */
+    s.gradeLog = s.gradeLog || [];
+    const ev = s.gradeLog.pop();
+    s.results = rebuildResults(s);
+    if (ev) {
+      s.idx = Math.max(0, Math.min(s.idx, ev.idxBefore));
+      /* 撤掉「跳过」时，那道题的跳过标记也要清 —— 否则它仍被算作"已跳过"（BUG-06 同族）。 */
+      if (ev.kind === 'skip' && s.skipped) delete s.skipped[ev.key];
+    } else {
+      /* 没有判定事件可撤（老会话没有 gradeLog，或跳过是**直接改 s.skipped/idx** 的旧路径）
+         ⇒ 退回上一题，并清掉**退回后**那道题的跳过标记。
+         ⚠ 旧契约（`tests\neg-v2-identity-and-session.mjs` 的「尾部撤销同样清标记」）：
+           队列只有 1 题、已跳到尾部（idx=1）时撤销，也必须清掉那道题的标记 ——
+           所以清的条件**不能**写 `s.idx < s.queue.length`（那会漏掉尾部这一格）。
+           正确判据：清**退回后**所指那道题（`s.queue[s.idx]`，越界时退回队尾那道）。 */
+      s.idx = Math.max(0, s.idx - 1);
+      if (s.skipped) {
+        const back = s.queue[s.idx] || s.queue[s.queue.length - 1];
+        if (back) delete s.skipped[back.key];
+      }
     }
     sessionSave();
     M.emit();
@@ -456,7 +618,14 @@
      ⚠ BUG-12（高·判定丢失）修复：`endSession` 把"组卷成功、批改失败"的组登记进 committed 并
      把判定摘出 results，所以**只数 results 会漏掉它们** ⇒ 结算屏以为"这场没判任何题"、
      又因 rows.length=0 不给落库按钮（review.js:324）⇒ 判分永久丢失且无入口可补。
-     判据必须是"还有没有任何东西没写回台账"，而不是"results 里还有几条"。 */
+     判据必须是"还有没有任何东西没写回台账"，而不是"results 里还有几条"。
+
+     ⚠ 2026-12-01（C3-4）：**生产侧已无调用点** —— 结算屏（review.js）现在用的是
+     `M.sessionPendingCount()`（数「还有多少条判定没写回台账」），不再调本函数。
+     但**不能删**：`tests\neg-v2-identity-and-session.mjs:121` 有一条断言
+     「sessionOutstanding 能列出欠账的组」直接调它 ⇒ 删了会让那条**不在本轮范围内**的用例变红。
+     （那个测试文件由别人负责，本轮不许改。）⇒ 保留定义 + 明确标注它已无生产调用点，
+     将来若那条断言被迁移掉，本函数即可一并删除。 */
   M.sessionOutstanding = function () {
     const s = M.session; if (!s) return [];
     const g = {};

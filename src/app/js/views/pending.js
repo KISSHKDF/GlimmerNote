@@ -61,9 +61,18 @@
     bind(box);
     const p = S.routeParam();
     if (p && p.anchor) {
-      const t = U.$id(p.anchor);
-      if (t) { t.scrollIntoView({ block: 'center' }); t.classList.add('anchor'); setTimeout(() => t.classList.remove('anchor'), 1800); }
-      S.route('pending'); // 清 param
+      /* ⚠ 2026-12-01（C3-1）：`anchor:'new'` 是**「打开新建表单」**的语义，不是滚动锚点。
+         此前这里只有滚动逻辑（`U.$id(p.anchor)` 找列表里的条目 id）⇒ `anchor:'new'` 找不到任何
+         元素 ⇒ 什么都不发生 ⇒ 首页那个 `addPend` 动作（现在有了「＋ 记一条」按钮）点了没反应。
+         现在：`anchor:'new'` 直接打开「＋ 记一条新待办」表单（与工具栏「pdAdd」按钮同一条路）。 */
+      if (p.anchor === 'new') {
+        addDialog();
+        S.route('pending'); // 清 param
+      } else {
+        const t = U.$id(p.anchor);
+        if (t) { t.scrollIntoView({ block: 'center' }); t.classList.add('anchor'); setTimeout(() => t.classList.remove('anchor'), 1800); }
+        S.route('pending'); // 清 param
+      }
     }
   };
 
@@ -677,18 +686,49 @@
     for (const id of oc.del) V.localDel(id);
     return { cleared: oc.del, kept: oc.keep, unknown: oc.keep.filter(k => k.status === 'unknown').map(k => k.id) };
   };
+  /* ---------- 复制（WebView2 里 navigator.clipboard 常不可用，三层兜底） ----------
+     ⚠ 2026-12-01（C3-5）：此前这里是 `try { await navigator.clipboard.writeText(txt); } catch (e) { }`
+     —— **空 catch**。同仓 `ingest.js:77` 的 `copyText` 明确写了「WebView2 里 navigator.clipboard 常不可用」
+     并做了 `execCommand('copy')` 兜底；这里没有 ⇒ 复制失败时**界面全程显示绿色成功提示**，
+     用户以为办结包已复制，粘出来是**空的**（而且没有任何一处说"复制失败了"）。
+     现在：与 ingest.js **同款**三层兜底（clipboard → execCommand → 失败），
+     且失败时**明确提示**（不许静默），文案说明"文件已下载、复制失败、请手动打开文件"。 */
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (e) { /* 落到下一层 */ }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed'; ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e) { return false; }
+  }
   V.exportPkg = async function () {
     const local = V.localGet();
     const ids = Object.keys(local);
     if (!ids.length) return S.toast('本地没有未导出的结论（在每条待办里先写结论再点「复制为本地结论」或落库失败自动进）', 'warn');
     const pkg = { exportedAt: new Date().toISOString(), tool: 'ctb-v2', resolves: ids.map(id => ({ id, action: local[id].action, answer: local[id].answer })) };
     const txt = JSON.stringify(pkg, null, 1);
-    try { await navigator.clipboard.writeText(txt); } catch (e) { }
+    /* 复制**不许静默**：成功与否都要有话说（见上面 copyText 的注释）。 */
+    const copied = await copyText(txt);
     const blob = new Blob([txt], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = 'ctb-pending-' + U.today() + '.json';
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    if (!copied) {
+      /* 文件**已经下载**了（上面的 a.click()），只是没进剪贴板 ⇒ 文案必须说清"复制失败、请手动打开文件"，
+         绝不能让用户以为"整件事失败了"或"已经复制好了"。 */
+      S.toast('文件已下载（复制失败，请手动打开 ctb-pending-' + U.today() + '.json）', 'warn', 9000);
+    }
     if (H.mode === 'shell' || H.mode === 'server') {
       /* 2026-10-25 换 S.confirm：壳里原生 confirm 不可见且冻结整页（见 shell.js S.confirm 注释） */
       if (await S.confirm({
