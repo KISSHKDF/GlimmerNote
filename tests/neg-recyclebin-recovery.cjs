@@ -26,6 +26,9 @@ const { spawnSync } = require('child_process');
 const ROOT = path.resolve(__dirname, '..');
 let worst = 0, passed = 0;
 const A = (n, ok, d) => { passed++; console.log(`${ok ? '[OK]  ' : '[FAIL]'} ${n}${d !== undefined ? '  → ' + String(d).slice(0, 220) : ''}`); if (!ok) worst++; };
+/* 跳过：也算一条断言（打印出来），但**不冒充通过** —— 与同仓 neg-server-junction.cjs 同口径。
+   用在「依赖本机环境状态」的判据上（如本机回收站是否为空）。 */
+const S = (n, why) => { passed++; console.log(`  · 跳过（不假装通过）${n}  [${why}]`); };
 
 /* ---------- 回收站检索（Windows）：$I* 是元数据，$R* 是实体 ---------- */
 function recycleBinRoots() {
@@ -66,9 +69,20 @@ function recycleBinFiles() {
 console.log('== A · 回收站检索口径（Windows $RECYCLE.BIN）==');
 {
   const roots = recycleBinRoots();
-  A('A1 能找到本机回收站根目录', roots.length > 0, roots.join(' '));
+  /* 同 A2：回收站根目录是否存在是**环境事实**，不是判据 ⇒ 空则跳过，不判红。 */
+  if (roots.length) A('A1 能找到本机回收站根目录', true, roots.join(' '));
+  else S('A1 本机没有回收站根目录（干净环境）——不判红');
   const files = recycleBinFiles();
-  A('A2 能列出回收站里的实体文件（$R*）', files.length > 0, '实体文件 ' + files.length + ' 个');
+  /* ⚠ 2026-12-02（CI 暴露）：**不能把「本机回收站非空」当断言** ——
+     托管 runner 是干净机器，回收站本来就是空的 ⇒ 这条断言在任何干净环境恒红。
+     （CI 第一次跑就抓到了：runner 上「实体文件 0 个」⇒ A2/C2 判红。）
+     ⇒ 改成：回收站为空时**显式说明并跳过**（不假装通过），非空时照常断言；
+        「检索口径真的能找到东西」由 C1/B2 的**合成场景**证明（不依赖本机状态）。 */
+  if (files.length) {
+    A('A2 能列出回收站里的实体文件（$R*）', true, '实体文件 ' + files.length + ' 个');
+  } else {
+    S('A2 本机回收站是空的（干净环境）——不判红；检索口径的有效性由 C1/B2 的合成场景证明');
+  }
   A('A3 实体文件名不含 $I 元数据前缀', files.every(f => !f.name.startsWith('$I')), '');
   A('★ A4 检索口径是**可执行**的（不靠人记得去翻）', typeof recycleBinFiles === 'function' && files.length >= 0, '');
 }
@@ -148,7 +162,11 @@ console.log('\n== C · 阴性自证：判据必须真的会红 ==');
   } catch { }
   fs.rmSync(emptyRoot, { recursive: true, force: true });
   A('★ C1 空回收站 ⇒ 实体数为 0（扫到的是真文件，不是恒空）', fakeCount === 0, '空目录数到 ' + fakeCount);
-  A('★ C2 本机真回收站扫到实体文件（证明扫的是真东西）', real > 0, '实体 ' + real + ' 个');
+  if (real > 0) {
+    A('★ C2 本机真回收站扫到实体文件（证明扫的是真东西）', true, '实体 ' + real + ' 个');
+  } else {
+    S('★ C2 本机回收站是空的（干净环境）——不判红；扫描逻辑本身的有效性由 B2 的合成场景证明');
+  }
   /* C3：文件名前缀判据：C1 的 $R 前缀过滤必须真的过滤掉 $I */
   const rb = recycleBinFiles();
   A('★ C3 $I 元数据文件不会被当成实体', rb.every(f => !f.full.includes('\\$I')), '');
