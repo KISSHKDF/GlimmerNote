@@ -53,9 +53,30 @@ if (/fixtures/.test(String(E.LIB_SOURCE || ''))) {
    没报 `断言=N` 的用例也计入"未申报"。退出前统一结算，不达标则 `process.exitCode = 1`。
    更新基线：`node tests\run.mjs --update-baseline`（会打印差异，便于提交时审阅）。 */
 const BASELINE_FILE = path.join(ROOT, 'tests', '断言基线.json');
+/* ★ 2026-12-02：基线**按档分桶**。
+   起因（实测踩到）：同一份 `tests\\断言基线.json` 被 fixture 档与 quick 档**共用**，
+   而两档跑的用例集合不同 ⇒ 同名用例的断言数会被**后跑的那档覆盖**：
+     · `neg-v2-ingest-task-e2e.cjs` 在 quick 档是 44，在 fixture 档（无 exe/无真壳）早退只报 1
+       ⇒ fixture 档跑一次 --update-baseline 就把 quick 档的 44 覆盖成 1
+     · `e2e-writepath.cjs` 同理被覆盖成 0
+   ⇒ 后果：**两档互相破坏基线**，CI（fixture）与本地（quick）轮流报"断言数下降/未申报"。
+   修法：基线文件改成 `{ "<档>": { "<用例>": N, ... } }`；旧格式（扁平）读入时归到
+     **"legacy" 桶**（保留旧值，两档都拿它当"至少不低于"的下限），下一次 --update-baseline
+     写出分档格式。
+   ⚠ 兼容期：读到分档格式就用该档的；读到扁平格式就用扁平的（不分档，避免旧文件直接炸）。 */
 let ASSERT_BASELINE = {};
-try { ASSERT_BASELINE = JSON.parse(fs.readFileSync(BASELINE_FILE, 'utf8').replace(/^\uFEFF/, '')); }
-catch { ASSERT_BASELINE = {}; }
+try {
+  const raw = JSON.parse(fs.readFileSync(BASELINE_FILE, 'utf8').replace(/^\uFEFF/, ''));
+  const isBucketed = raw && typeof raw === 'object' &&
+    ['fixture', 'quick', 'full', 'legacy'].some(k => Object.prototype.hasOwnProperty.call(raw, k));
+  ASSERT_BASELINE = isBucketed ? raw : { legacy: raw };
+} catch { ASSERT_BASELINE = { legacy: {} }; }
+/** 本档该用的基线：分档桶优先；没有分档桶时退回 legacy 桶（旧文件兼容）。 */
+const BASELINE_FOR_MODE = (function () {
+  const b = ASSERT_BASELINE[mode];
+  if (b && typeof b === 'object') return b;
+  return ASSERT_BASELINE.legacy || {};
+})();
 const ASSERT_SEEN = {};        // script → 本轮实测断言数（取最大，容忍同文件多档）
 const ASSERT_UNREPORTED = [];  // 跑了但没报 `断言=N` 的用例
 const UPDATE_BASELINE = process.argv.includes('--update-baseline');
@@ -96,15 +117,21 @@ function settleAssertionBudget() {
     (ASSERT_UNREPORTED.length ? '、**未申报断言数 ' + ASSERT_UNREPORTED.length + ' 个**' : ''));
 
   if (UPDATE_BASELINE) {
-    const next = Object.assign({}, ASSERT_BASELINE, ASSERT_SEEN);
+    /* 分档写：每档一个桶，互不覆盖（见上面 ASSERT_BASELINE 的注释） */
+    const next = Object.assign({}, ASSERT_BASELINE);
+    next[mode] = Object.assign({}, next[mode] || {}, ASSERT_SEEN);
+    if (next.legacy && Object.keys(next.legacy).length) {
+      /* legacy 桶的内容已经被分档取代 ⇒ 保留它但标清是历史（不参与对账） */
+      next._legacyNote = '旧扁平格式的基线（2026-12-02 之前）；分档后不再参与对账';
+    }
     fs.writeFileSync(BASELINE_FILE, JSON.stringify(next, null, 1) + '\n', 'utf8');
-    console.log('  ✔ 已更新基线：' + BASELINE_FILE + '（' + Object.keys(next).length + ' 个用例）');
+    console.log('  ✔ 已更新基线：' + BASELINE_FILE + '（档 ' + mode + '：' + Object.keys(next[mode]).length + ' 个用例；全文件 ' + Object.keys(next).length + ' 桶）');
     return;
   }
 
   const dropped = [], unknown = [];
   for (const k of names) {
-    const base = ASSERT_BASELINE[k];
+    const base = BASELINE_FOR_MODE[k];
     if (base === undefined) { unknown.push(k + '（' + ASSERT_SEEN[k] + '）'); continue; }
     if (ASSERT_SEEN[k] < base) dropped.push(k + '：' + base + ' → ' + ASSERT_SEEN[k]);
     else if (ASSERT_SEEN[k] > base) console.log('  ↑ ' + k + ' 断言增加 ' + base + ' → ' + ASSERT_SEEN[k] + '（跑 --update-baseline 登记）');
@@ -854,6 +881,27 @@ function runTool(script, args) {
    这些都是纯 node、不起壳的：跑得动、够快，就全部前置为硬门禁。
    顺序：通道形状 → 原子写 → 分片往返 → 路径包含 → 服务端 4 条 → v1 注入消费 → 题干形状/指纹。 */
 const unitTests = [
+  /* ★ 2026-12-01/02：审计整改批次的新用例（零库依赖/纯内存，挂在 quick+full 档）。
+     ⚠ 同时也挂在 fixture 档的 HERMETIC 里 —— 两档都跑，所以**断言基线必须按档分桶**
+       （见 ASSERT_BASELINE 的注释：同一份基线被两档共用会互相覆盖）。
+     · 复习流重排判定不丢（事件栈 + 撤销只撤最后一次 + 谁判的落进结果）
+     · 到期/在册口径统一（唯一真源 + 恒等式对账 + 界面写清差额）
+     · 工具链收敛（判据单一真源 / 子进程超时杀树 / 空真判据 / 口径对拍）
+     · 素材灭失显式豁免（机械复核 + 欠账可见 + 找回自动解除）
+     · 回收站找回护栏（母本被删进回收站是原件的最后一站）
+     · 闭环稽核「已补建卡」须由真实卡片证明
+     · 台账保全 / 体检摘要分类 / 录题页「挂到」独立 id / 壳的 CTB_DATA 注入与转义作用域 */
+  ['neg-review-requeue-undo.cjs'],   // 复习流重排判定不丢（事件栈 + 撤销只撤最后一次）
+  ['neg-due-counts-converge.cjs'],   // 到期/在册口径统一（唯一真源 + 恒等式 + 差额说明）
+  ['neg-tool-convergence.cjs'],      // 工具链收敛（判据单一真源 / 超时杀树 / 空真判据）
+  ['neg-lost-verify.cjs'],          // 素材灭失显式豁免（机械复核 + 找回自动解除）
+  ['neg-recyclebin-recovery.cjs'],   // 回收站找回护栏（母本被删进回收站是最后一站）
+  ['neg-closure-completed-add.cjs'], // 闭环稽核「已补建卡」须由真实卡片证明
+  ['neg-ledger-preservation.cjs'],   // 台账保全（写操作不许丢既有定位/元数据）
+  ['neg-health-summary.cjs'],        // 体检摘要分类（硬门禁红才阻断，进度红只提示）
+  ['neg-ingest-student-select-id.cjs'], // 录题页「挂到」下拉必须独立 id（卡挂错孩子的护栏）
+  ['neg-shell-datahook.cjs'],       // 壳起子进程必注入 CTB_DATA（开发模式找不到库的根因）
+  ['neg-shell-escape-and-dispatch.cjs'], // 壳的转义作用域 + 分派失败响应形状
   ['repo-hygiene.cjs'],                // ★ 全仓内部痕迹机检（B-09：真实化名/内部根名 tracked 0 命中；fixture 模式也跑）
   ['fixtures-smoke.cjs'],            // ★ fixtures 合成库真能用（F-05：此前 fixtures\ 是空目录）
   ['portability.cjs'],                 // ★ 可搬移性（2026-10-12）：运行时代码零硬编码路径 + exe 不嵌绝对路径 + 版本资源 + 崩溃兜底 + 日志轮转
