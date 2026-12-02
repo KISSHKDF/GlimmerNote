@@ -480,7 +480,11 @@ function audit(root) {
     }
 
     /* G4：学科目录 ↔ subjects 键；闭集；`<小名>\` 这一层是**与 N11 对称的闭集**
-       （规范 §二 N11 末段）：只允许 `_索引.json` + N4 学科目录 + `原卷\` + `_`/`.` 开头的程序件。
+       （规范 §二 N11 末段）：只允许 `_索引.json` + N4 学科目录 + `_`/`.` 开头的程序件。
+       ⚠ **不放 `原卷\`**（2026-12-02，N10 收口）：原卷**只有学科层一种形态**。
+         真库曾有三套并存落点（学生层 181 张卡 / 学科层 214 张 / 收件箱 217 张），
+         同一个孩子同一科的工作家住在哪都不一样 ⇒ 破 P9（一孩一库、规则逐字相同）。
+         2026-12-02 迁移后 662/662 张卡的 `page` 全在学科层，学生层目录已删除。
        ⚠ **不放 `*.md` 报告件**（报告件只在学科目录层，N11④）：学生层是"身份 + 学科"的骨架，
          塞进随笔文件会让"这个学生有哪几科"不可枚举。 */
     const subjObj = j && j.subjects && typeof j.subjects === 'object' && !Array.isArray(j.subjects) ? j.subjects : null;
@@ -488,14 +492,20 @@ function audit(root) {
     const keys = subjObj ? Object.keys(subjObj) : [];
     for (const k of keys) if (!SUBJECTS.includes(k)) put('G4', idx, '`subjects` 的键「' + k + '」不在学科闭集 {' + SUBJECTS.join(' ') + '} 内（N4）');
     const subjectDirs = [];
-    const LAYER_ALLOW = '`<小名>\\` 这一层只允许 `_索引.json`、N4 学科目录、`原卷\\` 与 `_`/`.` 开头的程序件（规范 §二 N11 末段；`*.md` 报告件只在学科目录层）';
+    const LAYER_ALLOW = '`<小名>\\` 这一层只允许 `_索引.json`、N4 学科目录与 `_`/`.` 开头的程序件（规范 §二 N11 末段；`*.md` 报告件只在学科目录层；`原卷\\` 已废除——原卷只有学科层一种形态，N10）';
     for (const c of listEntries(sDir) || []) {
       const cp = path.join(sDir, c.name);
       if (c.name === '_索引.json') continue;
       if (residueHit.has(cp)) continue;                                 // 已由 G7 点名
       if (REGISTERED_FILES.includes(c.name)) continue;                  // 库级台账下沉 = G9 的事，不在这里重复刷屏
       if (!isStudentDirName(c.name)) continue;                          // ④ `_`/`.` 开头（含 N12 的 `_备份-真源\`，任意层级）
-      if (c.isDir && c.name === ORIG_DIR) continue;                     // ③ N10 形态 A：<小名>\原卷\<批次>\（判据在 _原卷台账.mjs）
+      if (c.isDir && c.name === ORIG_DIR) {
+        /* ★ 2026-12-02（N10 收口）：学生层的 `原卷\` **不再合法** —— 原卷只有学科层一种形态。
+           判据不是审美：落地前真库有三套并存落点（学生层/学科层/收件箱），
+           "这张卡的原图在哪儿"没有唯一答案 ⇒ 破 P9。留在这儿就会有人再往里放东西。 */
+        put('G4', cp, '学生层不许有 `原卷\\`（N10：原卷只有 `<小名>\\<学科>\\原卷\\<批次>\\` 一种形态）—— 学科是题的属性，原卷归属学科层，学生层放它会让学科归属只能靠文件名猜');
+        continue;
+      }
       if (c.isDir && (SUBJECTS.includes(c.name) || keys.includes(c.name))) { subjectDirs.push(c.name); continue; }   // ② N4 学科目录
       put('G4', cp, (c.isDir ? '目录' : '文件') + '不属于 `<小名>\\` 这一层的闭集 —— ' + LAYER_ALLOW);
     }

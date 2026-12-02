@@ -93,12 +93,11 @@ function buildLegal(root) {
   wf(path.join(root, '_原图', 'ab', 'ab' + 'c'.repeat(62) + '.jpg'), 'x\n');
   mkStudent(root, '小甲', { 数学: ['M0001-煮面条最少时间未作答'], 语文: [] });
   mkStudent(root, '小乙', {});
-  /* N10 两种合法原卷落点 + §3.4 ③ 的合法中间产物位置 */
-  wf(path.join(root, '小甲', '原卷', '2026-11-06-合卷', 'p1.jpg'), 'x\n');
+  /* N10 原卷落点（2026-12-02 起**只有学科层一种形态**）+ §3.4 ③ 的合法中间产物位置 */
   wf(path.join(root, '小甲', '数学', '原卷', '2026-11-06-数学', 'p1.jpg'), 'x\n');
   fs.mkdirSync(path.join(root, '小甲', '数学', 'M0001-煮面条最少时间未作答', 'tiles'), { recursive: true });
   wf(path.join(root, '小甲', '数学', 'M0001-煮面条最少时间未作答', 'tiles', '0-0.png'), 'x\n');
-  fs.mkdirSync(path.join(root, '小甲', '原卷', '2026-11-06-合卷', '_crops'), { recursive: true });
+  fs.mkdirSync(path.join(root, '小甲', '数学', '原卷', '2026-11-06-数学', '_crops'), { recursive: true });
   /* N11 闭集：③ 待办证据（两种）· ④ *.md 报告件 · ⑤ `_` 开头；N12 的 `_备份-真源\`（任何层级） */
   wf(path.join(root, '小甲', '数学', '待办证据', 'ev-01.png'), 'x\n');
   wf(path.join(root, '小甲', '语文', '_待确认证据-20261015', 'ev-02.png'), 'x\n');
@@ -230,17 +229,27 @@ function greenCase(title, mutate) {
   A('【防假阳】' + title + ' ⇒ 全绿', r.code === 0 && !!bad && bad.length === 0,
     'exit=' + r.code + (bad && bad.length ? ' 首条：' + bad[0].rule + ' ' + bad[0].why : ''));
 }
-greenCase('N10 形态 A：`<小名>\\原卷\\<批次>\\`', (lib) => {
+/* ★ 2026-12-02（N10 收口）：学生层的 `<小名>\\原卷\\` **不再合法** ⇒ 由"正例"翻成"负例"。
+   真库曾有三套并存落点（学生层 181 张卡 / 学科层 214 张 / 收件箱 217 张），
+   "这张卡的原图在哪儿"没有唯一答案 ⇒ 破 P9。 */
+{
+  const lib = freshLib();
   wf(path.join(lib, '小甲', '原卷', '2026-11-06-合卷', 'p2.jpg'), 'x\n');
-});
-greenCase('N10 形态 B：`<小名>\\<学科>\\原卷\\<批次>\\`', (lib) => {
+  const r = gateJson(lib);
+  const vs = r.json ? r.json.violations : [];
+  const hit = vs.find(v => v.rule === 'G4' && /学生层不许有/.test(v.why));
+  A('N10 学生层 `<小名>\\原卷\\` ⇒ 判红（只有学科层一种形态）',
+    r.code !== 0 && !!hit,
+    'exit=' + r.code + (hit ? ' ' + hit.why : ' 未命中 G4/学生层不许有'));
+}
+greenCase('N10 唯一合法形态：`<小名>\\<学科>\\原卷\\<批次>\\`', (lib) => {
   wf(path.join(lib, '小甲', '数学', '原卷', '2026-11-06-数学', 'p2.jpg'), 'x\n');
 });
 greenCase('`tiles\\` 在卡目录内部', (lib) => {
   fs.mkdirSync(path.join(lib, '小甲', '数学', 'M0001-煮面条最少时间未作答', 'tiles', '5'), { recursive: true });
 });
 greenCase('`_crops\\` 在原卷目录内部', (lib) => {
-  fs.mkdirSync(path.join(lib, '小甲', '数学', '原卷', '2026-11-06-数学', '_crops'));
+  fs.mkdirSync(path.join(lib, '小甲', '数学', '原卷', '2026-11-06-数学', '_crops'), { recursive: true });
 });
 greenCase('`*.bak` 在 `_备份-真源\\` 内部（§3.4 豁免①）', (lib) => {
   wf(path.join(lib, '_备份-真源', '_待确认-20261106-040650912.json.bak'), '{}\n');
@@ -289,11 +298,12 @@ greenCase('N11③ `_待确认证据-<YYYYMMDD>\\` 在学科目录里', (lib) => 
 greenCase('N11④ `*.md` 报告件在学科目录里（不许套卡目录格式）', (lib) => {
   wf(path.join(lib, '小甲', '数学', '2026-10-07-Unit3词组句子默写-批改报告.md'), '# 报告\n');
 });
-greenCase('N11 末段：`<小名>\\原卷\\<批次>\\` 与任意 `_` 开头条目在学生层合法（与学科层的不对称处只有 `*.md`）', (lib) => {
-  wf(path.join(lib, '小甲', '_随手留档.json'), '{}\n');
-  fs.mkdirSync(path.join(lib, '小甲', '_某工具暂存'));
-  wf(path.join(lib, '小甲', '原卷', '2026-11-06-跨学科', 'p9.jpg'), 'x\n');
-});
+/* ★ 2026-12-02（N10 收口）：学生层的 `原卷\` **不再合法** ⇒ 这条断言只保留
+   "`_` 开头条目在学生层合法"这一半（原卷那半已由上面"N10 学生层原卷 ⇒ 判红"单独钉住）。 */
+      greenCase('N11 末段：任意 `_` 开头条目在学生层合法（与学科层的不对称处只有 `*.md`）', (lib) => {
+        wf(path.join(lib, '小甲', '_随手留档.json'), '{}\n');
+        fs.mkdirSync(path.join(lib, '小甲', '_某工具暂存'));
+      });
 greenCase('N11⑤ `_` 开头的程序件在学科目录里', (lib) => {
   wf(path.join(lib, '小甲', '数学', '_裁图记录.json'), '{}\n');
   fs.mkdirSync(path.join(lib, '小甲', '数学', '_某工具暂存'));
@@ -654,7 +664,7 @@ negCase('G11', 'C段·`_笔形\\<小名>\\` 下出现文件（只允许 `<标签
 console.log('\n── ②.6 G11 防假阳：内容差异不判红 + 合规率按学生分别算 ──');
 {
   const lib = freshLib();
-  /* 小甲：四科 + 原卷（跨学科）+ 数学待办证据 + 数学报告件 + 英语原卷；小乙：只有语文一科、什么都不多。 */
+  /* 小甲：四科 + 学科层原卷 + 数学待办证据 + 数学报告件 + 英语原卷；小乙：只有语文一科、什么都不多。 */
   const p = path.join(lib, '小甲', '_索引.json');
   const j = JSON.parse(fs.readFileSync(p, 'utf8'));
   j.subjects['物理'] = { items: [] };
@@ -662,11 +672,11 @@ console.log('\n── ②.6 G11 防假阳：内容差异不判红 + 合规率按
   wj(p, j);
   fs.mkdirSync(path.join(lib, '小甲', '物理'));
   fs.mkdirSync(path.join(lib, '小甲', '英语'));
-  wf(path.join(lib, '小甲', '原卷', '2026-11-06-跨学科', 'p1.jpg'), 'x\n');
+  wf(path.join(lib, '小甲', '物理', '原卷', '2026-11-06-物理', 'p1.jpg'), 'x\n');
   wf(path.join(lib, '小甲', '数学', '待办证据', 'ev.png'), 'x\n');
   wf(path.join(lib, '小甲', '数学', '2026-11-06-批改报告.md'), '# r\n');
   const r = gateJson(lib);
-  A('【防假阳】G11-B：两个学生的学科集合/可选顶**各不相同**（小甲 4 科+原卷+待办证据+报告件；小乙 1 科）⇒ 全绿',
+  A('【防假阳】G11-B：两个学生的学科集合/可选顶**各不相同**（小甲 4 科+学科层原卷+待办证据+报告件；小乙 1 科）⇒ 全绿',
     r.code === 0 && r.json.violations.length === 0, 'exit=' + r.code + (r.json.violations.length ? ' 首条：' + r.json.violations[0].why : ''));
   A('【防假阳】G11-B：该库里两个学生的"必答项"各自成立（不因对方少了什么而红）',
     r.json.g11.mandatory.length === 2 && r.json.g11.mandatory.every((m) => m.ok), JSON.stringify(r.json.g11.mandatory));

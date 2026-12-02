@@ -462,9 +462,12 @@ const S = (name, why) => { skipped++; P('[SKIP]' + name + '  → ' + why); };
   /* 2026-11-01：「📥 原件」按钮下线（界面只留 裁图 / 原图 两个概念；原因见 shell.js 灯箱注释：
      全库 346 条 import 与 origPage 逐字节相同，零信息量）。这里改成**防漂移**断言：
      ① 灯箱工具条不得再存在 #lbImp 节点、文案不得再出现「原件」二字；
-     ② M.origOf 不得再吐 origImport 字段（界面与数据层解耦）；
-     ③ 数据层 origImport 仍在（它是「原图从哪来」的登记字段，不许被顺手删掉；`_影像备份` 分母已按 P10 退休）。
-     旧断言「原件显隐与数据一致」绑的就是这个已下线的概念，一并撤掉。 */
+     ② M.origOf 不得再吐 origImport 字段（界面与数据层解耦）。
+     ③ ★ 2026-12-02（原图落点统一）：台账的 `import` 字段**随收件箱清空一并退役**（193 → 0）——
+        它的定义就是"收件箱里同源那一份"，而收件箱不再承重（页已全部搬进学科层工作家，
+        `page` 自带批次目录 ⇒ 溯源信息在 page 里，不在 import 里）。
+        断言随之改为：**`import` 为 0，且 `page` 自带批次目录**（= 溯源没丢，只是换了字段承载）。
+        旧断言「原件显隐与数据一致」绑的就是这个已下线的概念，一并撤掉。 */
   const LB2 = JSON.parse(await cdp.evalJs(`(async function(){
     var xs=CTB.model.cards.filter(function(x){var c=x.card;return c.origPage&&c.img;});
     var x=xs[0]; if(!x) return JSON.stringify({skip:'no-card'});
@@ -473,13 +476,15 @@ const S = (name, why) => { skipped++; P('[SKIP]' + name + '  → ' + why); };
     var g=function(i){return document.getElementById(i)};
     var out={id:x.card.id,impNode:!!g('lbImp'),tools:(document.querySelector('.lb-tools')||{}).textContent||'',
              impField:('origImport' in CTB.model.origOf(x.card)),
-             dataImportN:CTB.model.cards.filter(function(y){return y.card.origImport;}).length};
+              dataImportN:CTB.model.cards.filter(function(y){return y.card.origImport;}).length,
+              pageBatchN:CTB.model.cards.filter(function(y){return y.card.origPage && y.card.origPage.split('/').length>=5;}).length,
+              pageHasBatch:CTB.model.cards.filter(function(y){return y.card.origPage && y.card.origPage.split('/').length>=5;}).length>0};
     CTB.shell.closeLightbox();
     return JSON.stringify(out);
   })()`));
   A('「📥 原件」已从灯箱下线（防漂移）', LB2.skip ? true : (LB2.impNode === false && LB2.tools.indexOf('原件') < 0), (LB2.tools || '').replace(/\\s+/g, ' ').slice(0, 60));
   A('M.origOf 不再吐 origImport 字段', LB2.skip ? true : LB2.impField === false, LB2.impField);
-  A('数据层 origImport 仍在（只下线界面，备份分母不受影响）', LB2.skip ? true : LB2.dataImportN > 0, '带 import 的卡 ' + LB2.dataImportN + ' 张');
+  A('数据层 import 已随收件箱清空退役（=0），且 page 自带批次目录（溯源没丢）', LB2.skip ? true : (LB2.dataImportN === 0 && LB2.pageHasBatch), '带 import 的卡 ' + LB2.dataImportN + ' 张，带批次目录的 ' + LB2.pageBatchN + ' 张');
 
   // revealFile 探针：用一个不存在的路径，绝不开资源管理器窗口，只看壳日志有没有走到 C# Reveal
   /* ★ 2026-10-23：日志已搬到 %LOCALAPPDATA%\拾光小册\shell.log（程序目录可能只读） */

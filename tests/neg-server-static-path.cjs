@@ -145,8 +145,13 @@ const asJoined = rel => path.normalize(path.join(ROOT, rel));   // 服务端等�
             if (hit) return;
             const r = rel ? rel + '/' + e.name : e.name;
             if (e.isDirectory()) { if (!/^(_|\.)/.test(e.name)) walk(path.join(d, e.name), r, depth - 1); continue; }
-            if (/[\u4e00-\u9fa5]/.test(e.name) && e.name.includes('-') &&
-              !/^[_.]/.test(e.name) && !e.name.includes('.bak')) hit = r;
+            /* ★ 2026-12-02 修：**只挑图片**。
+               原来挑任意「中文名 + 连字符」的文件，断言它必须 200 —— 但 200 只对**图片**成立
+               （R8 类型准入：`.md`/`.html` 一律 403）。挑文件的顺序一变（这轮原图落点统一改了目录形状），
+               它就可能挑到 `.md` ⇒ 断言语义漂移成"报告件必须 200"，那是与 R8 相反的期望。
+               判据的**本意**是"包含性判据不误伤根内的中文长文件名" ⇒ 拿图片来举证件。 */
+            if (/\.(jpe?g|png|webp|gif|bmp)$/i.test(e.name) && /[\u4e00-\u9fa5]/.test(e.name) &&
+              e.name.includes('-') && !/^[_.]/.test(e.name) && !e.name.includes('.bak')) hit = r;
           }
         };
         walk(E.LIB, '', 2);
