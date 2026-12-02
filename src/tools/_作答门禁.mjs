@@ -57,6 +57,8 @@ import { multiPartCoverage } from './_小问.mjs';
 /* ★ 2026-11-04（M1·实测）：参数解析改走**唯一实现** `_参数.mjs`。 */
 import { parseArgs, COMMON_VALUE_FLAGS } from './_参数.mjs';
 import { indexFiles } from './_题库发现.mjs';
+/* ★ 2026-12-01（T5 判据收敛）：图形签名的唯一实现（与 `_盲解复核.mjs` 共用）。 */
+import { figureSignatureOf as figureSignatureOfShared } from './_图形签名.mjs';
 
 const ROOT = libraryRoot();
 /* ★ 2026-10-30（外部审计 D02）：跨进程写锁（壳 / HTTP 服务端 / 命令行三条通道共用同一把，见 _安全写.mjs）。
@@ -142,15 +144,13 @@ const plainText = h => String(h || '')
  *   · 兼容：老卡没有 answerSlotsFp → 只告警不阻断（与 blindFingerprintVer 同为渐进式）；
  *     跑 `刷指纹` 以当前题干为基线补登记，此后享受保护。
  */
-function figureSignatureOf(stemHtml) {
-  const parts = [];
-  for (const m of String(stemHtml || '').matchAll(/<svg[\s\S]*?<\/svg>/gi)) parts.push(m[0]);
-  for (const m of String(stemHtml || '').matchAll(/<img\b[^>]*>/gi)) parts.push(m[0]);
-  // 图形片段里的排版属性同样要规范化：只认结构，不认宽度/样式（理由同上，防"修宽即失效"）
-  return parts
-    .map(s => s.replace(/\s(?:width|height|style)\s*=\s*"[^"]*"/gi, '').replace(/\s+/g, ' ').trim())
-    .join('\n');
-}
+/* ★ 2026-12-01（T5 判据收敛）：图形签名的**算法本体**已搬到 `src\tools\_图形签名.mjs`
+   （零副作用共享模块，与 `_盲解复核.mjs` 共用同一份抽取/拼接/规范化实现）。
+   本文件原先自己抄了一份 `figureSignatureOf`（剥 width/height/style），与盲解那份
+   （不剥）**各写各的** ⇒ 同一判据两份实现必然漂移（AGENTS.md 红线 8）。
+   口径**一字不变**：这里要的仍是"剥样式"那一份（跑一次 `修宽` 就让全库指纹失效
+   ⇒ 人学会"见红就刷章"，门禁退化成橡皮图章）。 */
+const figureSignatureOf = (stemHtml) => figureSignatureOfShared(stemHtml);
 const answerContractFingerprint = (stemHtml) =>
   crypto.createHash('sha256')
     .update(plainText(stemHtml) + '\u0000' + figureSignatureOf(stemHtml), 'utf8')
@@ -528,10 +528,33 @@ switch (action) {
     const block = rows.filter(r => !r.ok && !r.archived);
     const archived = rows.filter(r => !r.ok && r.archived);
     const problems = block.map(r => `${r.key}[${r.problems.map(p => p.msg).join('；')}]`);
+    /* ★ 2026-12-01（T2 空真判据）：原来 `ok: block.length === 0` —— **扫到 0 张卡时 block 也是 0**
+       ⇒ `ok:true` 假绿："没发现违反"有两种原因 —— 真检查了没问题，与**根本没有被检查的对象**。
+       口径同 `_题干门禁.mjs` 的 `emptyButHasIndex`（有索引文件却 0 张卡 ⇒ 判红）与
+       `_数据区门禁.mjs` 的 `vacuous`。归因必须写清"索引有 N 个文件但扫到 0 张卡"，不许只打一行 exit 1。
+       ⚠ 只在"有索引文件"时判红：压根没有索引 = 还没建库，不是门禁失败（同 `_题干门禁` 口径）。 */
+    const indexFileCount = indexFiles(ROOT).length;
+    const emptyButHasIndex = indexFileCount > 0 && rows.length === 0;
+    if (emptyButHasIndex) {
+      const why = `空真：索引有 ${indexFileCount} 个文件，但扫到 0 张卡 ⇒ 没有任何被检查的对象（这不是"通过"，是"没查成"）`;
+      if (opt.json) {
+        console.log(JSON.stringify({
+          ok: false, action, problems: [why], archivedSkipped: archived.map(r => r.key),
+          stats: { total: rows.length, pass: 0, block: 0, indexFiles: indexFileCount, vacuous: true },
+          cards: {},
+        }));
+        process.exitCode = 1;
+        break;
+      }
+      console.error('⛔ ' + why);
+      console.error('  → 索引读不出 / 学科目录改名 / 索引被搬走，都会长这样；先跑 `node _作答门禁.mjs 扫描` 看它认出几张卡。');
+      process.exitCode = 1;
+      break;
+    }
     if (opt.json) {
       console.log(JSON.stringify({
         ok: block.length === 0, action, problems, archivedSkipped: archived.map(r => r.key),
-        stats: { total: rows.length, pass: rows.filter(r => r.ok).length, block: block.length },
+        stats: { total: rows.length, pass: rows.filter(r => r.ok).length, block: block.length, indexFiles: indexFileCount },
         cards: Object.fromEntries(rows.map(r => [r.key, { slots: r.slots, answers: r.answers, mode: r.mode, ok: r.ok }])),
       }));
       if (block.length) process.exitCode = 1;

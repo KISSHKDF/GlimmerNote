@@ -64,6 +64,10 @@ using System.Text;
 using System.Threading.Tasks;
 class Host {
   static string QuoteArgs(string[] a) { var sb = new StringBuilder(); foreach (var x in a) { if (sb.Length > 0) sb.Append(' '); sb.Append('"').Append(x).Append('"'); } return sb.ToString(); }
+  /* ★ 2026-12-02：\`RunNodeCapture\` 现在会注入 CTB_DATA（底座默认用 DataRoot 兜底），
+     所以最小宿主必须也有一个同名的 \`DataRoot\` 字段，否则**编译不过**（CS0103）。
+     本用例只验「超时判据可达」，不验库根推导 ⇒ 给个临时目录即可。 */
+  public static readonly string DataRoot = System.IO.Path.GetTempPath();
 `;
 const HOST_MAIN = `
   static int Main(string[] argv) {

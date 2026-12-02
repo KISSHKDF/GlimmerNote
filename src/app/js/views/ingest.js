@@ -880,7 +880,7 @@
   function landBoxHtml() {
     const kids = M.students();
     const sel = kids.length
-      ? '<label class="ig-f"><span>挂到</span><select id="igStudent" class="bk-sort">' +
+      ? '<label class="ig-f"><span>挂到</span><select id="igLandStudent" class="bk-sort">' +
         kids.map(k => '<option' + (k === M.student() ? ' selected' : '') + '>' + U.esc(k) + '</option>').join('') +
         '</select></label>'
       : '<span class="small muted">库里还没有学生 —— 先到「🏠 首页」建一个，或用「＋ 新建学生」。</span>';
@@ -896,7 +896,12 @@
     const text = String(ta && ta.value || '').trim();
     if (!st.taskId) { S.toast('还没有任务句柄 —— 先在上面「2」里勾照片生成任务单', 'warn', 7000); return; }
     if (!text) { S.toast('先把 AI 的 JSON 粘进上面的框', 'warn'); return; }
-    const student = (U.$id('igStudent') && U.$id('igStudent').value) || '';
+    /* ★ 2026-12-01（修「卡挂错孩子」）：第 4 步的「挂到」下拉是**独立元素**（`igLandStudent`），
+       不可读第 2 步那个 `igStudent`。
+       修前两个 `<select>` 共用同一个 id ⇒ `getElementById` 只返回**第一个**（第 2 步那个）⇒
+       用户在「挂到」里选了另一个孩子，卡却**进了步骤 2 那个孩子名下**，界面全程显示「✔ 已入库」。 */
+    const landSel = U.$id('igLandStudent');
+    const student = (landSel && landSel.value) || '';
     if (!student) { S.toast('库里没有学生 —— 先建一个', 'warn', 7000); return; }
     btn.disabled = true; btn.textContent = '⏳ 入库中…';
     try {

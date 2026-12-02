@@ -20,7 +20,7 @@
  *   ③ `srcPx` 为对象 `{w,h}`（2026-11-04 起的新形态）必须被接受（旧解析会 stringify 成
  *      "[object Object]" 并误判"尺寸不一致"）
  *   ④ 记录里没有 `srcPx` ⇒ 仍可定位，但 note 必须**如实**写"未做像素自证"，不许假装验过
- *   ⑤ 保全家也不在 ⇒ 不定位（落"待定位"，原因可见）
+ *   ⑤ 已定位后保全家也不在 ⇒ 保留定位依据，真实断链仍必须被门禁判红
  *   ⑥ 兜底路径必须在库内：库根之外的兜底路径不许写进台账
  *
  * 退出码 0=六条全部成立；1=有判据守不住。
@@ -123,6 +123,10 @@ putInStore(png(2024, 2940));
 
 /* ════ ② 阴性自证：备份件尺寸不符 ⇒ 必须不定位，且**说明为什么** ════ */
 {
+  /* 此段测“新定位”的尺寸准入；旧定位不能因新规则缺证被清空，已定位后的断链另在⑤验证。 */
+  const doc = ledger();
+  Object.assign(doc.cards[KEY], { page: null, box: null, import: null });
+  wj('_原卷台账.json', doc);
   fs.writeFileSync(storeObjectPath(png(2024, 2940)), png(999, 111));   /* 保全家那份被换成另一个尺寸的文件（正是"字节对不上"的现场） */
   const r = run(['_原卷台账.mjs', '生成']);
   const e = entry(KEY);
@@ -160,18 +164,23 @@ putInStore(png(2024, 2940));
   A('④d 且 note 写的是尺寸自证，不是"未做像素自证"', /尺寸自证\s*2024x2940/.test(e.note || '') && !/未做像素自证/.test(e.note || ''), String(e.note).slice(0, 160));
 }
 
-/* ════ ⑤ 备份件也不在 ⇒ 不定位 ════ */
+/* ════ ⑤ 已有定位后保全件也不在 ⇒ 保留依据，但门禁必须报告真实断链 ════ */
 {
   recWrite({ srcPx: '2024x2940' });
   fs.unlinkSync(storeObjectPath(png(2024, 2940)));   /* 把保全家对象也删掉 */
-  run(['_原卷台账.mjs', '生成']);
+  const r = run(['_原卷台账.mjs', '生成']);
   const e = entry(KEY);
-  A('⑤a 保全家对象也没有 ⇒ page 为 null', e.page === null, String(e.page));
-  A('⑤b 原因可见：明说"原路径已失效"且保全家也没有同 sha 对象', /原路径已失效/.test(e.note || '') && /没有同 sha 对象/.test(e.note || ''), String(e.note).slice(0, 160));
+  A('⑤a 保全家对象也没有 ⇒ 已有page/box依据不被抹掉', e.page === CANON && JSON.stringify(e.box) === JSON.stringify(BOX), String(e.page));
+  A('⑤b 保留原因可见：原路径已失效且保全家也没有同 sha 对象', /保留既有定位/.test(r.out) && /原路径已失效/.test(r.out) && /没有同 sha 对象/.test(r.out), r.out.slice(0, 300));
+  const g = run(['_原卷台账.mjs', '门禁']);
+  A('⑤c 保留依据不会放行断链：门禁点名该卡整页不在盘且exit 1', g.code === 1 && /✗ 学生A\|M0001 整页不在盘/.test(g.out), (g.out.match(/.*M0001 整页不在盘.*/) || [''])[0]);
 }
 
 /* ════ ⑥ 兜底路径必须在库内（库根之外的兜底件不许写进台账）════ */
 {
+  const doc = ledger();
+  Object.assign(doc.cards[KEY], { page: null, box: null, import: null });
+  wj('_原卷台账.json', doc);
   const OUTSIDE = E.allocTempDir('gn-ledger-outside-');
   fs.writeFileSync(path.join(OUTSIDE, 'p01.jpg'), png(2024, 2940));
   /* 用 `..` 上跳相对路径去指库外（历史事故形态：exists() 会把它解析回库外真文件） */

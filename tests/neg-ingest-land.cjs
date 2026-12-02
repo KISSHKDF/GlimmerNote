@@ -144,10 +144,19 @@ const mkLandPage = (reply, over) => {
   const calls = { ingestLand: [], toast: [] };
   const st = Object.assign({ taskId: 't-20261104-200000-aaaaaa', subject: '数学', task: '', recipe: 'ingest-page' }, o.st || {});
   const U = { $id: (id) => (els[id] || (els[id] = mkEl())), esc: (s) => String(s) };
-  /* 学生下拉的默认选中项 = 库里第一个学生（与 landBoxHtml 的默认值一致） */
+  /* 学生下拉的默认选中项 = 库里第一个学生（与 landBoxHtml 的默认值一致）
+     ★ 2026-12-01：第 4 步「挂到」下拉已改成**独立 id** `igLandStudent`
+       （修前与第 2 步「孩子」共用 `igStudent` ⇒ getElementById 只返回第一个
+        ⇒ 用户在「挂到」里选了另一个孩子、卡却进了步骤 2 那个孩子名下，界面全程显示「✔ 已入库」）。
+       ⇒ 夹具必须造 `igLandStudent`，且**不能**造 `igStudent` 顶替它
+       （造了就等于没测到「读错下拉」这个缺陷）。
+       另留一个 `igStudent`（= 另一个孩子）**故意**与 igLandStudent 不同 ——
+       这样"读错下拉"会立刻被行为级断言抓住。 */
   const kids = o.kids || ['学生甲', '学生乙'];
+  els.igLandStudent = mkEl();
+  els.igLandStudent.value = kids[0];
   els.igStudent = mkEl();
-  els.igStudent.value = kids[0];
+  els.igStudent.value = kids[1];          // ← 故意不同：读错下拉 ⇒ 学生字段对不上 ⇒ 判红
   const H = { ingestLand: async (id, text, student, subject) => { calls.ingestLand.push({ id, text, student, subject }); return reply; } };
   const S = { toast: (m, k) => calls.toast.push(String(m)) };
   const M = { students: () => kids, student: () => kids[0] };

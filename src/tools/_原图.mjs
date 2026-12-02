@@ -49,7 +49,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { libraryRoot } from './_库根.mjs';
-import { readJsonStrict, writeJsonAtomic, acquireLibLock } from './_安全写.mjs';
+import { readJsonStrict, writeJsonAtomic, writeTextAtomic, acquireLibLock } from './_安全写.mjs';
 import { parseArgs, COMMON_VALUE_FLAGS } from './_参数.mjs';
 
 const ROOT = libraryRoot();
@@ -266,18 +266,23 @@ function ingestOne(src, meta) {
  *        它们**不能从任何原图推出**，实测在本机别处没有同字节副本，是最容易被"清空收件箱"
  *        顺手删掉的东西。
  *  排除：
- *    · `_crops\`、`tiles\` —— 由原图 + 裁切参数派生（本项目自己文档化的可重生成产物）
+ *    · `_crops\`、`tiles\` —— 由原图 + 裁图参数派生（本项目自己文档化的可重生成产物）
  *    · `_probe\` —— 探针；`_原图\` —— 库自己；`.git\`、`_快照\`
- *    · `_影像备份\` —— **已按 P10 删除**（2026-11-06）。这一条**只在过渡期有意义**：
- *      目录还在的那段时间里必须排除它，否则镜像副本会被当成"来源路径"写进 `sources`，
- *      等于给同一个字节记了第二个家（那正是 P10 要治的）。目录删掉之后它是无害的空配置；
- *      哪天有人把镜像重建回来，这一条会再次生效 —— 但那时 `_数据区门禁` 的 G6 会先判红（"出现即红"）。
+ *
+ *  ⚠ 2026-12-01（T7 口径对齐）：**`_影像备份\` 已从本名单里移除**。
+ *   原先它在这里（理由是"目录还在的那段时间里必须排除它"），但：
+ *     · 该目录已于 **2026-11-06 按 P10 删除**（`_数据区门禁.mjs` 的口径是"**出现即红**"）；
+ *     · 留着它 ⇒ 目录一旦回来，`_原图.mjs` **反而跳过它** ⇒ 两道门禁**口径相反**：
+ *       数据区门禁说"出现即红"，原图门禁说"出现就当没看见" ⇒ 同一个目录两套判据。
+ *   ⇒ 现在**移除**它：目录回来时扫描会**看到**它 ⇒ 那些镜像副本会被算进"应保全文件"
+ *     ⇒ 触发 P10 判据（"一个字节一个家" ⇒ 重复家即红）⇒ 与数据区门禁同口径。
+ *   （`_影像备份` 目录**本身**由 `_数据区门禁` G6/G7 判红；本工具的职责是"别装作没看见它"。）
  *
  *  ⚠ 刻意**不**排除 `组卷\*.pdf`：那是给人看的成品，不能仅凭"在组卷目录里"就宣布可重算。
  *  ⚠ 刻意**不**排除卡片目录里的 `原卷截图*.jpg`：实测它其实是"整页 + 红框"裁出来的那一块，
  *     有 box 也不等于能重建出同一份字节（源图版本、旋转、缩放、编码都可能不同）——
  *     给不可复现资产降级，不能只看一个字段齐不齐。 */
-const SCAN_EXCLUDE_DIRS = new Set(['_crops', 'tiles', '_影像备份', '_probe', '_原图', '_快照', '.git', 'node_modules']);
+const SCAN_EXCLUDE_DIRS = new Set(['_crops', 'tiles', '_probe', '_原图', '_快照', '.git', 'node_modules']);
 const SCAN_IMG_RE = /\.(jpe?g|png|pdf|webp|gif|bmp|tiff?)$/i;
 function scanLibrary(targets, out = []) {
   for (const dir of targets) {
@@ -605,7 +610,12 @@ function cmdSnapshot(argv) {
     const o = doc.objects[s];
     return s + '\t' + (o.bytes || 0) + '\t' + objectRel(s, o.ext || 'bin').split(path.sep).join('/');
   })];
-  fs.writeFileSync(path.join(SNAP_DIR, name), lines.join('\n') + '\n', 'utf8');
+  /* ★ 2026-12-01（T8）：改前是裸 `fs.writeFileSync` —— **非原子**：
+     写一半被 taskkill / 断电 ⇒ 留下**半截清单**；而 `快照 --diff` 读它时按行解析，
+     半截清单会**少算对象** ⇒ "没少"变成"少了一半却看不出来"（清单是护栏，护栏自己半截就等于没有）。
+     现在走 `_安全写.mjs` 的 `writeTextAtomic`（同目录临时文件 → fsync → rename 覆盖），
+     任何一步失败都**不碰目标文件**。 */
+  writeTextAtomic(path.join(SNAP_DIR, name), lines.join('\n') + '\n', { encoding: 'utf8' });
   say('【原图保全库 · 快照】已写 ' + name + '（' + keys.length + ' 个对象）');
   say('  ⚠ 清单只证明"有哪些对象"，**不能替代字节备份**：真正的那一份在**库外**（`_原图\\` 的副本，见 P10）。');
   return 0;
@@ -1042,7 +1052,12 @@ function cmdSingleHome() {
       const seg = rel.split('/');
       if (seg.some((s) => s === 'tiles' || s === '_crops')) continue;          // 第 9 行：可重建，允许任意份数
       if (seg.some((s) => s === '原卷')) continue;                             // 第 1 行：原图工作家（两个家，见 `校验`）
-      if (seg[0] === '_备份-真源' || seg[0] === '_原图' || seg[0] === '_影像备份') continue;
+      /* ⚠ 2026-12-01（T7）：`_影像备份` 从这里**移除** —— 它已按 P10 退休（2026-11-06），
+         `_数据区门禁` 的口径是"**出现即红**"。原先在这里跳过它 ⇒ 目录回来时本工具
+         **装作没看见** ⇒ 与数据区门禁**口径相反**。现在不跳 ⇒ 它会被算进"非原图影像"，
+         于是"同一个字节两个家"被 P10 判据抓到（与数据区门禁同口径）。
+         `_备份-真源`（N12 §3.4 合法去处）与 `_原图`（保全家）是**豁免**，保留。 */
+      if (seg[0] === '_备份-真源' || seg[0] === '_原图') continue;
       let size = 0; try { size = fs.statSync(f).size; } catch { continue; }
       if (!size) continue;                                                      // 空文件不参与（没有"字节"可谈）
       cand.push({ rel, abs: f, size });

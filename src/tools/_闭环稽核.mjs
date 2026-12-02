@@ -256,6 +256,16 @@ for (const it of items) {
       state = 'RED'; why = `判定「对」、卡已撤入留档（${from}），但处置没登记成「已撤卡」（实际「${it.disposition || '（空）'}」）`;
     }
   }
+  else if ((v === '错' || v === '部分对') && it.disposition === '已补建卡') {
+    /* 补建卡与撤卡一样，必须由当前索引中的真实卡片证明动作完成。
+       在册状态反转后 required() 会变成「无需处置」，故不能把「已补建卡」交给 closed(req,...)
+       直接判红；但也不能只信处置字段——无对应卡时仍是伪闭环。 */
+    if (inLedger) {
+      state = 'GREEN'; why = `判定「${v}」，索引已找到卡 ${r.cards.map(c => c.id).join('/')}，已登记「已补建卡」`;
+    } else {
+      state = 'RED'; why = `判定「${v}」且登记「已补建卡」，但索引中未找到对应卡，缺少补建完成证据`;
+    }
+  }
   else if (closed(req, it.disposition)) { state = 'GREEN'; why = `判定「${v}」→ 应做「${req}」，已登记「${it.disposition}」`; }
   else { state = 'RED'; why = `判定「${v}」→ 应做「${req}」，实际登记「${it.disposition || '（空）'}」`; }
   rows.push({

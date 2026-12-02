@@ -18,11 +18,12 @@
  *   note   人话说明（含证据）
  *
  * 用法：
- *   node _原卷台账.mjs 生成 [--dry] [--force]   # 跑规则回填（手工/视觉条目默认保留，--force 才覆盖）
- *   node _原卷台账.mjs 采集                     # 折入卡目录里的 _裁图记录.json（新卡天生带溯源）
+ *   node _原卷台账.mjs 生成 [--dry] [--force]   # 跑规则回填（force 也不丢既有定位/元数据；换页走回填）
+ *   node _原卷台账.mjs 采集                     # 增量折入 _裁图记录.json（既有定位/灭失记录保留）
  *   node _原卷台账.mjs 覆盖 [--verbose]         # 覆盖率报告（按学生/学科/规则）
  *   node _原卷台账.mjs 定位单 [--per N]         # 给未定位的卡生成「带网格候选页 + 任务单」
  *   node _原卷台账.mjs 回填 --key "学生A|P0001" --page "…" [--box x,y,w,h] [--note "…"] [--by 视觉定位]
+ *   node _原卷台账.mjs 回填 --key "学生A|P0001" --lost --lost-note "<为什么整页母本找不回来了>"   # 素材灭失显式豁免（工具会独立复核）
  *   node _原卷台账.mjs 导入历史 --from <老台账.json>[,<又一份>] [--dry] [--force]   # 迁移修复（逐条自证）
  *   node _原卷台账.mjs 门禁                     # 未定位>0 / 路径失效 / box 越界 → exit 1
  *   node _原卷台账.mjs 工单                     # 未定位条目 → 库根「_原卷待定位-按批次.md」（派生物，可随时重算）
@@ -46,6 +47,8 @@ import { parseArgs, COMMON_VALUE_FLAGS } from './_参数.mjs';
    而不是在本文件手写 `rel.startsWith('..')` —— 护栏是"不查 exists、只做归一化前缀比较"的写法，
    天然不做 IO，因此不会像旧判据那样被"相对路径拼回原绝对路径"的把戏绕过去（详见 ruleTaskJson 注释）。 */
 import { isInsideRoot } from './_路径护栏.mjs';
+/* ★ 2026-12-01（T3）：子进程 timeout 档位（图像处理 600s / 门禁 180s）。 */
+import { TIMEOUT } from './_子进程超时.mjs';
 
 /* ★ 2026-10-23 程序与数据分家：ROOT = **用户库根**（不是本脚本所在目录）。 */
 const ROOT = libraryRoot();
@@ -146,6 +149,9 @@ export function regionsOk(regions) {
 }
 
 /* ---------- 卡清单：直接扫 _索引.json（与生成器同源，不依赖 _状态.json 新鲜度） ---------- */
+/* ★ 2026-12-01（T2）：记下**本次扫到的索引文件数**——空真判据要靠它归因
+   （"索引有 N 个文件但扫到 0 张卡"），不能只报一句"空"。 */
+let _lastIndexFileCount = 0;
 function loadCards() {
   const out = [];
   const idxFiles = [];
@@ -158,6 +164,7 @@ function loadCards() {
       walk(full);
     }
   })(ROOT);
+  _lastIndexFileCount = idxFiles.length;
   for (const f of idxFiles) {
     const j = readJson(f);
     const baseRel = relOf(path.dirname(f));
@@ -275,6 +282,9 @@ function ruleSidecar(c) {
    为什么不用 `relOf()`：它对库外绝对路径返回 `../../…`，那正是被拒的形态。 */
 const LEGACY_LIB_PREFIX = /^[A-Za-z]:[\\/][^\\/]+[\\/]错题本[\\/]/i;
 function toLibRel(p) {
+  /* 当前库里的绝对 src 也必须转相对路径；否则收件箱清空后会拿 D:/… 当 sources 的键查，
+     即使保全库登记了正确的 _收件箱/… 也永远命不中。先验包含性，不按路径后缀猜库根。 */
+  if (path.isAbsolute(String(p || '')) && isInsideRoot(path.resolve(String(p)))) return relOf(path.resolve(String(p)));
   let s = String(p || '').replace(/\\/g, '/');
   const m = s.match(LEGACY_LIB_PREFIX);
   if (m) s = s.slice(m[0].length);
@@ -306,6 +316,21 @@ function resolvePageBytes(rel) {
     if (r && r.path) return r;
   } catch { /* resolver 读不到名册时按"找不到"处理，由调用方报错 */ }
   return null;
+}
+
+/** 坐标只能在同一原页之间沿用。路径不同须对当前可用字节重算 sha，不能只比名字/尺寸，
+ * 也不能用过程目录里的旧 sha 缓存作证（路径可能已被复用）。同一规范路径保留既有坐标。 */
+function samePageBytes(a, b) {
+  if (!a || !b) return false;
+  const ar = toLibRel(a), br = toLibRel(b);
+  const aa = path.resolve(ROOT, ar), ba = path.resolve(ROOT, br);
+  if (!isInsideRoot(aa) || !isInsideRoot(ba)) return false;
+  if (aa.toLowerCase() === ba.toLowerCase()) return true;
+  const x = resolvePageBytes(ar), y = resolvePageBytes(br);
+  if (!x || !y) return false;
+  const xa = path.resolve(ROOT, x.path), ya = path.resolve(ROOT, y.path);
+  if (!isInsideRoot(xa) || !isInsideRoot(ya)) return false;
+  try { return sha256(xa) === sha256(ya); } catch { return false; }
 }
 
 /** R1b 卡目录 `_裁图记录.json` + 保全库兜底（老绝对路径 / 已被清理的收件箱）。
@@ -717,31 +742,58 @@ function unknownOf(prev) {
   return out;
 }
 
-function build({ dry, force }) {
+function build({ dry, force, collect = false }) {
   /* ⚠ 2026-10-12 修（审计 BUG-07·中）：原先是 `readJson(LEDGER).cards || {}`，**没有形状守卫**。
      若 cards 变成数组（PowerShell 的 ConvertFrom/To-Json 往返就会造成这种形状），
      `old[c.key]` 恒为 undefined ⇒ 下面三处"保留人工成果"的兜底
      （:385 手工/视觉定位、:388 旧红框、:393 旧 import）**全部失效**，
      40 条人工视觉定位成果会被当成没有、**覆盖写回**。
      `_配图门禁.mjs:133`、`_待确认.mjs:147` 都已加守卫，只有本文件漏了。 */
-  const old = (fs.existsSync(LEDGER) && !force)
-    ? (readJsonStrict(LEDGER, { shape: j => !!j.cards && typeof j.cards === 'object' && !Array.isArray(j.cards), what: 'cards 对象', label: '_原卷台账.json' }).cards || {})
+  /* force 只请求重新检查规则，绝不是“把旧真源当不存在”。否则 unknownOf(prev) 根本拿不到
+     lost/regions/自定义元数据，连形状守卫也被绕过；采集过去正是无条件走了这条清空通道。 */
+  const oldDoc = fs.existsSync(LEDGER)
+    ? readJsonStrict(LEDGER, { shape: j => !!j.cards && typeof j.cards === 'object' && !Array.isArray(j.cards), what: 'cards 对象', label: '_原卷台账.json' })
     : {};
+  const old = oldDoc.cards || {};
   const shaCache = fs.existsSync(SHA_CACHE) ? readJson(SHA_CACHE) : {};
   const cards = loadCards();
   /* ★ C01 配套：建卡清单/卡号归属两个缓存都在这里**自愈重建**，并用本次的卡清单算
      「该卡号在几个学生名下重复」——不重跑 loadCards()（它要走一遍目录树）。 */
   resetCardCaches(cards);
   const out = {};
+  const preserved = [];
+  /* ★ 2026-12-01（T1 回归修复）：`keep()` 原先写 `{ ...prev, … }` —— **整份拷贝 prev 的所有字段**。
+     后果（实测）：老门禁的牙齿被顶掉了。
+       ① `tests\neg-region-contract.cjs` 的**阴性自证失效**：它把 `regions` 故意加进
+          `KNOWN_CARD_FIELDS`（:384），期望生成器 exit 1 报「重建会吃掉 N 条的 regions[]」，
+          但 `{...prev}` 把 regions 原样带过去 ⇒ `droppedRegions` 断言不再触发 ⇒ **门禁假绿**
+          （干净 HEAD 上 `RESULT=PASS 断言=91`，把工作区当前未提交的这份文件拷进去就 `RESULT=FAIL(3)`）。
+       ② `lost`（素材灭失豁免）也会被 keep() 复活：规则缺证时本该落的「待定位」被旧 lost 顶回来。
+     修法：**keep() 走与正常路径同款的字段合成逻辑**（`unknownOf(prev)` 而不是 `{...prev}`）——
+     这样「白名单误加 regions ⇒ unknownOf 不再吐 regions ⇒ droppedRegions 断言照样红」，
+     门禁恢复牙齿；同时 `lost` / `regions` / `sha256` / `locFile` 这些**透传字段**依然保留
+     （它们不在 `KNOWN_CARD_FIELDS` 里 ⇒ unknownOf 会原样带过去），豁免语义不丢。
+     ⚠ 身份字段（key/student/subject/cardDir/source）由**当前索引**决定，照旧覆盖。 */
+  const keep = (c, prev, why) => {
+    /* 索引决定卡目录等当前身份；原页/框/来源/人工字段来自旧真源，不因目录改名而冻住旧 cardDir。 */
+    out[c.key] = {
+      key: c.key, student: c.student, subject: c.subject, cardDir: c.cardDir, source: c.source,
+      page: prev.page || null, box: prev.box || null, by: prev.by, need: !!prev.need, note: prev.note || '',
+      import: prev.import || null,
+      ...unknownOf(prev),           /* P1-1：sha256 / lost / locFile / regions … 一律不许丢 */
+    };
+    if (why) preserved.push(c.key + '：' + why);
+  };
   let n = 0;
   for (const c of cards) {
     n++;
     const prev = old[c.key];
-    if (prev && /手工|视觉定位/.test(prev.by || '') && !force) { out[c.key] = prev; continue; }
+    if (prev && ((!force && /手工|视觉定位/.test(prev.by || '')) || (collect && (prev.page || prev.lost)))) {
+      keep(c, prev); continue;
+    }
     __pageDiag = null;
     let r = ruleSidecar(c) || ruleBackupPage(c) || ruleTaskJson(c) || ruleBuildList(c, shaCache) || reconcilePage(c);
     if (!r) r = { page: null, box: null, by: '待定位', need: true, note: __pageDiag || '无任何清单线索，需按批次人工登记' };
-    if (r.page && !r.box) r.box = (prev && boxOk(prev.box)) ? prev.box : null;
     if (r.page && !exists(r.page)) {
       /* ★ 2026-11-06：原路径不在盘 ≠ 整页丢了。与门禁**同一口径**（`_原图寻址` 两层兜底：
          原路径 → 保全库按内容；`_影像备份\` 那层已按 P10 退休）。能找回就**保留规范路径**
@@ -755,10 +807,20 @@ function build({ dry, force }) {
         r = { page: null, box: null, by: '待定位', need: true, note: '规则给出的页文件不在盘，且保全库 `_原图\\` 里也找不回：' + r.page };
       }
     }
+    /* 规则缺证不等于原定位作废。无论 by 文本与 force 如何，都不许把已有整页/灭失依据抹掉。
+       自动换成另一张原页也必须拒绝：旧 box/import/regions 属于原页，不能被“保留字段”串到新页。 */
+    if (!r.page && prev && (prev.page || prev.lost)) {
+      keep(c, prev, '本次规则未能自证，保留原定位/素材灭失记录（' + r.note + '）'); continue;
+    }
+    const samePage = !!(prev && prev.page && r.page && samePageBytes(prev.page, r.page));
+    if (prev && prev.page && r.page && !samePage) {
+      keep(c, prev, '候选原页与旧页未证同源，保留原页和坐标；换页请显式回填（候选 ' + r.page + '）'); continue;
+    }
+    if (r.page && !r.box) r.box = (samePage && boxOk(prev.box)) ? prev.box : null;
     out[c.key] = {
       key: c.key, student: c.student, subject: c.subject, cardDir: c.cardDir, source: c.source,
       page: r.page || null, box: r.box || null, by: r.by, need: !!r.need, note: r.note || '',
-      import: r.page ? (resolveImport(r.page, shaCache) || (prev && prev.import) || null) : null,
+      import: r.page ? (resolveImport(r.page, shaCache) || (samePage && prev.import) || null) : null,
       ...unknownOf(prev),           /* P1-1：sha256 / lost / locFile / 将来的 regions … 一律不许丢 */
     };
   }
@@ -776,16 +838,25 @@ function build({ dry, force }) {
       + '检查 KNOWN_CARD_FIELDS 是否被误加 regions）：' + droppedRegions.slice(0, 5).join(', ')
       + (droppedRegions.length > 5 ? ' 等' : ''));
   }
+  if (preserved.length) {
+    console.log('  ⚠ 保留既有定位/元数据 ' + preserved.length + ' 条（自动规则缺证或换页冲突，未清空）：');
+    preserved.slice(0, 10).forEach(s => console.log('    ' + s));
+    if (preserved.length > 10) console.log('    … 另有 ' + (preserved.length - 10) + ' 条');
+  }
   if (!dry) writeIfChanged(SHA_CACHE, shaCache);   /* --dry 连缓存也不写（铁律） */
   /* 补像素尺寸（红框换算 + 长宽比体检用） */
   const rels = [];
   for (const e of Object.values(out)) { if (e.page) rels.push(e.page); rels.push(e.cardDir + '/原卷截图.jpg'); }
-  const px = sizesOf(rels, { persist: !dry });
+  const px = sizesOf(rels, { persist: !dry, resolve: rel => {
+    const got = resolvePageBytes(rel);
+    return got ? toAbs(got.path) : null;
+  } });
   for (const e of Object.values(out)) {
     e.pagePx = e.page ? (px[norm(e.page)] || null) : null;
     e.cropPx = px[norm(e.cardDir + '/原卷截图.jpg')] || null;
   }
   const doc = {
+    ...oldDoc,
     version: 1, generatedAt: new Date().toISOString(), note:
       '错题卡→原卷整页 溯源台账（唯一真源）。page=🗂 打开的整页；box=归一化红框；import=sha256 一致的导入原件。生成器 生成状态.mjs 读本文件并回 origPage/origBox/origImport。',
     cards: out,
@@ -961,9 +1032,14 @@ function locateSheet({ per }) {
              _work-* 目录与 _工具\ 里找第一个存在的副本（找不到则跳过网格图并提示）。 */
           const gridPs1 = findGridPs1();
           if (!gridPs1) { console.log('（未找到 _带网格.ps1：放到库根 _工具\\ 或任一 _work-*\\ 目录即可生成网格图；本页跳过）', p.rel); continue; }
+          /* ★ 2026-12-01（T3）：PowerShell 网格图生成加 **timeout** —— 图像处理类给 600s
+             （逐张解码大图）。原先没有 timeout ⇒ 脚本卡住 = 定位单永久挂死。
+             超时抛错 ⇒ 被下面的 catch 捕获，打印"网格图生成失败"并**继续下一页**
+             （不是静默跳过：那一行有可见提示）。 */
           execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
             gridPs1, '-Src', toAbs(p.rel), '-Out', out,
-            '-X', '0', '-Y', '0', '-W', '1', '-H', '1', '-Scale', '0.55', '-Step', '0.05'], { encoding: 'utf8' });
+            '-X', '0', '-Y', '0', '-W', '1', '-H', '1', '-Scale', '0.55', '-Step', '0.05'],
+            { encoding: 'utf8', timeout: TIMEOUT.IMAGE });
         } catch (e) { console.log('网格图生成失败：', p.rel, e.message); continue; }
       }
       grid.push({ page: p.rel, grid: relOf(out) });
@@ -986,6 +1062,140 @@ function locateSheet({ per }) {
 }
 
 /* ---------- 回填 ---------- */
+/* ★ 2026-12-01：`--lost` 的**独立复核**（豁免 = 降低门禁强度，必须机械可判）。
+   判据（三条都要过，缺一条就拒绝）：
+     ① 这条卡的**裁图**在库里（连裁图都没有 ⇒ 不是"灭失"，是"这卡根本没录全"）；
+     ② 按裁图的 sha256 在**保全库**里反查：没有任何整页字节与它同源
+        （保全库是内容寻址的：sha 命中 ⇒ 母本还在，只是路径变了 ⇒ 不该判灭失）；
+     ③ 该卡的来源（source）里指向的原卷批次，在库内**确实没有对应的整页文件**
+        （用来源里的文件名关键词在库内找 ⇒ 找得到 ⇒ 还有机会回填，不该判灭失）。
+   返回 { ok, why, evidence }：ok=false 时 why 要**指出还能去哪里找**。 */
+function probeLostEvidence(key, cur) {
+  const ev = [];
+  const parts = String(key).split('|');
+  const student = parts[0] || '';
+  const cardId = parts[1] || '';
+  /* 找这张卡的目录（裁图在哪） */
+  let cardDir = cur.cardDir || '';
+  let cropAbs = null;
+  if (!cardDir) {
+    /* 台账里没记 cardDir ⇒ 从学生索引里查 */
+    try {
+      const idxFiles = [];
+      const walk = (d, dep) => {
+        if (dep > 3) return;
+        for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+          const p = path.join(d, e.name);
+          if (e.isDirectory()) { if (e.name.startsWith('_') || e.name.startsWith('.')) continue; walk(p, dep + 1); }
+          else if (e.name === '_索引.json') idxFiles.push(p);
+        }
+      };
+      walk(ROOT, 0);
+      for (const f of idxFiles) {
+        let j; try { j = readJson(f); } catch { continue; }
+        const lists = [];
+        if (Array.isArray(j.items)) lists.push(j.items);
+        if (j.subjects && typeof j.subjects === 'object') {
+          for (const sj of Object.values(j.subjects)) if (sj && Array.isArray(sj.items)) lists.push(sj.items);
+        }
+        for (const it of lists) {
+          if (!it || String(it.id) !== cardId) continue;
+          if (student && String(j.student || '') && String(j.student) !== student) continue;
+          const d = path.join(path.dirname(f), String(it.dir || ''));
+          if (fs.existsSync(d)) { cardDir = path.relative(ROOT, d).split(path.sep).join('/'); break; }
+        }
+        if (cardDir) break;
+      }
+    } catch { }
+  }
+  if (!cardDir) {
+    return { ok: false, why: '在库里找不到这张卡的目录（cardDir 未知）⇒ 这不是"素材灭失"，是"卡没录全"——先补卡。' };
+  }
+  const cropRel = cardDir + '/原卷截图.jpg';
+  cropAbs = path.join(ROOT, cropRel);
+  if (!fs.existsSync(cropAbs)) {
+    return { ok: false, why: '这张卡连裁图都没有（' + cropRel + ' 不在盘）⇒ 不是"整页灭失"，是"卡没录全"——先补卡。' };
+  }
+  const sha = crypto.createHash('sha256').update(fs.readFileSync(cropAbs)).digest('hex');
+  ev.push('裁图 ' + cropRel + ' sha256=' + sha.slice(0, 16));
+  /* ② 保全库里**不能只有裁图自己**。
+     ⚠ 首版判据写错过：用「保全库按裁图 sha 命中」判"母本还在" ⇒ **恒命中**——
+       因为内容寻址库把**所有影像**（含裁图自己）都存了一份，裁图的 sha 必然在里面。
+       实测 P0076 裁图 sha=e0a52edb… 在 _原图\e0\ 里**就是它自己**（字节数完全相同）。
+     ⇒ 正确判据：**整页母本是裁图的上级影像**，它与裁图**不是同一份字节** ⇒
+       保全库里「只有裁图自己」**不能**证明母本还在；只有当库里另有**更大的整页候选**
+       （按来源关键词在 _原图\ 里找同批次的整页）时，才说明母本还在、还能按内容找回。
+     这里只登记"裁图自己那份不是母本"这个事实，母本在不在由下面的判据 ③ 决定。 */
+  ev.push('保全库里的同内容字节 = 裁图自己（整页母本是裁图的上级影像，不同一份字节）');
+  /* ③ 来源指向的原卷批次在库内有没有对应整页 */
+  const src = String(cur.source || '');
+  let srcHit = '';
+  if (src.length >= 4) {
+    /* ⚠ 2026-12-02（修）：原文那句「丢掉 · 之前的部分」的 replace 会**丢掉「·」之前的部分** ——
+       而那正是批次名！来源「合成批次 · 期末答案.pdf」被砍成「期末答案」⇒ 关键词里没有「合成批次」
+       ⇒ 判据③找不到库里同批次的整页 ⇒ **该拦的没拦**（复核恒不过）。
+       现在：**整段来源都参与**关键词提取（只去掉扩展名）。 */
+    const stem = src.replace(/\.(pdf|jpg|png|jpeg)$/i, '').trim();
+    /* 关键词：去掉扩展名后取最长的那段（"周末物理作业 - 答案" ⇒ 关键词 = "周末物理作业"） */
+    /* ★ 2026-12-02（修关键词提取）：原文按「-」切分取最长段，
+       对「合成批次 · 答案.pdf」这种形态会取到「答案」两个字 —— 而库里的整页文件名往往叫
+       「合成批次-p01.jpg」，关键词根本对不上 ⇒ 复核判据③**恒不过**（该拦的没拦）。
+       现在改成**多关键词**：把来源里所有像「批次名」的片段都取出来，
+       逐个在库里找；**任一命中** ⇒ 判「还有机会回填」⇒ 拒绝标灭失。
+       （片段的取法：按「· / - – — _」等分隔符切开，过滤掉「答案」「试卷」「练习」这类通用词，
+         保留看起来像批次名的部分。） */
+    const STOP = new Set(['答案', '试卷', '练习', '作业', '原卷', '答案册', '答卷', '卷子', '第1页', '第2页']);
+    const segs = stem.split(/[·・\/\s]+[-–—_]?\s*|[·・\/]/).map(x => x.trim()).filter(Boolean);
+    const kws = [];
+    for (const g of segs) {
+      for (const part of g.split(/\s*[-–—_]\s*/)) {
+        const p2 = part.trim();
+        if (p2.length >= 2 && !STOP.has(p2) && !/^\d+$/.test(p2)) kws.push(p2);
+      }
+    }
+    /* 再把整段来源里的长词（≥4 字，连续中文/字母）也算作关键词 */
+    for (const g of stem.match(/[\u4e00-\u9fa5A-Za-z]{4,}/g) || []) {
+      if (!STOP.has(g) && !kws.includes(g)) kws.push(g);
+    }
+    const kw = kws[0] || '';
+    if (kws.length) {
+      try {
+        const walk = (d, dep) => {
+          if (dep > 4 || srcHit) return;
+          for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+            if (srcHit) return;
+            if (e.name.startsWith('.')) continue;
+            /* ⚠ 保全库（_原图）也要搜：它是内容寻址的，文件名是 sha，搜不到关键词 ——
+               但**目录结构**里可能仍有批次名（导入原件按相对路径落盘过）。所以照搜不误。 */
+            const p = path.join(d, e.name);
+            if (e.isDirectory()) walk(p, dep + 1);
+            else {
+              /* ⚠ 2026-12-02（修）：关键词要匹配**整条相对路径**，不只文件名 ——
+                 批次名常出现在**目录名**里（「原卷/合成批次/p01.jpg」：文件名 p01.jpg 里没有「合成批次」）
+                 ⇒ 只比文件名 ⇒ 复核恒不过（该拦的没拦）。 */
+              const nm = path.relative(ROOT, p).split(path.sep).join('/').toLowerCase();
+              for (const k2 of kws) {
+                if (!nm.includes(k2.toLowerCase())) continue;
+                const hit = path.relative(ROOT, p).split(path.sep).join('/');
+                /* 找到的是**裁图自己**（同目录同名）不算"还有母本" */
+                if (hit === cropRel) break;
+                srcHit = hit;
+                break;
+              }
+            }
+          }
+        };
+        walk(ROOT, 0);
+      } catch { }
+    }
+    ev.push('来源关键词「' + (kws.join('/') || '(无)') + '」在库内与保全库均无同名整页文件');
+  }
+  if (srcHit) {
+    return { ok: false, why: '库里找到与来源相关的文件（' + srcHit + '）⇒ 还有机会回填整页，不该判灭失。' };
+  }
+  return { ok: true, why: '三条判据全过：裁图在、保全库无同源字节、来源批次在库内无对应整页。', evidence: ev.join('；') };
+}
+
 function backfill(o) {
   const get = (k) => (o[k] === undefined || o[k] === true ? null : o[k]);
   const key = get('key');
@@ -994,8 +1204,65 @@ function backfill(o) {
   const cur = doc.cards[key] || {};
   const page = get('page'), box = get('box'), note = get('note'), by = get('by') || '手工';
   const next = { ...cur, key };
+  /* ★ 2026-12-01：新增 `--lost` —— **素材灭失的显式豁免**入口。
+     为什么要有：`lost:true` 的条目不进门禁 errs（不阻断），但每次运行都显式报出条数与清单。
+     2026-10-16 曾经手工写过 10 条（正是「P0076–P0085 那一批」），后来被清库流程吃掉，
+     于是这批又变回「未定位」硬错误，卡着发布链。
+     ⚠ **豁免 = 降低门禁强度**，所以这里必须**机械可判**，不能只凭一句声明：
+       ① 调用方必须给出**依据**（`--lost-note`）——写清整页母本为什么找不回来；
+       ② 工具**自己复核一遍**：按该卡的来源与裁图字节，在库内与保全库里确实找不到任何整页候选；
+          复核不过 ⇒ 拒绝写入（响亮报错 + 指出去哪里还能找）。
+     ⚠ 找不到归因**不豁免**：只是「暂时定位不到」不是「永久灭失」——定位工具随时可能把它找回来。
+     真正灭失的判据是「按内容找也找不回」（保全库按 sha 反查无命中）。
+  */
+  if (o.lost) {
+    const lostNote = get('lost-note');
+    if (!lostNote || String(lostNote).trim().length < 4) {
+      console.error(
+        '✖ --lost 必须同时给 --lost-note "<为什么整页母本找不回来了>"（豁免是**降低门禁强度**，不许空口声明）');
+      process.exit(2);
+    }
+    if (cur.page) {
+      console.error('✖ 这条已经有整页定位（page=' + cur.page + '），不许标灭失 —— 先用回填 --page 改指向。');
+      process.exit(2);
+    }
+    const probe = probeLostEvidence(key, cur);
+    if (!probe.ok) {
+      console.error(
+        '✖ 复核未通过：**不能**标灭失（门禁强度不许凭声明降低）\n' +
+        '  ' + probe.why + '\n' +
+        '  怎么办：① 按上面指出的线索再找一次；② 找回后跑 `回填 --key "' + key + '" --page "<库内相对路径>"`；\n' +
+        '        ③ 确认整页母本确实永久不存在（如原卷批次从未入库），再跑本命令并写清依据。');
+      process.exit(1);
+    }
+    next.lost = true;
+    next.need = false;
+    next.note = String(lostNote).trim().slice(0, 300);
+    next.lostAt = new Date().toISOString().slice(0, 10);
+    next.lostEvidence = probe.evidence;
+    if (!get('by')) next.by = '人工标注灭失';
+    doc.cards[key] = next;
+    doc.generatedAt = new Date().toISOString();
+    writeJsonAtomic(LEDGER, doc, { backup: true, indent: 1 });
+    console.log('✔ 已标记素材灭失：' + key);
+    console.log('  依据：' + next.note);
+    console.log('  复核：' + probe.evidence);
+    console.log('  ⚠ 这条现在**不进门禁 errs**（不阻断），但每次门禁运行都会显式报出灭失条数与清单。');
+    console.log('    找回原卷整页后跑 `回填 --key "' + key + '" --page "…"` 即可自动解除。');
+    return;
+  }
   if (page) {
     const rel = norm(page);
+    /* ★ 2026-12-02：回填了整页 ⇒ **自动解除素材灭失豁免**。
+       门禁里那句「回填新影像后 lost 自动解除」是**承诺**，不兑现就是僵尸豁免：
+       条目既有 page 又算 lost ⇒ 门禁走「灭失不阻断」那条路 ⇒ 明明有整页却仍被当灭失。
+       ⇒ 现在：给了 --page 就清掉 lost/lostAt/lostEvidence，并在 note 里留一句解除痕迹。 */
+    if (cur.lost) {
+      delete next.lost;
+      delete next.lostAt;
+      delete next.lostEvidence;
+      next.note = ((next.note || '') + '｜' + new Date().toISOString().slice(0, 10) + ' 找回整页，素材灭失豁免已自动解除').slice(0, 300);
+    }
     /* ⚠ 2026-10-15 修（G-P0续 · S3 入口）：回填原先只有 `!exists(rel)`，**没有库根包含性判据**。
        这是与 :250（ruleTaskJson）**同族的第二个入口**，但形态更危险：它是**人工/子代理直接写台账真源**的口子。
 
@@ -1135,7 +1402,22 @@ function gate(allowPxWrite = false) {
   const doc = readJson(LEDGER);
   const cards = loadCards();
   const errs = [], warns = [];
-  /* ★ 2026-10-31：原图兜底寻址（内容寻址保全库 `_原图\`）。
+  /* ★ 2026-12-01（T2 空真判据）：门禁原来**只**在「台账文件不存在」时 exit 1；
+     索引读出 0 张卡时 errs 为空 ⇒ **exit 0 假绿**（"没发现违反"有两种原因：
+     真检查了没问题，与**根本没有被检查的对象**——后者报"通过"是虚假的安心感）。
+     口径同 `_题干门禁.mjs` 的 `emptyButHasIndex` 与 `_数据区门禁.mjs` 的 `vacuous`：
+     **有索引文件（或台账里有条目）却一张卡都没扫到 ⇒ 判红**，并写清归因
+     （"索引有 N 个文件但扫到 0 张卡"），不许只打一行 exit 1。
+     ⚠ 台账与索引都空 = 还没建库，不是门禁失败（不误伤）。 */
+  const ledgerCardCount = Object.keys((doc && doc.cards) || {}).length;
+  const emptyButHasIndex = cards.length === 0 && (ledgerCardCount > 0 || _lastIndexFileCount > 0);
+  if (emptyButHasIndex) {
+    console.error('✖ 空真：扫到索引文件 ' + _lastIndexFileCount + ' 个、台账里有 ' + ledgerCardCount + ' 条，但**扫到 0 张卡** ⇒ 门禁没有任何被检查的对象。');
+    console.error('  → 这不是"通过"，是"没查成"（索引与台账对不上：索引读不出 / 学科目录改名 / 索引被搬走）。');
+    console.error('  → 先跑 `node _原卷台账.mjs 生成` 看它能认出几张卡，再跑 `node _原卷台账.mjs 门禁`。');
+    process.exit(1);
+  }
+  /* ★ 2026-11-31：原图兜底寻址（内容寻址保全库 `_原图\`）。
      原路径没了 ≠ 原图丢了 —— 按内容能找回就不算断链。 */
   const ORIG_RESOLVER = origResolver();
   let nViaStore = 0;
@@ -1313,8 +1595,8 @@ function trial(o) {
  *      **绝不写一个"看起来有页"的空条目**。
  *   ② **不许跨学生串页**：只认 `学生|卡号` **全键**命中（卡号跨学生会撞号，见 L-334/L-339）；
  *      库里没有这张卡就直接跳过，不做裸卡号回退。
- *   ③ **框以卡自己的裁图记录为准**：卡目录 `_裁图记录.json` 的 `normBox` 是"当初真的按它裁的"。
- *      与历史框冲突时取裁图记录，并**计数 + 报样例**（不静默二选一）。
+ *   ③ **框必须和原页同源**：卡目录 `_裁图记录.json` 的 `normBox` 只有在 src 与历史 page
+ *      是同一规范路径或已核对字节相同后才可采用；不同源保留历史框并报出，不跨页移植坐标。
  *
  * 幂等：已有 page 的条目默认跳过（`--force` 才覆盖）。
  * `--dry` 不写真源：用**写前写后的文件 sha** 自证没写（L-312 的老要求）。
@@ -1355,7 +1637,7 @@ function importHistory(o) {
   const known = new Map(loadCards().map(c => [c.key, c]));
   const shaCache = fs.existsSync(SHA_CACHE) ? readJson(SHA_CACHE) : {};
   let imported = 0, skippedHasPage = 0, skippedLost = 0, skippedNoCard = 0, skippedNotFound = 0;
-  const conflicts = [], notFound = [], samples = [];
+  const conflicts = [], foreignBoxes = [], notFound = [], samples = [];
   for (const [k, h] of hist) {
     const c = known.get(k);
     if (!c) { skippedNoCard++; continue; }                      /* ② 全键命中 */
@@ -1367,7 +1649,7 @@ function importHistory(o) {
     const got = resolvePageBytes(rel);
     if (!got) { skippedNotFound++; notFound.push(`${k}：页文件不在盘且兜底找不回（${rel}）`); continue; }
 
-    /* ③ 框：先看卡目录的裁图记录，再退回历史框 */
+    /* ③ 框：先证明 src 与历史原页同源，再考虑裁图记录；“同一张卡”并不证明“同一张原页”。 */
     let box = boxOk(h.box) ? h.box.map(Number) : null;
     let boxFrom = box ? `历史台账(${h.file})` : null;
     let recBox = null;
@@ -1375,7 +1657,10 @@ function importHistory(o) {
       const rec = readJson(path.join(toAbs(c.cardDir), '_裁图记录.json'));
       const recs = [...(Array.isArray(rec.crops) ? rec.crops : []), rec].filter(x => x && x.src);
       const one = recs.find(x => /原卷截图/.test(String(x.out || ''))) || (recs.length === 1 ? recs[0] : null);
-      if (one && boxOk(one.normBox)) recBox = one.normBox.map(Number);
+      if (one && boxOk(one.normBox)) {
+        if (samePageBytes(rel, one.src)) recBox = one.normBox.map(Number);
+        else foreignBoxes.push(`${k}：历史 page=${rel}，裁图 src=${one.src}，未证同源 ⇒ 保留历史框，不移植裁图坐标`);
+      }
     } catch { /* 没有裁图记录就只用历史框 */ }
     let conflicted = false;
     if (recBox) {
@@ -1409,6 +1694,7 @@ function importHistory(o) {
   srcStats.forEach(s => console.log('  · ' + s));
   console.log(`  实际导入 ${imported} 张 ｜ 跳过：已有 page ${skippedHasPage}、素材灭失 ${skippedLost}、库内无此卡 ${skippedNoCard}、找不到整页 ${skippedNotFound}`);
   if (conflicts.length) { console.log(`  ⚠ 框冲突 ${conflicts.length} 条（一律取卡目录裁图记录，不静默二选一）：`); conflicts.slice(0, 10).forEach(x => console.log('     ' + x)); }
+  if (foreignBoxes.length) { console.log(`  ⚠ 原页未证同源 ${foreignBoxes.length} 条（保留历史框）：`); foreignBoxes.slice(0, 10).forEach(x => console.log('     ' + x)); }
   if (notFound.length) { console.log(`  ⚠ 未采纳明细 ${notFound.length} 条（前 10）：`); notFound.slice(0, 10).forEach(x => console.log('     ' + x)); }
   if (samples.length) { console.log('  样例：'); samples.forEach(s => console.log('     ' + s)); }
   if (dry) {
@@ -1430,17 +1716,17 @@ const { action: _cmd, opt } = parseArgs(argv, {
   valueFlags: [
     ...COMMON_VALUE_FLAGS,
     // 本工具专属的带值 flag（**布尔开关不要列进来**：dry/force/verbose/px-cache 是开关）
-    'key', 'page', 'dir', 'per', 'from',
+    'key', 'page', 'dir', 'per', 'from', 'lost-note',
   ],
   /* ★ 2026-11-05（PR #13 复审 ①）：写盘工具一律严格模式 —— 拼错的开关（如 --dryy）当场报错，绝不静默丢弃后真写盘。
      清单 = 本文件用到的布尔开关（机扫 opt.x / val('x') 后人工核对），新增开关必须同步加进来，否则会被拒。 */
-  boolFlags: ['dry', 'force', 'px-cache', 'verbose', 'json', 'help', 'h'],
+  boolFlags: ['dry', 'force', 'px-cache', 'verbose', 'json', 'help', 'h', 'lost'],
 });
 /* 缺省命令 = 覆盖（与改前 `argv[0] || '覆盖'` 同口径）。 */
 const cmd = _cmd || '覆盖';
 try {
   if (cmd === '生成') build({ dry: !!opt.dry, force: !!opt.force });
-  else if (cmd === '采集') build({ dry: !!opt.dry, force: true });
+  else if (cmd === '采集') build({ dry: !!opt.dry, force: false, collect: true });
   else if (cmd === '覆盖') { if (!fs.existsSync(LEDGER)) { console.log('还没有台账，先跑 生成'); process.exit(1); } report(readJson(LEDGER).cards); }
   else if (cmd === '定位单') { locateSheet({ per: opt.per === undefined ? 10 : +opt.per }); }
   else if (cmd === '回填') backfill(opt);

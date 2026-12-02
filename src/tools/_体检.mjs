@@ -20,6 +20,11 @@
 import fs from 'fs';
 import path from 'path';
 import { spawnSync, execFileSync } from 'child_process';
+/* ★ 2026-12-01（T3）：子进程**强制超时 + 杀进程树**（原先 `runTool` 没有 timeout ⇒ 体检永久挂死）。
+   ⚠ 这两个名字来自共享模块；`tests\neg-health-summary.cjs` 用 `vm` 跑本文件正文
+     （它把 import 行剥掉后注入可控的 fs/spawnSync），所以下面必须能在**没有该模块**时
+     仍然跑得动 —— 故用 `typeof` 守卫 + 本地兜底实现（兜底也带 timeout，绝不退回"无超时"）。 */
+import { spawnSyncWithTimeout as _spawnSyncWithTimeout, TIMEOUT as _TIMEOUT } from './_子进程超时.mjs';
 import { readJsonStrict } from './_安全写.mjs';   // 2026-10-12：裸 JSON.parse 不剥 BOM（审计 BUG-15 同族）
 import { libraryRoot, toolPath, TOOL_DIR, APP_ROOT } from './_库根.mjs';
 
@@ -43,6 +48,24 @@ const TESTS_DIR = (() => {
 const JSON_OUT = process.argv.includes('--json');
 const QUIET = process.argv.includes('--quiet');
 
+/* ★ 2026-12-01（T3）：超时档位与"带超时的同步子进程"入口。
+   ⚠ `typeof` 守卫的原因：`tests\neg-health-summary.cjs` 把本文件的 import 行**剥掉**后用 `vm` 跑正文
+   （它要注入可控的 fs/spawnSync 来测汇总口径）。剥掉 import 后共享模块的名字不存在 ⇒
+   直接引用会 ReferenceError ⇒ 那个用例整个崩。
+   ⇒ 兜底实现**同样带 timeout**（绝不许退回"无超时"），且超时后照样响亮失败。 */
+const TIMEOUT = (typeof _TIMEOUT !== 'undefined' && _TIMEOUT) || { GATE: 180000, GENERATOR: 300000, IO: 120000, IMAGE: 600000 };
+const spawnSyncWithTimeout = (typeof _spawnSyncWithTimeout === 'function')
+  ? _spawnSyncWithTimeout
+  : (exe, args, opts = {}, timeoutMs = TIMEOUT.GATE) => {
+    const r = spawnSync(exe, args, Object.assign({}, opts, { timeout: timeoutMs, killSignal: 'SIGKILL' }));
+    const timedOut = !!(r.error && (r.error.code === 'ETIMEDOUT' || /timed out/i.test(String(r.error.message || ''))));
+    return {
+      status: r.status, stdout: String(r.stdout || ''), stderr: String(r.stderr || ''),
+      error: r.error || null, timedOut, treeKilled: false,
+      reason: timedOut ? '子进程超时（' + timeoutMs + 'ms）：' + exe + ' ' + args.join(' ') : '',
+    };
+  };
+
 /* ---------- 收集器 ---------- */
 const hard = [];      // 必须绿：红了就是系统有病
 const progress = [];  // 进度：红了是"还有活没干完"，不是故障
@@ -53,14 +76,24 @@ const H = (name, ok, detail) => hard.push({ name, ok: !!ok, detail: detail === u
 const P = (name, ok, detail) => progress.push({ name, ok: !!ok, detail: detail === undefined ? '' : String(detail) });
 const I = (name, detail) => info.push({ name, detail: detail === undefined ? '' : String(detail) });
 
-function runTool(script, args = []) {
+function runTool(script, args = [], timeoutMs = TIMEOUT.GATE) {
   /* script 可以是兄弟工具名（走 toolPath）或绝对路径（测试脚本）；数据根靠 CTB_DATA 传给子进程 */
   const abs = path.isAbsolute(script) ? script : toolPath(script);
-  const r = spawnSync(process.execPath, [abs, ...args], {
+  /* ★ 2026-12-01（T3）：原先**没有 timeout** ⇒ 兄弟工具卡住 = 体检永久挂死
+     （既不报错也不出报告；用户看到的就是"体检一直在转"）。
+     现在：强制超时 + 超时杀整棵进程树 + **响亮失败**（code=124，超时原因进 err）。
+     ⚠ 门禁类给 180s（扫全库是秒级～分钟级）；测试脚本也给同一个档位（够用）。 */
+  const r = spawnSyncWithTimeout(process.execPath, [abs, ...args], {
     encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
     env: Object.assign({}, process.env, { CTB_DATA: ROOT }),
-  });
-  return { code: r.status === null ? -1 : r.status, out: String(r.stdout || ''), err: String(r.stderr || '') };
+  }, timeoutMs);
+  if (r.timedOut) {
+    return {
+      code: 124, out: String(r.stdout || ''),
+      err: '[体检] 子进程超时（' + timeoutMs + 'ms，已杀整棵进程树）：' + path.basename(abs) + ' ' + args.join(' ') + '\n' + r.reason,
+    };
+  }
+  return { code: r.status === null ? -1 : r.status, out: String(r.stdout || ''), err: String(r.stderr || '') + (r.error ? ('\n[体检] spawn 失败：' + String(r.error.message || r.error)) : '') };
 }
 function tryJson(script, args) {
   const r = runTool(script, args);
@@ -250,9 +283,23 @@ if (blind.json) {
 
 const pending = tryJson('_待确认.mjs', ['门禁', '--json']);
 if (pending.json) {
-  P('待确认台账清空', (pending.json.open || 0) === 0, `未确认 ${pending.json.open || 0} 条（问孩子 ${(pending.json.byAsk || {}).孩子 || 0} / 问老师 ${(pending.json.byAsk || {}).老师 || 0} / 回原卷 ${(pending.json.byAsk || {}).原卷 || 0} / 系统 ${(pending.json.byAsk || {}).系统 || 0}）`);
+  const nOpen = pending.json.open;
+  const validOpen = Number.isInteger(nOpen) && nOpen >= 0;
+  P('待确认台账清空', validOpen && nOpen === 0, validOpen
+    ? `未确认 ${nOpen} 条（问孩子 ${(pending.json.byAsk || {}).孩子 || 0} / 问老师 ${(pending.json.byAsk || {}).老师 || 0} / 回原卷 ${(pending.json.byAsk || {}).原卷 || 0} / 系统 ${(pending.json.byAsk || {}).系统 || 0}）`
+    : '待确认响应形状异常：open 应为非负整数');
+  /* noQref/noBox 是待办编号数组（_待确认.mjs 门禁的机器契约），空数组也为 truthy。
+     按长度判缺口；字段缺失或类型不对时不能把“读不懂”当成零欠账。 */
   const q = pending.json.noQref, b = pending.json.noBox;
-  P('待办题号/红框齐备', !q && !b, `缺题号 ${q ?? '?'} / 缺红框 ${b ?? '?'}`);
+  const idList = xs => Array.isArray(xs) && xs.every(id => typeof id === 'string' && id.trim().length > 0);
+  const validLocation = idList(q) && idList(b);
+  P('待办题号/红框齐备', validLocation && q.length === 0 && b.length === 0, validLocation
+    ? `缺题号 ${q.length} / 缺红框 ${b.length}`
+    : '待确认响应形状异常：noQref/noBox 应为待办编号数组');
+} else {
+  const why = '取不到待确认 --json：' + (pending.parseError || pending.err.trim() || lastLine(pending.out) || '无输出');
+  P('待确认台账清空', false, why);
+  P('待办题号/红框齐备', false, why);
 }
 
 const close = tryJson('_闭环稽核.mjs', ['--json']);
@@ -300,9 +347,9 @@ try {
 } catch (e) { I('空真检查', '读不到：' + e.message); }
 
 /* ============ C. 台账健康（孤儿 / 覆盖率 / 快照债务） ============ */
+const idxKeys = new Set();
+let indexesRead = false;
 try {
-  const lanes = JSON.parse(fs.readFileSync(path.join(ROOT, '_盲解双路.json'), 'utf8')).lanes || {};
-  const idxKeys = new Set();
   const idxFiles = [];
   (function walk(d) {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
@@ -316,6 +363,8 @@ try {
     if (Array.isArray(j.items)) for (const it of j.items) idxKeys.add(j.student + '|' + it.id);
     if (j.subjects) for (const v of Object.values(j.subjects)) for (const it of (v.items || [])) idxKeys.add(j.student + '|' + it.id);
   }
+  indexesRead = true;
+  const lanes = JSON.parse(fs.readFileSync(path.join(ROOT, '_盲解双路.json'), 'utf8')).lanes || {};
   const orphan = Object.keys(lanes).filter(k => !idxKeys.has(k));
   I('盲解台账', `${Object.keys(lanes).length} 键 / 索引在册 ${idxKeys.size} 张` + (orphan.length ? `；孤儿 ${orphan.length}：${orphan.slice(0, 6).join(',')}（撤卡后未清理，只增不删属预期，量大了要归档）` : ''));
   const overruled = Object.values(lanes).filter(l => ['lane1', 'lane2'].some(n => l[n] && l[n].overruled)).length;
@@ -327,19 +376,24 @@ try {
 } catch (e) { I('盲解台账', '读不到：' + e.message); }
 
 try {
+  if (!indexesRead) throw new Error('在册索引未读全，无法统计覆盖率');
   const lg = JSON.parse(fs.readFileSync(path.join(ROOT, '_原卷台账.json'), 'utf8'));
-  const cs = Object.values(lg.cards || {});
-  const located = cs.filter(c => c.page).length;
+  /* 只统计在册且有整页的卡；孤儿条目或没有整页的框不能抵消另一张卡的缺口。 */
+  const cs = [...idxKeys].map(k => (lg.cards || {})[k]).filter(c => c && c.page);
+  const located = cs.length;
   const boxed = cs.filter(c => c.box).length;
-  P('红框覆盖率（111 张历史欠账）', boxed >= located, `整页 ${located} 张 / 有红框 ${boxed} 张 / 待补 ${located - boxed} 张`);
-} catch (e) { I('原卷台账', '读不到：' + e.message); }
+  P('红框覆盖率（在册卡）', boxed === located, `整页 ${located} 张 / 有红框 ${boxed} 张 / 待补 ${located - boxed} 张`);
+} catch (e) { P('红框覆盖率（在册卡）', false, '读不到：' + e.message); }
 
 /* 数据快照债务：DEVELOPMENT §2 的规矩有没有在跑 */
 try {
   const DATA = ['*_索引.json', '_待确认.json', '_组卷台账.json', '_配图台账.json', '_原卷台账.json', '_盲解双路.json', '_笔形台账.json', '*错题记录.md', '*题干.html'];
-  const st = execFileSync('git', ['-C', ROOT, 'status', '--porcelain', '--', ...DATA], { encoding: 'utf8', maxBuffer: 64e6 });
+  /* ★ 2026-12-01（T3）：git 调用也加 **timeout** —— git 在大库上偶尔会卡（索引锁、hooks 挂起），
+     没有 timeout 就是"体检永远转下去"。60s 足够（纯本地只读查询）。 */
+  const GIT_TIMEOUT = 60000;
+  const st = execFileSync('git', ['-C', ROOT, 'status', '--porcelain', '--', ...DATA], { encoding: 'utf8', maxBuffer: 64e6, timeout: GIT_TIMEOUT });
   const dirty = st.split(/\r?\n/).filter(Boolean).length;
-  const log = execFileSync('git', ['-C', ROOT, 'log', '--format=%h %ad %s', '--date=short', '--grep=^data:'], { encoding: 'utf8', maxBuffer: 64e6 }).trim();
+  const log = execFileSync('git', ['-C', ROOT, 'log', '--format=%h %ad %s', '--date=short', '--grep=^data:'], { encoding: 'utf8', maxBuffer: 64e6, timeout: GIT_TIMEOUT }).trim();
   const n = log ? log.split(/\r?\n/).length : 0;
   P('数据快照在跑（_快照.mjs）', n > 0 && dirty === 0, `历史 data: 提交 ${n} 条；当前未快照的数据文件 ${dirty} 个` + (n === 0 ? ' ← 规矩（DEVELOPMENT §2）从未真正执行过，跑 node _快照.mjs "事由" 补上' : ''));
 } catch (e) { I('数据快照', 'git 不可用：' + e.message); }

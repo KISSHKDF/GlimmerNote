@@ -104,10 +104,40 @@ function sourceChecks(src) {
     /webmessage REJECT id=/.test(src) && /\{\\"ok\\":false,\\"error\\":\\"消息来源不受信任/.test(src));
   C('B4 校验位置**早于**所有业务分发（readFile / mark / regen …）',
     (function () {
-      const g = at('NavGuard.IsTrustedSource(src, homePagePath');
+      /* ★ 2026-12-01：分派链被抽成独立方法 `DispatchOp`（为给它包一层 try/catch），
+         业务调用从「在 OnWebMessage 里直接调 bridge.X」变成「resp = DispatchOp(op, payload, raw)」。
+         判据的**本意**（来源校验必须先于任何业务分发）没变。
+         ⚠ 定位必须**限定在 OnWebMessage 方法体内** —— 否则会被别处的同名调用/文档注释干扰
+           （`bridge.Rebuild()` 在 `ReadState` 的文档注释里也出现过一次）。
+         两种形态都认：
+           ① 旧形态：业务调用直接写在 OnWebMessage 里 ⇒ 必须都在校验点之后；
+           ② 新形态：OnWebMessage 里只调 DispatchOp ⇒ DispatchOp 调用点必须在校验点之后，
+             且**校验点之前不得出现任何业务调用**（否则等于"先做业务再校验"）。
+         ⚠ 不能只查 DispatchOp 调用点就完事 —— 那会放过错误次序，所以两条都要钉。 */
+      const mStart = src.indexOf('void OnWebMessage(');
+      if (mStart < 0) return false;
+      /* 方法体结束：用大括号配平（跳过字符串/注释里的括号太脆，这里只数 `{`/`}` 的净变化，
+         方法体里没有字符串里带不平衡花括号的情况——真源码已验证）。 */
+      let depth = 0, bodyEnd = -1, started = false;
+      for (let i = src.indexOf('{', mStart); i < src.length && i > 0; i++) {
+        const ch = src[i];
+        if (ch === '{') { depth++; started = true; }
+        else if (ch === '}') { depth--; if (started && depth === 0) { bodyEnd = i; break; } }
+      }
+      if (bodyEnd < 0) return false;
+      const body = src.slice(mStart, bodyEnd);
+      const g = body.indexOf('NavGuard.IsTrustedSource(src, homePagePath');
       if (g < 0) return false;
-      const after = ['bridge.ReadFile(payload)', 'bridge.Mark(payload)', 'bridge.Rebuild()', 'bridge.Recipe(payload)'];
-      return after.every((t) => { const i = at(t); return i > g; });
+      const anchors = ['bridge.ReadFile(payload)', 'bridge.Mark(payload)', 'bridge.Rebuild()', 'bridge.Recipe(payload)'];
+      const dispatch = body.indexOf('DispatchOp(op, payload, raw)');
+      /* 旧形态：四个业务调用都在校验之后 */
+      if (anchors.every(t => body.indexOf(t) > g)) return true;
+      /* 新形态：DispatchOp 调用点在校验之后；且校验之前不得有业务调用 */
+      if (dispatch > g) {
+        const beforeGuard = body.slice(0, g);
+        return anchors.every(t => beforeGuard.indexOf(t) < 0);
+      }
+      return false;
     })());
   C('B5 入口页比较不用"整串 URI 相等"（页面 replaceState 改 hash 后 Source 会带 #fragment）',
     /LocalPathOf\(u\)/.test(src) && /IndexOf\('\?'\)/.test(src) &&

@@ -22,6 +22,12 @@ import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { libraryRoot, toolPath } from './_库根.mjs';
 import { readJsonStrict, writeJsonAtomic, acquireLibLock } from './_安全写.mjs';
+/* ★ 2026-12-01（T5 判据收敛）：待办指纹的**唯一实现**（`_服务端.mjs` 也 import 它）。
+   零副作用模块（不解析 argv、不读库根、不取锁）—— 服务端 import 它是安全的，
+   而 import `_状态刷新.mjs` 本身**不安全**（它导入期就抢库锁）。 */
+import { pendingFingerprintOf, pendingIsFresh } from './_待办指纹.mjs';
+/* ★ 2026-12-01（T3）：子进程 timeout 档位（门禁 180s / 生成器 300s）。 */
+import { TIMEOUT } from './_子进程超时.mjs';
 import { resolver, encRel } from './_原图寻址.mjs';
 /* ★ 2026-11-14（异议桥）：pending 增量刷新必须与全量生成器接**同一个**派生源——
    只接生成器不接这里的话，每次台账驱动的增量刷新都会把派生条目洗掉（异议无声消失）。 */
@@ -61,27 +67,32 @@ function writeState(s) {
    （本仓已有教训 L-332 同族：只比时间戳的判据会在原地重写时失效）；哈希是内容级判据。
    `_pendingSrc` 是**附加字段**，前端不消费（v2/v1 只读 data/papers/pending/blindFresh/figState/
    dataHealth/admit）；生成器重写 `_状态.json` 时会把它丢掉 → 下次判定视为"无记录 = 过期"，
-   多刷新一次（不是每次），宁可多刷一次也不漏。 */
+   多刷新一次（不是每次），宁可多刷一次也不漏。
+   ★ 2026-12-01（T5 判据收敛）：判据的**算法本体**已搬到 `src\tools\_待办指纹.mjs`
+   （零副作用共享模块）—— 原先这里一份、`_服务端.mjs` 一份，两份各写各的，
+   "同算法"只靠 `docs\服务端安全边界.md` 的**文字**保证 ⇒ 改一边漏另一边必然漂移。
+   口径一字不变（sha1 前 16 位）。 */
 function pendingFingerprint() {
-  const st = fs.statSync(PENDING);
-  const raw = fs.readFileSync(PENDING);
-  return { mtimeMs: st.mtimeMs, size: st.size, hash: crypto.createHash('sha1').update(raw).digest('hex').slice(0, 16) };
-}
-function pendingIsFresh(s, fp) {
-  const rec = s && s._pendingSrc;
-  if (!rec) return false;                                   // 无记录（含生成器刚重写过状态包）→ 保守刷新一次
-  if (rec.hash && rec.hash === fp.hash) return true;         // 内容级判据
-  return rec.mtimeMs === fp.mtimeMs && rec.size === fp.size;  // 老记录无 hash：退化为 stat 判据
+  return pendingFingerprintOf(PENDING);
 }
 function refreshPending() {
   /* 门禁语义：有未确认项 → 退出码 1（但 stdout 仍是完好 JSON）。0/1 都要当成功解析。 */
   let stdout = '';
   try {
+    /* ★ 2026-12-01（T3）：加 **timeout** —— 门禁子进程卡住 = 刷新器永久挂死
+       （服务端 spawn 它 ⇒ 整个 `/api/state` 请求永远不返回）。
+       `execFileSync` 超时会抛 ETIMEDOUT ⇒ 下面 catch 走"stdout 为空 ⇒ 抛出去"的分支
+       ⇒ 调用方看见失败（绝不静默返回旧状态包）。 */
     stdout = execFileSync(process.execPath, [toolPath('_待确认.mjs'), '门禁', '--json'],
-      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: TIMEOUT.GATE });
   } catch (e) {
     stdout = String((e.stdout || '') );
-    if (!stdout.trim()) throw e;
+    if (!stdout.trim()) {
+      if (e && (e.code === 'ETIMEDOUT' || /timed out/i.test(String(e.message || '')))) {
+        throw new Error('_待确认.mjs 门禁 --json 超时（' + TIMEOUT.GATE + 'ms）：状态包未刷新，界面可能仍是旧数据');
+      }
+      throw e;
+    }
   }
   /* ★ 2026-11-14（异议桥）：与生成状态.mjs 同一份派生源——增量刷新后的 pending 也带
      卡上未裁决异议的派生条目；裁决落库后下一次刷新自然消失（自动办结）。 */
@@ -155,6 +166,9 @@ function healOrigPaths(s) {
 let state = readState();
 if (section === 'pending' || section === 'pending-if-stale') {
   const fp = pendingFingerprint();
+  /* 共享函数 `pendingIsFresh(stateOrRec, fp)` 收**整个状态包**并自己取 `._pendingSrc`
+     （参数形状做成"只可能对"：调用方不可能把"整个 state"误当成"记录"传进来 ——
+      2026-12-01 真踩过那个坑：传错 ⇒ 永远判不 fresh ⇒ 每次都刷新+写盘）。 */
   const fresh = section === 'pending-if-stale' && pendingIsFresh(state, fp);
   const healed = healOrigPaths(state);
   if (fresh && healed === 0) {
@@ -174,7 +188,7 @@ if (section === 'pending' || section === 'pending-if-stale') {
   /* ★ 2026-11-09 清债：PS1 生成器已退役删除，`--all` 改跑 Node 生成器——参数镜像 _服务端.mjs runGen
      （cwd=库根 + 显式 CTB_DATA=库根），不新造口径。旧写法无条件 spawn 已不存在的 _生成首页.ps1，一碰即崩。 */
   const r = execFileSync(process.execPath, [toolPath('生成状态.mjs')],
-    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 180000, cwd: ROOT, env: Object.assign({}, process.env, { CTB_DATA: ROOT }) });
+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: TIMEOUT.GENERATOR, cwd: ROOT, env: Object.assign({}, process.env, { CTB_DATA: ROOT }) });
   state = readState();           // 生成器已重写 _状态.json，重读即可
   process.stderr.write(String(r).slice(-400));
 } else {

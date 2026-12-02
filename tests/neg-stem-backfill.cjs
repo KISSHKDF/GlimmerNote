@@ -60,13 +60,15 @@ const fpV1 = t => crypto.createHash('sha256').update(norm(t), 'utf8').digest('he
    200 张老卡升级为 v2 指纹（含图形签名，blindFingerprintVer=2），断言"指纹与台账一致"
    必须按**卡记录的版本**取同一算法：ver≥2 用 fingerprint(text + '\0' + figSig)，
    v1 老口径不变。与 _盲解复核.mjs 的 currentFingerprint 同构（两处实现靠本注释锚定同步）。 */
-const figureSignature = liveFn(E.tool('_盲解复核.mjs'), 'figureSignature');   /* 占位：body 引用 path/fs，
-  真正可用的实现是下方 figureSignatureWithDeps（显式注入依赖） */
+/* ★ 2026-12-01（T5 判据收敛）：图形签名的**算法本体**已搬到 `src\tools\_图形签名.mjs`
+   （零副作用共享模块；`_作答门禁.mjs` 与 `_盲解复核.mjs` 现在 import 的是**同一个**函数）。
+   ⇒ 本用例的"活实现"也改从那个模块取（**同一份算法**，不是再抄一遍）。
+   口径不变：盲解 v2 = 不剥 width/height/style（剥了会让 73 张老卡集体失效）。 */
 function figureSignatureWithDeps(x) {
-  const fn = new Function('path', 'fs', 'return (' +
-    fs.readFileSync(E.tool('_盲解复核.mjs'), 'utf8').match(/function figureSignature\([^)]*\) \{[\s\S]*?\n\}/)[0]
-      .replace('function figureSignature', 'function') + ')');
-  return fn(path, fs)(x);
+  const M = require('node:module').createRequire(__filename)(path.join(ROOT, 'src', 'tools', '_图形签名.mjs'));
+  const stemPath = path.join(x.dirAbs, '题干.html');
+  const stemHtml = fs.existsSync(stemPath) ? fs.readFileSync(stemPath, 'utf8') : '';
+  return M.figureSignatureV2(stemHtml);
 }
 function fpOfCard(dirAbs, item) {
   const txt = stemToText(fs.readFileSync(path.join(dirAbs, '题干.html'), 'utf8'));

@@ -127,6 +127,21 @@
      集中一处加 `X-CTB-Token`（改前四处 fetch 各写一份 header，加一个鉴权头就得改四遍，
      漏一处就是"某个功能莫名 403"）；顺带统一 `cache:'no-store'`。
      ⚠ 只给 /api/* 用：静态资源（图/题干/css）不带 token，也不需要。 */
+  /* ★ 2026-12-01（C3-6）：`apiFetch` 此前**没有任何超时** —— 服务端挂死（工具进程卡住、
+     端口被别的东西占住、连接建了但响应不来）时，前端就一直等，界面永远停在"正在读…"。
+     桌面壳通道有 180 秒桥超时兜着，网络通道却**没有** ⇒ 同一个症状在两种形态下表现完全不同
+     （壳模式最终会超时报错，网页模式**永不停**）。
+     现在：加 `AbortController` + 定时器，给一个**明确**的网络通道超时，并抛**可归因**的错误。
+
+     为什么是 30 秒：与该文件既有桥超时（180 秒）协调 —— 桥超时覆盖的是「壳跑一个真工具」
+     （重建状态包实测十几秒、批改写盘更久），给 180 秒有据；而网络通道读的是**已生成的静态状态包**
+     （本机服务端 `GET /api/state` 实测 1–80ms），30 秒已经是三个数量级的余量。
+     ⚠ 口径不统一会让"同一个操作在两种形态下超时时间差 6 倍"变成新的困惑源，所以这里显式写死并注释理由。
+
+     ⚠ 超时错误必须**可归因**：只说"请求失败"用户无从下手 ⇒ 错误消息带上
+       ① 走的是哪条通道（服务端 /api/xxx）、② 超时多少秒、③ 原始原因（AbortError ⇒ 超时）。
+     抛出的 Error 带 `timeoutMs` 标记，便于调用方与测试区分「超时」与「真失败」。 */
+  const API_FETCH_TIMEOUT_MS = 30000;
   function apiFetch(pathAndQuery, opts) {
     if (H.mode !== 'server') return Promise.reject(new Error('未连接数据通道'));
     const o = Object.assign({}, opts || {});
@@ -134,7 +149,31 @@
     if (H.token) h['X-CTB-Token'] = H.token;
     o.headers = h;
     o.cache = 'no-store';
-    return fetch(H.root + pathAndQuery, o);
+    /* 调用方自带的 signal 不覆盖（那是他自己的取消语义）——本函数只保证"一定会有终点"。 */
+    const hasOwnSignal = !!(o.signal && typeof o.signal.addEventListener === 'function');
+    const ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
+    if (ctrl && !hasOwnSignal) o.signal = ctrl.signal;
+    const timeoutMs = Number(o.timeoutMs) > 0 ? Number(o.timeoutMs) : API_FETCH_TIMEOUT_MS;
+    delete o.timeoutMs;
+    let timer = null;
+    let timedOut = false;
+    if (ctrl) {
+      timer = setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (e) { } }, timeoutMs);
+    }
+    return fetch(H.root + pathAndQuery, o).then(
+      r => { if (timer) clearTimeout(timer); return r; },
+      e => {
+        if (timer) clearTimeout(timer);
+        if (timedOut) {
+          const err = new Error('服务端请求超时（' + Math.round(timeoutMs / 1000) + ' 秒）：' + pathAndQuery
+            + ' —— 本机服务端没有回应（生成器可能正卡在某个工具上，或端口被别的程序占住）。'
+            + '可稍后重试，或改用「拾光小册.exe」桌面壳打开。');
+          err.timeoutMs = timeoutMs;
+          err.timedOut = true;
+          throw err;
+        }
+        throw e;
+      });
   }
   H.apiFetch = apiFetch;
   /* 把服务端给的降级标记搬到通道层（同时 console.error 留痕；状态条会显示）。

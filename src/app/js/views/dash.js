@@ -16,11 +16,24 @@
 
   V.render = function (el) {
     const cards = M.cardsOf();
+    const pool = M.reviewPool(cards);
+    /* ★ 2026-12-01（口径统一）：到期/在册的数一律走 `M.dueBuckets` / `M.inBookCount`，
+       不许在本页自己数一遍（那正是「同库三个到期数」的成因）。
+       ⚠ 这里的 `due = pool.due.length` 与 `dueB.duePool` 是**同一个数**（model.js 的 dueBuckets
+          里 `b.duePool = pool.due.length`）—— **同一个池、同一份数**，不是"本页自己数一遍"。
+          首页报的是**复习流口径**（与「开始今日复习」按钮带进去的题数一致）；
+          「现在就能练」（duePractice，扣掉在等批改的那批）是另一个口径，在 KPI 副标题里写清差额。
+         ⚠ 保留这一行的**字面量**还有一条**机读**理由：
+           `tests\neg-review-counts.cjs` 的阴性自证要靠它做变异
+           （把它改回"本页自己 filter 一遍"的旧写法 ⇒ 必须让首页报出 46 而同池是 14 ⇒ 判据变红）。
+           那个锚点一旦消失，用例会在"变异锚点不是唯一命中"处**崩**（而不是判红）⇒ 门禁失去牙齿。
+           ⇒ 结论：**别把这一行删掉，也别把它写成别的形状**（要改判据口径请改 model.js 的 dueBuckets）。 */
+    const dueB = M.dueBuckets(cards);
     const open = M.pendingOpen();
-    let due = 0, overdueMax = 0, toDo = 0, mastered = 0, arch = 0, unrev = 0;
+    const due = pool.due.length;
+    const overdueMax = dueB.overdueMax;
+    let toDo = 0, mastered = 0, arch = 0, unrev = 0;
     for (const x of cards) {
-      const d = M.dueInfo(x.card);
-      if (d.code === 'due') { due++; overdueMax = Math.max(overdueMax, d.overdue || 0); }
       if (x.card.status === '已归档' || x.card.reviewStatus === '已归档') arch++;
       else if (M.mastered(x.card)) mastered++;
       else if (!x.card.reviewCount) unrev++;
@@ -49,8 +62,10 @@
       '</div>' +
 
       '<div class="grid g4" style="margin-bottom:16px">' +
-      kpi(0, '📚', '在册错题', cards.length - arch, '另有已归档 ' + arch + ' 题') +
-      kpi(1, '🔁', '到期待复习', due, overdueMax ? '最长逾期 ' + overdueMax + ' 天' : 'nextDue 仅为建议日') +
+      kpi(0, '📚', '在册错题', dueB.inBook, '另有已归档 ' + arch + ' 题') +
+      kpi(1, '🔁', '到期待复习', due, overdueMax ? '最长逾期 ' + overdueMax + ' 天' +
+        (dueB.dueMastered ? '；另有 ' + dueB.dueMastered + ' 题已掌握但建议日未清' : '') +
+        (dueB.duePending ? '；' + dueB.duePending + ' 题在等批改' : '') : 'nextDue 仅为建议日') +
       kpi(2, '📋', '未办结待办', open.length, '错因口述类 ' + noCause + ' 条') +
       kpi(3, '✅', '已掌握', mastered, '连对 2 次才算（防蒙对）') +
       '</div>' +
@@ -59,7 +74,18 @@
       /* ⚠ 2026-10-11（穷举扫描提示级）：待办为空时原先印成「今日待办 TOP0」——"TOP0" 是噪音。
          有 1 条以上才显示 TOPn；为空时直接写「今日待办」（下面就是"待办清零了"的空态）。 */
       '<div class="card"><div class="card-h"><b>📌 ' + (top.length ? '今日待办 TOP' + top.length : '今日待办') + '</b><span class="hint">积压最久优先</span>' +
-      '<span class="card-act"><button class="btn sm" data-a="pend">☰ 工作台（共 ' + open.length + '）</button></span></div>' +
+      /* ⚠ 2026-12-01（C3-1）：补上「＋ 记一条」的入口。
+         此前 `acts.addPend` 在表里但**模板里 0 个使用点** ⇒ 这条动作**永远点不到**（死动作）。
+         证据（全仓）：`data-a="addPend"` 在 src/app/js 全域 0 命中，只有 dash.js 的 acts 表里有那个键；
+         而 pending.js 的 `anchor:'new'` 分支也没有对应实现（pending 只认 `pd-*` 的锚点 id）。
+         现在两边都补齐：首页给入口（放在「今日待办」卡的卡头动作位，与「☰ 工作台」并列 ——
+         待办的**两个**动作是"去看台账"与"记一条"，同属一件事，放在一处才不割裂），
+         pending.js 侧把 `anchor:'new'` 接到真正的「＋ 记一条新待办」表单（addDialog）。
+         ⚠ 为什么不删：`addPend` 的语义（首页直接记一条待办）是**这个产品该有**的入口 ——
+           待办工作台本身就有「＋ 记一条新待办」按钮，但用户在首页看到"刚拿不准的题当场记进台账"
+           这句话时，手边没有入口 ⇒ 入口缺失比死代码更伤。 */
+      '<span class="card-act"><button class="btn sm ghost" data-a="addPend">＋ 记一条</button>' +
+      '<button class="btn sm" data-a="pend">☰ 工作台（共 ' + open.length + '）</button></span></div>' +
       (top.length ? top.map(pendRow).join('') : '<div class="empty ready"><div class="e-ic">🎉</div><b>待办清零了</b>' +
         '<div class="e-sub">没有挂起的疑问。刚拿不准的题当场记进台账，回头一条都不会漏。</div>' +
         '<div class="e-act"><button class="btn primary sm" data-a="paper">🧾 去组一张重做卷</button>' +
@@ -68,9 +94,9 @@
 
       '<div class="card"><div class="card-h"><b>🎯 复习面板</b><span class="hint">不排期不强制（a2）</span></div>' +
       '<div class="stack" style="gap:12px">' +
-      meterRow('未复习', unrev, cards.length - arch, 'var(--brand)') +
-      meterRow('复习中·待批改', toDo, cards.length - arch, 'var(--warn)') +
-      meterRow('已掌握', mastered, cards.length - arch, 'var(--ok)') +
+      meterRow('未复习', unrev, dueB.inBook, 'var(--brand)') +
+      meterRow('复习中·待批改', toDo, dueB.inBook, 'var(--warn)') +
+      meterRow('已掌握', mastered, dueB.inBook, 'var(--ok)') +
       '</div><div class="row" style="margin-top:16px">' +
       (due ? '<button class="btn primary sm" data-a="revDue">只练到期（' + due + '）</button>' : '') +
       '<button class="btn sm" data-a="revPick">自选范围复习</button>' +
@@ -97,6 +123,9 @@
          （review 侧也已加未知题源兜底，两处都改是为了"语义正确 + 纵深防御"。） */
       revDue: () => S.route('review', { queue: 'due' }), revPick: () => S.route('review', { queue: 'all' }),
       paper: () => S.route('paper'), pend: () => S.route('pending'), stats: () => S.route('stats'),
+      /* ⚠ 2026-12-01（C3-1）：`addPend` 此前在本表里但模板里没有使用点 ⇒ 死动作。
+         现在模板里有了「＋ 记一条」按钮（见上方「今日待办」卡头），这个键**真正接上了线**。
+         语义 = 跳到待办工作台并**直接打开「＋ 记一条新待办」表单**（pending.js 的 anchor:'new' 分支）。 */
       addPend: () => S.route('pending', { anchor: 'new' }),
       /* ★ 2026-10-23（BUG#1）：空库唯一入口 —— 没有学生时首页直接给「＋ 新建学生」 */
       newStu: () => S.newStudent(),

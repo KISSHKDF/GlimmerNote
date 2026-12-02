@@ -70,13 +70,24 @@ import os from 'os';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { libraryRoot, toolPath, TOOL_DIR, APP_ROOT, WEB_ROOT } from './_库根.mjs';
-import { readJsonStrict } from './_安全写.mjs';
+/* ★ 2026-12-01（T8）：原子写（待办包不再半截：改前是裸 writeFileSync）。 */
+import { readJsonStrict, writeJsonAtomic } from './_安全写.mjs';
 /* ★ 2026-11-03（批次 2 / P2-2「统一坐标系」）：pending 条目附加归一化坐标。
    换算的唯一实现在 `src\tools\_区域坐标.mjs`（契约 `docs\区域契约.md`）——**本文件不得再写第二份除法**。
    它是零副作用纯函数模块（不求值库根、不抢锁），所以服务端 import 它是安全的；
    同一段逻辑**刻意不**放在 `_待确认.mjs` 里导出：那支脚本导入期就 `libraryRoot()` + `acquireLibLock()`，
    服务端 import 它会当场抢占库锁（而服务端本来要靠 spawn 它的子命令干活）。 */
 import { normEvidenceBox, evidenceAbs } from './_区域坐标.mjs';
+/* ★ 2026-12-01（T5 判据收敛）：待办指纹的**唯一实现** —— `_状态刷新.mjs` 也 import 它。
+   原先两边各写一份 `sha1` 前 16 位，"同算法"只靠 `docs\服务端安全边界.md:204` 的**文字**保证
+   ⇒ 改一边漏另一边必然漂移（AGENTS.md 红线 8：一份事实只住一个家）。
+   ⚠ 不能改成 import `_状态刷新.mjs`：那份文件导入期就 `libraryRoot()` + `acquireLibLock()`，
+   服务端 import 它会当场抢占库锁（而服务端本来要靠 spawn 它的子命令干活）。
+   `_待办指纹.mjs` 是**零副作用**纯模块 ⇒ 服务端 import 它安全。 */
+import { pendingHash as pendingHashShared } from './_待办指纹.mjs';
+/* ★ 2026-12-01（T3）：超时时**杀整棵进程树**（Windows: taskkill /T /F；其它: 进程组 kill）。
+   理由：生成器会 spawn 四个门禁子进程；只杀直接子进程 ⇒ 它们变孤儿继续跑、可能继续写盘。 */
+import { killProcessTree, TIMEOUT } from './_子进程超时.mjs';
 
 /* ★ 2026-10-23 程序与数据分家：ROOT 现在是**用户库根**，不再是"本脚本所在目录"。
    兄弟工具一律用 toolPath(...)，见 _库根.mjs。 */
@@ -242,26 +253,31 @@ function serialized(fn) {
   return next;
 }
 
-function runTool(args, timeoutMs = 120000) {
+/* ★ 2026-12-01（T3）：超时时**杀整棵进程树**，不再只 `p.kill()` 直接子进程。
+   理由：生成器（`生成状态.mjs`）会 spawn 四个门禁子进程；只杀直接子进程 ⇒
+   那些门禁子进程变成**孤儿**继续跑，还可能**继续写盘**（台账/状态包）⇒
+   "超时了"却留下半截写入。`taskkill /T /F`（Windows）/ 进程组 kill（其它）才是对的。 */
+function runTool(args, timeoutMs = TIMEOUT.IO) {
   return new Promise((resolve) => {
     const p = spawn(process.execPath, args, { cwd: ROOT, windowsHide: true });
     let out = '', err = '', done = false;
-    const t = setTimeout(() => { if (!done) { done = true; try { p.kill(); } catch (e) {} resolve({ code: 124, out, err: err + '\n[timeout]' }); } }, timeoutMs);
+    const t = setTimeout(() => { if (!done) { done = true; try { killProcessTree(p.pid); } catch (e) {} resolve({ code: 124, out, err: err + '\n[timeout ' + timeoutMs + 'ms：已杀整棵进程树]' }); } }, timeoutMs);
     p.stdout.on('data', d => { out += d; });
     p.stderr.on('data', d => { err += d; });
     p.on('error', e => { if (!done) { done = true; clearTimeout(t); resolve({ code: -1, out, err: String(e) }); } });
     p.on('close', code => { if (!done) { done = true; clearTimeout(t); resolve({ code, out, err }); } });
   });
 }
-function runGen(timeoutMs = 180000) {
+function runGen(timeoutMs = TIMEOUT.GENERATOR) {
   return new Promise((resolve) => {
     /* ★ 2026-11-09 清债：PS1 生成器（_生成首页.ps1）已退役删除，原"没有 Node 版才退回 PowerShell"
        的兜底分支一并摘除——那是一条静默降级路径：兜底文件已不存在时 spawn 必败且无人看见。
        现在只有 Node 生成器一条路，失败走 runGen 的 resolve({code}) 显式可见。
-       cwd 用库根，并显式传 CTB_DATA —— 生成器据此确定"读哪个库、写哪个状态包"。 */
+       cwd 用库根，并显式传 CTB_DATA —— 生成器据此确定"读哪个库、写哪个状态包"。
+       ★ 2026-12-01（T3）：超时时杀整棵进程树（生成器的门禁孙进程不许变孤儿继续写盘）。 */
     const p = spawn(process.execPath, [GEN_MJS], { cwd: ROOT, windowsHide: true, env: Object.assign({}, process.env, { CTB_DATA: ROOT }) });
     let out = '', err = '', done = false;
-    const t = setTimeout(() => { if (!done) { done = true; try { p.kill(); } catch (e) {} resolve({ code: 124, out, err: err + '\n[timeout]' }); } }, timeoutMs);
+    const t = setTimeout(() => { if (!done) { done = true; try { killProcessTree(p.pid); } catch (e) {} resolve({ code: 124, out, err: err + '\n[timeout ' + timeoutMs + 'ms：已杀整棵进程树]' }); } }, timeoutMs);
     p.stdout.on('data', d => { out += d; });
     p.stderr.on('data', d => { err += d; });
     p.on('error', e => { if (!done) { done = true; clearTimeout(t); resolve({ code: -1, out, err: String(e) }); } });
@@ -292,7 +308,7 @@ function runGen(timeoutMs = 180000) {
    ⚠ 取舍：老记录（有 mtime/size 但无 hash）会退化为"每次 GET 刷一次"（保守方向：
    宁可多起一次子进程也不漏刷新）。要与 `_状态刷新.mjs` 的 stat 退化口径**完全**对齐，
    把最后那行 stale 换成 stat 回退即可 —— 那是另一条产品取舍，本轮按"无 hash = 不可信"处理。 */
-function pendingHash(raw) { return crypto.createHash('sha1').update(raw).digest('hex').slice(0, 16); }
+function pendingHash(raw) { return pendingHashShared(raw); }
 function pendingFreshness() {
   let st;
   try { st = fs.statSync(PENDING); }
@@ -330,12 +346,14 @@ function refreshPendingSection() {
     });
     const MAX_OUT = 64 * 1024 * 1024;      // 等价于改前 execFileSync 的 maxBuffer
     let out = '', done = false, timedOut = false, overflow = false;
-    const t = setTimeout(() => { if (!done) { timedOut = true; try { p.kill(); } catch (e) { } } }, 120000);
+    /* ★ 2026-12-01（T3）：超时/超量都**杀整棵进程树**（改前只 `p.kill()` 直接子进程
+       ⇒ 刷新器的门禁孙进程变孤儿继续跑、可能继续写盘）。 */
+    const t = setTimeout(() => { if (!done) { timedOut = true; try { killProcessTree(p.pid); } catch (e) { } } }, TIMEOUT.IO);
     p.stdout.on('data', d => {
       if (overflow) return;
       if (out.length + d.length > MAX_OUT) {
         overflow = true;
-        try { p.kill(); } catch (e) { }
+        try { killProcessTree(p.pid); } catch (e) { }
         return;
       }
       out += d;
@@ -344,7 +362,7 @@ function refreshPendingSection() {
     p.on('close', code => {
       if (done) return;
       done = true; clearTimeout(t);
-      if (timedOut) return reject(new Error('_状态刷新.mjs pending-if-stale 超时（120000ms）已终止'));
+      if (timedOut) return reject(new Error('_状态刷新.mjs pending-if-stale 超时（' + TIMEOUT.IO + 'ms）已终止整棵进程树'));
       if (overflow) return reject(new Error('_状态刷新.mjs pending-if-stale 输出超过 ' + MAX_OUT + ' 字节（等价 maxBuffer 上限）'));
       if (code !== 0) return reject(new Error('_状态刷新.mjs pending-if-stale 退出码 ' + code + '（stdout 前 200 字节：' + out.slice(0, 200) + '）'));
       try { state = parseJsonText(out, '_状态刷新 输出'); }
@@ -359,7 +377,12 @@ function refreshPendingSection() {
 async function doResolve(list) {
   return serialized(async () => {
     const tmp = path.join(os.tmpdir(), 'ctb-pending-' + Date.now() + '.json');
-    fs.writeFileSync(tmp, JSON.stringify({ exportedAt: new Date().toISOString(), tool: 'ctb-homepage-pending', resolves: list }), 'utf8');
+    /* ★ 2026-12-01（T8）：改前是裸 `fs.writeFileSync(tmp, …)` —— **非原子**：
+       写一半被 taskkill / 断电 ⇒ 留下**半截 JSON**；而 `同步 --file` 读它时
+       JSON.parse 抛错 ⇒ 办结静默失败（用户点"办结"没反应，也没报错）。
+       现在走 `_安全写.mjs` 的 `writeJsonAtomic`（同目录临时文件 → fsync → rename 覆盖），
+       任何一步失败都**不碰目标文件**（失败即抛，不留半截）。 */
+    writeJsonAtomic(tmp, { exportedAt: new Date().toISOString(), tool: 'ctb-homepage-pending', resolves: list }, { backup: false });
     try {
       const r = await runTool([TOOL, '同步', '--file', tmp]);
       if (r.code !== 0) return { ok: false, toolOut: String(r.out || '').slice(-1200), toolErr: String(r.err || '').slice(-400) };

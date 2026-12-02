@@ -53,9 +53,30 @@ if (/fixtures/.test(String(E.LIB_SOURCE || ''))) {
    没报 `断言=N` 的用例也计入"未申报"。退出前统一结算，不达标则 `process.exitCode = 1`。
    更新基线：`node tests\run.mjs --update-baseline`（会打印差异，便于提交时审阅）。 */
 const BASELINE_FILE = path.join(ROOT, 'tests', '断言基线.json');
+/* ★ 2026-12-02：基线**按档分桶**。
+   起因（实测踩到）：同一份 `tests\\断言基线.json` 被 fixture 档与 quick 档**共用**，
+   而两档跑的用例集合不同 ⇒ 同名用例的断言数会被**后跑的那档覆盖**：
+     · `neg-v2-ingest-task-e2e.cjs` 在 quick 档是 44，在 fixture 档（无 exe/无真壳）早退只报 1
+       ⇒ fixture 档跑一次 --update-baseline 就把 quick 档的 44 覆盖成 1
+     · `e2e-writepath.cjs` 同理被覆盖成 0
+   ⇒ 后果：**两档互相破坏基线**，CI（fixture）与本地（quick）轮流报"断言数下降/未申报"。
+   修法：基线文件改成 `{ "<档>": { "<用例>": N, ... } }`；旧格式（扁平）读入时归到
+     **"legacy" 桶**（保留旧值，两档都拿它当"至少不低于"的下限），下一次 --update-baseline
+     写出分档格式。
+   ⚠ 兼容期：读到分档格式就用该档的；读到扁平格式就用扁平的（不分档，避免旧文件直接炸）。 */
 let ASSERT_BASELINE = {};
-try { ASSERT_BASELINE = JSON.parse(fs.readFileSync(BASELINE_FILE, 'utf8').replace(/^\uFEFF/, '')); }
-catch { ASSERT_BASELINE = {}; }
+try {
+  const raw = JSON.parse(fs.readFileSync(BASELINE_FILE, 'utf8').replace(/^\uFEFF/, ''));
+  const isBucketed = raw && typeof raw === 'object' &&
+    ['fixture', 'quick', 'full', 'legacy'].some(k => Object.prototype.hasOwnProperty.call(raw, k));
+  ASSERT_BASELINE = isBucketed ? raw : { legacy: raw };
+} catch { ASSERT_BASELINE = { legacy: {} }; }
+/** 本档该用的基线：分档桶优先；没有分档桶时退回 legacy 桶（旧文件兼容）。 */
+const BASELINE_FOR_MODE = (function () {
+  const b = ASSERT_BASELINE[mode];
+  if (b && typeof b === 'object') return b;
+  return ASSERT_BASELINE.legacy || {};
+})();
 const ASSERT_SEEN = {};        // script → 本轮实测断言数（取最大，容忍同文件多档）
 const ASSERT_UNREPORTED = [];  // 跑了但没报 `断言=N` 的用例
 const UPDATE_BASELINE = process.argv.includes('--update-baseline');
@@ -96,15 +117,21 @@ function settleAssertionBudget() {
     (ASSERT_UNREPORTED.length ? '、**未申报断言数 ' + ASSERT_UNREPORTED.length + ' 个**' : ''));
 
   if (UPDATE_BASELINE) {
-    const next = Object.assign({}, ASSERT_BASELINE, ASSERT_SEEN);
+    /* 分档写：每档一个桶，互不覆盖（见上面 ASSERT_BASELINE 的注释） */
+    const next = Object.assign({}, ASSERT_BASELINE);
+    next[mode] = Object.assign({}, next[mode] || {}, ASSERT_SEEN);
+    if (next.legacy && Object.keys(next.legacy).length) {
+      /* legacy 桶的内容已经被分档取代 ⇒ 保留它但标清是历史（不参与对账） */
+      next._legacyNote = '旧扁平格式的基线（2026-12-02 之前）；分档后不再参与对账';
+    }
     fs.writeFileSync(BASELINE_FILE, JSON.stringify(next, null, 1) + '\n', 'utf8');
-    console.log('  ✔ 已更新基线：' + BASELINE_FILE + '（' + Object.keys(next).length + ' 个用例）');
+    console.log('  ✔ 已更新基线：' + BASELINE_FILE + '（档 ' + mode + '：' + Object.keys(next[mode]).length + ' 个用例；全文件 ' + Object.keys(next).length + ' 桶）');
     return;
   }
 
   const dropped = [], unknown = [];
   for (const k of names) {
-    const base = ASSERT_BASELINE[k];
+    const base = BASELINE_FOR_MODE[k];
     if (base === undefined) { unknown.push(k + '（' + ASSERT_SEEN[k] + '）'); continue; }
     if (ASSERT_SEEN[k] < base) dropped.push(k + '：' + base + ' → ' + ASSERT_SEEN[k]);
     else if (ASSERT_SEEN[k] > base) console.log('  ↑ ' + k + ' 断言增加 ' + base + ' → ' + ASSERT_SEEN[k] + '（跑 --update-baseline 登记）');
@@ -428,6 +455,61 @@ if (mode === 'fixture') {
   const HERMETIC = [
     ['repo-hygiene.cjs', '全仓内部痕迹机检（真实化名/内部根名 tracked 0 命中，B-09）'],
     ['neg-v2-smoke.cjs', 'v2 纯函数回归（污染/净化/fig 兜底）'],
+    ['neg-review-counts.cjs', '复习计数同池：合成 46/14、121 正常退出、学生隔离与内存源码变异（零库依赖）'],
+    /* ★ 2026-12-01：复习流「判错的题队尾再做一遍」⇒ **第一次判定被吞**（P0）。
+       `s.results` 按卡号索引，而同一张卡在一场里会被判两次 ⇒ 第二次直接覆盖第一次，
+       一次撤销把两次判定一起抹掉（连对次数虚高、建议日被推后、掌握判定提前）。
+       修法：统一事件栈 `s.gradeLog`（判定与跳过各一条），`s.results` 改为由它派生。
+       本用例覆盖：事件栈保留两次判定 / 撤销只撤最后一次 / 「谁判的」写进 results /
+       跳过也进事件栈（跳过→撤销回到那道题）/ 崩溃恢复后事件栈仍在 / 阴性自证。 */
+    ['neg-review-requeue-undo.cjs', '复习流重排判定不丢：事件栈 + 撤销只撤最后一次 + 谁判的落进结果（零库依赖）'],
+    /* ★ 2026-12-01：「到期」与「在册」在三个界面各报各的 ⇒ 同库三个到期数（86/34/20），
+       用户无法互相印证 ⇒ 看起来像数据在丢。修法：`M.dueBuckets` 是唯一口径真源，
+       `M.inBookCount` 是「在册」唯一口径；界面各自报自己的口径并写清差额去向。
+       本用例覆盖：三个口径的恒等式（账面到期 = 现在就能练 + 已掌握待清 + 等批改）/
+       三个界面都走 dueBuckets / 界面必须写清差额 / 在册口径统一 / 三组阴性自证。 */
+    ['neg-due-counts-converge.cjs', '到期/在册口径统一：唯一真源 + 恒等式对账 + 界面写清差额（零库依赖）'],
+    /* ★ 2026-12-01：工具链收敛与门禁补强（同一判据两份实现会漂移 / spawn 无 timeout 会永久挂死 /
+       --refresh 静默失败报成功 / 三道门禁缺空真判据会假绿 / 题库发现三份实现分母不同 /
+       keep() 整份拷贝 prev 顶掉了 regions 断言）。含行为级判据与阴性自证。 */
+    ['neg-tool-convergence.cjs', '工具链收敛：判据单一真源 / 子进程超时杀树 / 空真判据 / 口径对拍（89 断言）'],
+    /* ★ 2026-12-01：闭环稽核与待确认台账的保全护栏。
+       · neg-health-summary：体检摘要的硬门禁/进度指标分类（进度红不阻断、硬门禁红才阻断）；
+       · neg-ledger-preservation：台账保全（写操作不许丢既有定位/元数据）；
+       · neg-closure-completed-add：处置「已补建卡」必须由索引里的**真实卡片**证明（T227 现场形态：
+         判错后补建卡，required() 因在册状态反转成「无需处置」，但不能只信处置字段）。 */
+    ['neg-health-summary.cjs', '体检摘要分类：硬门禁红才阻断、进度红只提示（零库依赖）'],
+    ['neg-ledger-preservation.cjs', '台账保全：写操作不许丢既有定位/元数据（零库依赖）'],
+    ['neg-closure-completed-add.cjs', '闭环稽核：「已补建卡」须由真实卡片证明（零库依赖）'],
+    /* ★ 2026-12-01：桌面壳与录题页的机读断言（纯源码静态分析，不起真壳）。
+       · neg-shell-datahook：壳起子进程**必定注入 CTB_DATA=DataRoot**（开发模式「重建后仍无
+         _状态.json」的根因是壳不注入库根 ⇒ 工具按四级回退落到「拒绝把源码树当作库根」的硬失败）。
+         含 4 组阴性自证（删注入行 / 兜底改空串 / 给 RunNode 开 node 旁路 / Rebuild 不显式传库根）。
+       · neg-shell-escape-and-dispatch：Esc/EscJs 的调用点**全部只进 JSON 上下文**（不转义 < > 也安全），
+         且真正进 HTML 的 Md.Esc 与前端 U.esc 确实转义 & < >；分派体顶层 try/catch 的失败响应形状
+         与前端 host.js 的判据对得上。
+       · neg-ingest-student-select-id：录题页第 4 步「挂到」下拉必须是**独立 id**
+         （修前与第 2 步共用 igStudent ⇒ 卡挂错孩子）；含 4 组阴性自证。 */
+    ['neg-shell-datahook.cjs', '壳起子进程必注入 CTB_DATA=DataRoot（开发模式找不到库的根因护栏）'],
+    ['neg-shell-escape-and-dispatch.cjs', '壳的转义作用域与分派失败响应形状（与前端判据对齐）'],
+    ['neg-ingest-student-select-id.cjs', '录题页「挂到」下拉必须独立 id（卡挂错孩子的护栏）'],
+    /* ★ 2026-12-02：原卷台账的「素材灭失显式豁免」入口（`回填 --lost`）。
+       豁免 = **降低门禁强度**，所以入口必须机械可判：
+       ① 必须给 --lost-note（为什么整页母本找不回来了）；
+       ② 工具**自己复核**三条判据（裁图在不在 / 保全库有没有母本字节 / 来源批次在库里有没有整页），
+          三条全过才允许写；复核不过 ⇒ 拒绝并指出去哪里还能找；
+       ③ 标记后不阻断门禁，但**每次门禁运行都显式报出灭失条数与清单**（欠账不藏）；
+       ④ 找回原件后跑 `回填 --page` ⇒ lost 自动解除（不留僵尸豁免）。
+       本用例覆盖 A–F 六组行为 + G 两组阴性自证（含"掏掉复核兜底 ⇒ 必须放行"与"掏掉 note 校验 ⇒ 必须放行"）。 */
+    ['neg-lost-verify.cjs', '素材灭失显式豁免：机械复核 + 欠账可见 + 找回自动解除（24 断言）'],
+    /* ★ 2026-12-02：**回收站是原件的最后一站**。
+       真实事故：《周末物理作业 - 答案.pdf》2026-10-12 被删进回收站，
+       2026-10-16 那轮据此判「素材灭失」（检索范围里没有回收站），
+       2026-12-02 全盘搜索才发现原件一直在 ⇒ P0076–P0085 十张卡当天全部定位回填。
+       ⇒ 护栏：回收站检索口径必须是**可执行的**；台账里「未定位」的卡若回收站有同名候选，
+          必须能被机器检出（不许让它安静地变成「素材灭失」）。
+       含合成场景自证（判据不是恒绿）+ 空回收站对照 + $I 元数据过滤。 */
+    ['neg-recyclebin-recovery.cjs', '回收站找回护栏：检索口径可执行 + 未定位×候选可检出（10 断言）'],
     ['neg-shell-path.cjs', 'C# 路径包含性（源码级断言）'],
     ['neg-shell-args.mjs', 'C# 取值与参数转义（源码级断言）'],
     ['chunk-roundtrip.cjs', 'C# 分片往返逐字符相等（源码级断言）'],
@@ -713,10 +795,20 @@ function runTool(script, args) {
         ratchet.unresolvedBaseline + '、其余错误 0 条）——**不判红不阻断**（只许降不许升；清账完成后恢复硬判红）');
     } else {
       if (rc !== 0) worst = Math.max(worst, rc);
+      /* ★ 2026-12-01（措辞修正）：原文案把「未定位 ≤ 基线」也说成「超过欠账基线 N」，
+         可实测未定位 10、基线 404 时打的是「超过欠账基线 404」——**与事实相反**，
+         排查的人会被直接带偏（本轮审计里就因此被误判成"条件写反了"）。
+         现在：分情形各说各的话，说清为什么不判红。 */
+      const unlocText = Number.isFinite(nUnloc) ? ('未定位 ' + nUnloc + '/' + cardN) : '输出不可解析';
+      const ratchetText = ratchet
+        ? (nUnloc > ratchet.unresolvedBaseline
+          ? '（**新增欠账**，已超基线 ' + ratchet.unresolvedBaseline + '）'
+          : '（未定位 ' + nUnloc + ' ≤ 基线 ' + ratchet.unresolvedBaseline + '，欠账在收敛；' +
+            '但未定位已降到 ≤5%（阈值 ' + Math.ceil(cardN * 0.05) + '）⇒ 按 e2e 分工**本应恢复硬判红**）')
+        : '（无欠账基线文件）';
       console.log(rc !== 0
-        ? '⚠ 原卷台账门禁未过（' + (Number.isFinite(nUnloc) ? '未定位 ' + nUnloc + '/' + cardN +
-          (otherErrs > 0 ? '，另有其他类别错误 ' + otherErrs + ' 条' : '') +
-          (ratchet ? '，超过欠账基线 ' + ratchet.unresolvedBaseline : '，无欠账基线') : '输出不可解析') +
+        ? '⚠ 原卷台账门禁未过（' + unlocText +
+          (otherErrs > 0 ? '，另有其他类别错误 ' + otherErrs + ' 条' : '') + ratchetText +
           '）——**不阻断**后续门禁与界面回归，但最终仍判红'
         : '✔ 原卷台账门禁通过');
     }
@@ -789,6 +881,27 @@ function runTool(script, args) {
    这些都是纯 node、不起壳的：跑得动、够快，就全部前置为硬门禁。
    顺序：通道形状 → 原子写 → 分片往返 → 路径包含 → 服务端 4 条 → v1 注入消费 → 题干形状/指纹。 */
 const unitTests = [
+  /* ★ 2026-12-01/02：审计整改批次的新用例（零库依赖/纯内存，挂在 quick+full 档）。
+     ⚠ 同时也挂在 fixture 档的 HERMETIC 里 —— 两档都跑，所以**断言基线必须按档分桶**
+       （见 ASSERT_BASELINE 的注释：同一份基线被两档共用会互相覆盖）。
+     · 复习流重排判定不丢（事件栈 + 撤销只撤最后一次 + 谁判的落进结果）
+     · 到期/在册口径统一（唯一真源 + 恒等式对账 + 界面写清差额）
+     · 工具链收敛（判据单一真源 / 子进程超时杀树 / 空真判据 / 口径对拍）
+     · 素材灭失显式豁免（机械复核 + 欠账可见 + 找回自动解除）
+     · 回收站找回护栏（母本被删进回收站是原件的最后一站）
+     · 闭环稽核「已补建卡」须由真实卡片证明
+     · 台账保全 / 体检摘要分类 / 录题页「挂到」独立 id / 壳的 CTB_DATA 注入与转义作用域 */
+  ['neg-review-requeue-undo.cjs'],   // 复习流重排判定不丢（事件栈 + 撤销只撤最后一次）
+  ['neg-due-counts-converge.cjs'],   // 到期/在册口径统一（唯一真源 + 恒等式 + 差额说明）
+  ['neg-tool-convergence.cjs'],      // 工具链收敛（判据单一真源 / 超时杀树 / 空真判据）
+  ['neg-lost-verify.cjs'],          // 素材灭失显式豁免（机械复核 + 找回自动解除）
+  ['neg-recyclebin-recovery.cjs'],   // 回收站找回护栏（母本被删进回收站是最后一站）
+  ['neg-closure-completed-add.cjs'], // 闭环稽核「已补建卡」须由真实卡片证明
+  ['neg-ledger-preservation.cjs'],   // 台账保全（写操作不许丢既有定位/元数据）
+  ['neg-health-summary.cjs'],        // 体检摘要分类（硬门禁红才阻断，进度红只提示）
+  ['neg-ingest-student-select-id.cjs'], // 录题页「挂到」下拉必须独立 id（卡挂错孩子的护栏）
+  ['neg-shell-datahook.cjs'],       // 壳起子进程必注入 CTB_DATA（开发模式找不到库的根因）
+  ['neg-shell-escape-and-dispatch.cjs'], // 壳的转义作用域 + 分派失败响应形状
   ['repo-hygiene.cjs'],                // ★ 全仓内部痕迹机检（B-09：真实化名/内部根名 tracked 0 命中；fixture 模式也跑）
   ['fixtures-smoke.cjs'],            // ★ fixtures 合成库真能用（F-05：此前 fixtures\ 是空目录）
   ['portability.cjs'],                 // ★ 可搬移性（2026-10-12）：运行时代码零硬编码路径 + exe 不嵌绝对路径 + 版本资源 + 崩溃兜底 + 日志轮转
@@ -841,6 +954,7 @@ const unitTests = [
   ['verify-stem-shape.cjs'],          // 全库题干形状（片段/无 BOM/无整篇文档）
   ['neg-v2-ui-dash-toast-grid.cjs'],  // ★ v2 界面回归：提示不得堆叠遮挡正文 + 右栏不得挤成一字一行（含阴性自证）
   ['neg-v2-ui-review-bank.cjs'],      // ★ v2 复习流/题库：重复入账、陈旧事件、空态两态分离、判分预告口径（51 断言 + 变异自证）
+  ['neg-review-counts.cjs'],          // 真实前端 VM：到期计数同池、正常退出/真实拦截分开说明（零库依赖 + 内存变异）
   /* ★ 2026-10-12 新增四组（审计 BUG-01~06/13/17 的护栏）：
      身份模型（kid|id 而非裸 id：组卷篮串题 / 剔除跨孩子误删 / 跳过-撤销同步 / 判分丢失死路）、
      待办门禁两通道同码、v1 题干净化、壳的 JSON 取值与参数转义。 */

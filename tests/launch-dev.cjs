@@ -137,7 +137,7 @@ function shellCount() {
      ⇒ 把 pid 登记下来，让"需要独占"的用例能**只关这一个**（按 pid 杀，不按镜像名
      ⇒ 不波及用户正开着的程序）。契约见 `_开发壳登记.cjs`。 */
   try {
-    require('./_开发壳登记.cjs').rememberDevShell(p.pid);
+    require('./_开发壳登记.cjs').rememberDevShell(p.pid, SHELL_LIB);   // ★ 2026-12-02：同时登记库目录 ⇒ 清扫不会误删正在用的库
     console.log('已登记开发壳 pid（独占用例可据此只关这一个）');
   } catch (e) { console.log('（登记开发壳 pid 失败，不阻断：' + String((e && e.message) || e).slice(0, 120) + '）'); }
   process.exit(0);

@@ -6,7 +6,7 @@
 // 桥协议（JS 发 {id,op,payload}；壳回 {ctb:'resp',id,ok,data}；事件 {ctb:'evt'}）：
 //   hello          → {version:"2.0"}
 //   state          → _状态.json 原文（缺失触发全量重建）
-//   regen          → 重跑 _生成首页.ps1，返回新状态包
+//   regen          → 重跑 生成状态.mjs（Node 生成器；PowerShell 版已退役），返回新状态包
 //   pendingResolve → payload.resolves=[{id,action,answer}] → _待确认.mjs 同步 + 刷 pending → {ok,results,state}
 //   pendingAdd     → payload 扁平字符串 → _待确认.mjs 加 + 刷 pending → {ok,newId,state,toolOut}
 //   mark           → payload.action∈{组卷,批改,撤批,归档,撤归档,状态} + 扁平 flag → _标记复习.mjs → {ok,code,out,err}
@@ -198,11 +198,32 @@ namespace CTBShell2
             LastLogError = "日志三个落点都写不进去：" + errs;
         }
 
+        /* ⚠ 2026-12-01（C1 修复·读侧兜底）：此前 `File.ReadAllText` **没有**任何保护 ——
+           文件被占用（杀毒/同步盘/索引器）、权限不足、编码异常、磁盘错 ⇒ 直接抛 IOException/
+           UnauthorizedAccessException。而 `op=="state"` 走的就是这里 ⇒ 抛异常 ⇒ **前端既不 resolve
+           也不 reject**，一直等到 host.js 的 180 秒桥超时，界面停在 boot 态（用户只看到"转圈"）；
+           壳日志里也**没有这一行**（分派体没有顶层 try/catch，异常直接飞出去）⇒ 用户与排查者都看不到原因。
+
+           修法：**读不到就返回 null**，让调用方走既有的兜底路径 ——
+             · `op=="state"`：null ⇒ 走 `bridge.Rebuild()`（空库给空状态包 / 有库则重跑生成器）；
+             · `CreateStudent` / `ConflictResolve`：null ⇒ 不拼 state（前端自己重读）。
+           ⚠ 语义边界：**只把"读不出来"降级成 null，不把"读到了空内容"当成功** ——
+             空文件（0 字节）读出来是 ""，那不是 null，调用方照旧按"状态包畸形"处理，不静默放过。 */
         public string ReadState()
         {
             string p = DataPath("_状态.json");
-            if (!File.Exists(p)) return null;
-            return File.ReadAllText(p, Encoding.UTF8);
+            try
+            {
+                if (!File.Exists(p)) return null;
+                return File.ReadAllText(p, Encoding.UTF8);
+            }
+            catch (Exception ex)
+            {
+                /* 读失败必须**留痕**（原来这一格连日志都没有 ⇒ 排查只能靠猜）：
+                   记下类型+消息+路径，不抛 —— 抛了就是 C1 描述的"前端永远等超时"。 */
+                Log("ReadState FAILED " + p + " ← " + ex.GetType().Name + ": " + ex.Message);
+                return null;
+            }
         }
 
         /* 空库兜底（2026-10-23）：DataRoot 里**既没有 _状态.json、也没有任何数据真源迹象**时，
@@ -325,12 +346,16 @@ namespace CTBShell2
                 try { held = RegenMachineMutex.WaitOne(TimeSpan.FromMinutes(10)); }
                 catch (AbandonedMutexException) { held = true; }   // 上一持有者崩溃：接管即视为拿到
                 if (!held) return "{\"ok\":false,\"regenError\":\"另一进程正在重建（等待 10 分钟仍占用），稍后再试\"}";
-                /* 状态生成器：优先用 Node 版（`生成状态.mjs`，PowerShell 生成器退役方向），
-                   找不到再退回老的 `_生成首页.ps1`（迁移期兼容）。两个都没有 → 空库兜底或响亮报错。 */
+                /* ★ 2026-12-01（C2 清理）：状态生成器**只有 Node 版一个**（`生成状态.mjs`）。
+                   此前这里还有一条"退回老的 `_生成首页.ps1`"的分支，但**那个文件全仓 0 命中、已不存在**
+                   （PowerShell 生成器早已退役，见 src\app\js\shell.js:136-138 的同源注释）
+                   ⇒ `hasPs1` 恒 false ⇒ 那整段 PowerShell 分支**永不执行**（纯死代码），
+                   而且报错文案只提 `生成状态.mjs`、不提 ps1 ⇒ 排查者会去找一个**不存在的文件**。
+                   现在：删掉 `genPs1`/`hasPs1` 与整段 PowerShell 分支，只留 Node 一条路。
+                   ⚠ 行为逐字不变：`hasMjs` 路径（跑生成器 → 读状态包）的动作与顺序**完全没动**；
+                     唯一的变化是"生成器不存在"时的报错仍然只提 `生成状态.mjs`（与改前一致）。 */
                 string genMjs = ToolPath("生成状态.mjs");
-                string genPs1 = ToolPath("_生成首页.ps1");
                 bool hasMjs = File.Exists(genMjs);
-                bool hasPs1 = File.Exists(genPs1);
 
                 /* ★ 2026-10-23：**空库先判空，再决定要不要跑生成器**。
                    原先只有"连生成器都找不到"才走空库兜底；库是空的但生成器在时照样跑生成器。
@@ -342,47 +367,40 @@ namespace CTBShell2
                    这也正是架构设计 §5.2 的要求。判空仍然严格（见 LibraryIsEmpty：有任何真源就不算空）。 */
                 if (LibraryIsEmpty()) { Log("regen: 空库 → 返回空状态包（不跑生成器）"); return EmptyState(); }
 
-                if (!hasMjs && !hasPs1)
+                if (!hasMjs)
                 {
                     throw new Exception("找不到状态生成器：期望 " + genMjs + "（库里有数据却没有生成器，拒绝冒充空库）");
                 }
-                if (hasMjs)
+                Log("regen: 走 Node 生成器 " + genMjs);
+                /* ★ 2026-12-01（P0·用户报障「重建后仍无 _状态.json」·开发模式必现）：
+                   **必须把库根显式注入子进程**（CTB_DATA = DataRoot）。
+                   起因：生成器自己算库根（`_库根.mjs` 的四级回退：CTB_DATA > <AppRoot>\..\数据 >
+                   <AppRoot>\数据 > AppRoot），而壳这边算的是自己的 `DataRoot`（同一套优先级，
+                   但**起点不同**：生成器的 AppRoot = 工具目录的上一级）。
+                   在**开发模式**下（跑的是 <仓库>\src\app\拾光小册.exe，工具在 <仓库>\src\tools\），
+                   生成器的 AppRoot = <仓库>\src ⇒ 四级回退落到第 ④ 条
+                   「拒绝把源码树当作库根」⇒ **硬失败**（那条判据本身是对的：
+                   静默写进源码树会污染仓库）⇒ 状态包没重建 ⇒ 壳 `ReadState()` 读不到
+                   ⇒ 界面弹「重建后仍无 _状态.json」。
+                   修法：这里显式传库根（`forceDataRoot`），让生成器与壳**必定**指向同一个库。
+                   ⚠ 发布包模式下 CTB_DATA 也照样传 = 无害（指向同一个 DataRoot），
+                     且让"壳以为库在 A、工具以为库在 B"这一类漂移**从根上不可能发生**。 */
                 {
-                    Log("regen: 走 Node 生成器 " + genMjs);
-                    RunNode(new[] { genMjs }, 300000);      // 退出码 0/1 都算正常，其余抛错
-                }
-                else
-                {
-                // ⚠ PS5.1 用 [Console]::OutputEncoding（默认 GBK）解码「生成器内部 & node 门禁 --json」的 UTF-8 输出，
-                //   壳里 CreateNoWindow+重定向跑会把中文待办区写成乱码（2026-10-08 实测写坏 _状态.json）。
-                //   修复：进入 PS 会话先自设 UTF-8 编码，再点跑生成器脚本。
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "powershell.exe",
-                    Arguments = "-NoProfile -ExecutionPolicy Bypass -Command \"[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; & '" + genPs1 + "'\"",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    StandardOutputEncoding = Encoding.UTF8,
-                    StandardErrorEncoding = Encoding.UTF8,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
-                };
-                using (var p = Process.Start(psi))
-                {
-                    p.StandardOutput.ReadToEnd();          // 必须读干管道，防阻塞
-                    p.StandardError.ReadToEnd();
-                    /* ⚠ BUG-14：同 Mark，超时必须可判 + 杀进程，否则写闸被永久占住。 */
-                    if (!p.WaitForExit(600000))
+                    int gcode; string gerr;
+                    string gout = RunNodeCapture(new[] { genMjs }, 300000, DataRoot, out gcode, out gerr);
+                    if (gcode == 124) throw new Exception("node 生成器 300s 未退出，已强制结束");
+                    /* 生成器退出码 0/1 都算正常（1=有门禁未过项，不是崩溃）；
+                       其它非零码 = 真的失败 ⇒ 必须**响亮**报出来（含 stderr），不许当"重建成功"。 */
+                    if (gcode != 0 && gcode != 1)
                     {
-                        try { p.Kill(); } catch { }
-                        try { p.WaitForExit(5000); } catch { }
-                        throw new Exception("生成器 10 分钟未退出，已强制结束");
+                        string why = ((gerr ?? "").Trim().Length > 0 ? gerr.Trim() : (gout ?? "").Trim());
+                        throw new Exception("状态生成器失败（退出码 " + gcode + "）：" + (why.Length > 600 ? why.Substring(0, 600) + "…" : why));
                     }
-                    if (p.ExitCode != 0) throw new Exception("生成器退出码 " + p.ExitCode);
-                }
+                    /* 退出码 1 时生成器仍可能已写出状态包（门禁红 ≠ 没写）⇒ 不在这里判空，
+                       由下面 ReadState() 决定；读不到才报错（那时才是真失败）。 */
                 }
                 string s = ReadState();
-                if (s == null) throw new Exception("重建后仍无 _状态.json");
+                if (s == null) throw new Exception("重建后仍无 _状态.json（生成器退出码正常，但库 " + DataRoot + " 里没有 _状态.json）");
                 return s;
             }
             catch (Exception ex)
@@ -1347,8 +1365,19 @@ namespace CTBShell2
             };
             /* ★ 2026-11-03（批次 4）：个别工具**不认 `--data`**（`_待确认.mjs` 只读 CTB_DATA）⇒ 由壳把库根
                显式注入子进程环境，避免"壳以为库在 A、工具以为库在 B"。只在调用方显式给了库根时设置，
-               其余调用照旧继承环境（行为不变）。 */
-            if (!string.IsNullOrEmpty(forceDataRoot)) psi.EnvironmentVariables["CTB_DATA"] = forceDataRoot;
+               其余调用照旧继承环境（行为不变）。
+               ★★ 2026-12-01（P0·用户报障「重建后仍无 _状态.json」·开发模式必现）：
+               **默认就注入 DataRoot**（`forceDataRoot` 为空时用 DataRoot 兜底）。
+               起因：工具自己算库根（`_库根.mjs` 的四级回退 CTB_DATA > <AppRoot>\..\数据 >
+               <AppRoot>\数据 > AppRoot），而**它的 AppRoot = 工具目录的上一级**，与壳的 AppRoot 起点不同。
+               在**开发模式**下（exe 在 <仓库>\src\app\、工具在 <仓库>\src\tools\）：
+               工具的 AppRoot = <仓库>\src ⇒ 四级回退落到第 ④ 条「拒绝把源码树当作库根」⇒ **硬失败**
+               （那条判据本身是对的：静默写进源码树会污染仓库）⇒ 状态包没重建 ⇒ 界面弹
+               「重建后仍无 _状态.json」。
+               本仓 13 处子进程调用都踩同一个坑 ⇒ **在底座一处注入**，而不是逐点补参数。
+               ⚠ 传的是壳自己解析出来的 `DataRoot`，与工具**独立解析**的结果在发布包布局下本就一致
+               （发布包：AppRoot\..\数据）；开发模式下则是壳唯一正确的那个 ⇒ 两边必定同库。 */
+            psi.EnvironmentVariables["CTB_DATA"] = string.IsNullOrEmpty(forceDataRoot) ? DataRoot : forceDataRoot;
             using (var p = Process.Start(psi))
             {
                 var soTask = p.StandardOutput.ReadToEndAsync();
@@ -1884,304 +1913,344 @@ namespace CTBShell2
             System.Threading.Tasks.Task.Run(() =>
             {
                 string resp = null;
-                if (op == "hello") resp = "{\"version\":\"" + EscJs(HostBridge.AppVersionString()) + "\",\"appRoot\":\"" + EscJs(HostBridge.AppRoot) + "\",\"dataRoot\":\"" + EscJs(HostBridge.DataRoot) + "\",\"port\":\"" + EscJs(HostBridge.ResolveSrvPort() ?? "") + "\"}";
-                else if (op == "state") { string s = bridge.ReadState(); resp = s != null ? s : bridge.Rebuild(); }
-                else if (op == "regen") resp = bridge.Rebuild();
-                else if (op == "pendingResolve") resp = bridge.PendingResolve(payload);
-                else if (op == "pendingAdd") resp = bridge.PendingAdd(payload);
-                /* ★ 2026-11-03（批次 4）：人工修订通道 —— 候选（写）/ 修订链（只读）/ 正式写入（写）。 */
-                else if (op == "reviewList") resp = bridge.ReviewList(payload);
-                else if (op == "reviewCandidate") resp = bridge.ReviewCandidate(payload);
-                else if (op == "reviewAdopt") resp = bridge.ReviewAdopt(payload);
-                /* ★ 2026-10-23 新增：新建学生（空库第一步）。
-                   起因（用户实测 BUG#1）：空库里没有任何地方能建"孩子"，新用户进门就堵死。 */
-                else if (op == "createStudent") resp = bridge.CreateStudent(payload);
-                else if (op == "mark") resp = bridge.Mark(payload);
-                /* ★ 2026-11-29：红字异议的界面裁决通道（用户在待办工作台直接裁决）。
-                   透明转发到 _标记复习.mjs 异议裁决，见 HostBridge.ConflictResolve 的注释。 */
-                else if (op == "conflictResolve") resp = bridge.ConflictResolve(payload);
-                /* ★ 2026-10-27 新增：配方层通道（界面「录题」页）。
-                   壳只做透明转发，配方逻辑全在 _配方.mjs —— 加一条反例不需要重编壳。 */
-                else if (op == "recipe") resp = bridge.Recipe(payload);
-                /* ★ 2026-11-03（批次 1 收尾「页面接线」）：录题任务通道（三层校验 / 人工确认）。
-                   白名单纪律同 recipe：op 名固定、参数逐项映射，见 HostBridge.TaskCheck/TaskConfirm。 */
-                else if (op == "taskCheck") resp = bridge.TaskCheck(payload);
-                else if (op == "taskConfirm") resp = bridge.TaskConfirm(payload);
-                /* ★ 2026-11-04：录题**入库**通道（校验通过 + 已确认 ⇒ 落成真错题卡）。
-                   白名单纪律同上，见 HostBridge.IngestLand。写用户库 ⇒ 进写闸。 */
-                else if (op == "ingestLand") resp = bridge.IngestLand(payload);
-                else if (op == "worksheetWrite") resp = bridge.WorksheetWrite(payload);
-                else if (op == "readFile") resp = bridge.ReadFile(payload);
-                else if (op == "openFile")
+                /* ★ 2026-12-01（C1 修复·分派体顶层兜底）：此前这个 Task.Run 里**只有各 op 内部**的
+                   try/catch，**分派体本身没有兜底**。⇒ 任何一个"没被内部 try 包住"的抛异常
+                   （`bridge.ReadState()` 就是这样一个：文件被占用/权限异常时 `File.ReadAllText` 直接抛）
+                   都会让整个 lambda 带着异常逃逸：**前端既不 resolve 也不 reject**（壳没回包），
+                   一直等到 host.js 的 180 秒桥超时，界面停在 boot 态；而且**壳日志里也没有这一行**
+                   （异常没经过任何 Log）⇒ 用户看到"一直转圈"，排查者看不到任何原因。
+
+                   修法：整条分派链抽成独立方法 `DispatchOp`，那里**包一层 try/catch**；
+                   catch 里把异常转成**结构化失败响应**回给前端。
+                   响应形状**沿用本文件既有约定**（`{"ok":false,"error":"…"}`，见 openFile/revealFile/pdf
+                   等分支），并按前端 host.js `bridge()` 的判据核对过：
+                     · host.js 先看**信封层** `m.ok`（壳回包固定 true）；
+                     · 再看**业务层** `data.ok === false` ⇒ reject(new Error(data.error || data.err || data.regenError))。
+                   ⇒ `{"ok":false,"code":-1,"error":"…","err":"…"}` 落在业务层，前端**立刻 reject**，
+                     界面直接显示原因，**不再等 180 秒超时**。
+                   ⚠ `code` 用 -1（非 0）：工具类通道的约定是「code 是工具的真实退出码，0=成功」，
+                     这里不是工具退出而是**壳自身异常**，给非 0 才能让任何按 `code!==0` 判失败的消费点
+                     也把它当失败（而不是"没给 code ⇒ undefined"这种巧合）。 */
+                try
                 {
-                    /* 越界一律拒（F-03）：Path.Combine 对绝对路径「直接返回第二参」，不校验就能拿系统程序开任意 exe。
-                       ★ 2026-11-02（审计 A2/A3 → R3/R4）：门禁之后还有**类型准入**（唯一实现在
-                       LocalLinks.RouteFor：图片/pdf 交系统程序、.md 走内置阅读器、其余只定位不打开），
-                       且回执按**真实结果**给 —— 改前只要过了路径门禁就回 {"ok":true}，
-                       于是"文件不存在 / 系统程序打不开 / 类型被拒"在页面上全变成"成功但没反应"。 */
-                    string rel = ExtractStringTop(raw, "path"), abs, why;
-                    if (!bridge.TryResolveInsideRoot(rel, out abs, out why))
-                    {
-                        HostBridge.Log("openFile REJECTED: " + rel + " ← " + why);
-                        resp = "{\"ok\":false,\"error\":\"" + EscJs(why) + "\"}";
-                    }
-                    else
-                    {
-                        try
-                        {
-                            LocalLinks.OpenResult r = LocalLinks.Dispatch(this, env, new Uri(abs).AbsoluteUri);
-                            HostBridge.Log("openFile " + rel + " → " + (r.Ok ? "ok" : "失败：" + r.Err));
-                            resp = r.Ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"" + EscJs(r.Err) + "\"}";
-                        }
-                        catch (Exception ex)
-                        {
-                            HostBridge.Log("openFile FAILED: " + rel + " ← " + ex.Message);
-                            resp = "{\"ok\":false,\"error\":\"" + EscJs(ex.Message) + "\"}";
-                        }
-                    }
+                    resp = DispatchOp(op, payload, raw);
                 }
-                else if (op == "revealFile")
+                catch (Exception ex)
                 {
-                    string rel = ExtractStringTop(raw, "path"), abs, why;
-                    if (!bridge.TryResolveInsideRoot(rel, out abs, out why))
-                    {
-                        // 与 e2e「壳侧 revealFile op 已装载」探针同口径：越界也写 reveal FAILED，日志可被断言看见
-                        HostBridge.Log("reveal FAILED [" + rel + "]: " + why);
-                        resp = "{\"ok\":false,\"error\":\"" + EscJs(why) + "\"}";
-                    }
-                    else resp = LocalLinks.Reveal(abs) ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"资源管理器打不开该路径（文件不存在）\"}";
+                    /* 兜底响应本身也必须能安全转义（异常消息里可能有引号/换行/控制字符）。 */
+                    string why = ex.GetType().Name + ": " + ex.Message;
+                    HostBridge.Log("op FAILED id=" + id + " op=" + op + " ← " + why);
+                    resp = "{\"ok\":false,\"code\":-1,\"error\":\"" + EscJs(why) + "\",\"err\":\"" + EscJs(why) + "\"}";
                 }
-                else if (op == "print")
-                {
-                    /* ⚠ 2026-10-11 新增（用户实测报障：「点打印，打印机不应答」）：
-                       WebView2 里 `window.print()` 是**空操作** —— 打印对话框必须由宿主实现。
-                       官方 API：ICoreWebView2_16::ShowPrintUI（WebView2 Win32 1.0.1518.46 起；
-                       本仓 SDK 1.0.2903.40 / 运行时 153.x 均支持，见 WebView2.idl:3238）。
-                       kind=system → 系统打印对话框（可直接选打印机）；kind=browser → 浏览器打印预览。
-                       必须在 UI 线程调用。对话框是异步的：这里**立刻回执**（不等它关闭），
-                       页面侧据回执决定何时清空打印区，避免把桥堵住 10 分钟。 */
-                    try
-                    {
-                        string kind = ExtractStringTop(raw, "kind");
-                        CoreWebView2PrintDialogKind dlg = (kind == "browser")
-                            ? CoreWebView2PrintDialogKind.Browser
-                            : CoreWebView2PrintDialogKind.System;
-                        HostBridge.Log("print: ShowPrintUI(" + dlg + ")");
-                        BeginInvoke((Action)(() =>
-                        {
-                            try
-                            {
-                                /* ⚠ .NET 包装里 ShowPrintUI 返回 **void**（不是 Task），不能 await；
-                                   而且它在"对话框弹出"时就返回、**不是**等用户关掉它 ⇒ 页面侧**不能**靠回执去清空打印区
-                                   （那样会在对话框还开着时把卷面清掉）。页面侧改为：壳通道下保留卷面不清，
-                                   顺便让 Ctrl+P 这条退路也能印出正确内容。 */
-                                wv.CoreWebView2.ShowPrintUI(dlg);
-                                HostBridge.Log("print: dialog shown");
-                                /* ★ 2026-11-27（用户报障「点『关闭』反应特别慢」—— 实测复盘）：
-                                   壳的**浏览器式**打印预览（edge://print）开着时，**主页面一个鼠标事件都收不到**
-                                   （CDP Input 派发 0 命中，连页面里临时放的探针按钮也收不到 click；
-                                   关掉预览后立刻恢复）⇒ 用户回到主界面点「关闭」，那一下**根本没送到页面**
-                                   ⇒ 抽屉纹丝不动 ⇒ 表现为「点了没反应 / 特别慢」，而页面侧毫无线索。
-                                   ⚠ 壳侧**给不出**"预览已关闭"的信号：WebView2 SDK 1.0.2903.40 只有
-                                   ShowPrintUI/PrintAsync/PrintToPdf*，**无对话框事件**；实测该预览也
-                                   **不是独立 Win32 窗口**（枚举可见窗口只有主窗「拾光小册」）⇒ 窗口标题判据同样不成立。
-                                   ⇒ 所以修法全部落在**页面侧**（src/app/js/shell.js 的 S.printLock）：
-                                   页面自己判断"输入回来了"（能收到点击 ⇒ 预览已关）并撤遮罩。 */
-                            }
-                            catch (Exception ex) { HostBridge.Log("print FAILED: " + ex.Message); }
-                        }));
-                        resp = "{\"ok\":true,\"mode\":\"showprintui\",\"kind\":\"" + EscJs(kind == "browser" ? "browser" : "system") + "\"}";
-                    }
-                    catch (Exception ex)
-                    {
-                        HostBridge.Log("print FAILED: " + ex.Message);
-                        resp = "{\"ok\":false,\"error\":\"" + EscJs(ex.Message) + "\"}";
-                    }
-                }                else if (op == "pdf")
-                {
-                    /* 2026-10-11 新增（用户报障「点打印没反应」的**根治性替代路**）：
-                       用户目标是「打出来给孩子纸面重做」，而打印对话框能否成功还取决于打印机/驱动。
-                       PrintToPdfAsync 把当前卷面直接写成 PDF —— **不依赖任何打印机**，
-                       产物可用系统默认 PDF 阅读器打开再打印，也可存档/发到打印店。
-                       路径必须落在题库根内（复用唯一实现 TryResolveInsideRoot，防越界写）。
-                       PrintToPdfAsync 要在 UI 线程发起，而本分派跑在 Task.Run 里 ⇒
-                       用 TaskCompletionSource + BeginInvoke 桥接，并**等它完成**再回执（页面才知道何时去打开文件）。 */
-                    string rel = ExtractStringTop(raw, "path"), abs, why;
-                    if (!bridge.TryResolveInsideRoot(rel, out abs, out why))
-                    {
-                        HostBridge.Log("pdf REJECTED: " + rel + " ← " + why);
-                        resp = "{\"ok\":false,\"error\":\"" + EscJs(why) + "\"}";
-                    }
-                    else
-                    {
-                        try
-                        {
-                            string dir = Path.GetDirectoryName(abs);
-                            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                            var tcs = new System.Threading.Tasks.TaskCompletionSource<bool>();
-                            /* 2026-11-21（用户要求「孩子试卷与家长答案册都要有页数编号」）：
-                               原来传 null（默认设置）= 无页眉页脚 ⇒ 多页卷的 PDF 和纸面都没有页码，
-                               散页后无法复原顺序，答案册与试卷页页对不上。
-                               Chromium 打印管线的 CSS @page 边框盒计数器（@bottom-center 等）不被
-                               WebView2 支持 ⇒ 页码只能走引擎自带打印页脚：「第 x 页，共 y 页」
-                               由引擎逐页计、天然准确（随系统语言，zh-CN 即中文）。
-                               页眉 = 前端透传的卷名（HeaderTitle 显式覆盖 document.title，否则
-                               试卷/答案册/家长报告的页眉全都印页面标题「拾光小册」，无法区分）；
-                               页脚左侧默认印本地 file:/// 路径（隐私红线），FooterUri 显式清空，
-                               被拒则退应用名。设置构造失败退回 null（= 原行为，无页码但能出 PDF）。 */
-                            string docTitle = ExtractStringTop(raw, "title");
-                            BeginInvoke((Action)(async () =>
-                            {
-                                /* 2026-11-21 实测（部署壳日志）：设置构造原本放在外面的分派线程
-                                   （Task.Run），env 的 RCW 跨线程 QI ICoreWebView2Environment6 抛
-                                   InvalidCastException（Unable to cast to …Environment6）⇒ 每次都
-                                   静默退回 null、页码不出现。 PrintToPdfAsync 本来就要求 UI 线程，
-                                   设置构造同属一条路 —— 一起挪进 BeginInvoke，并改用与官方示例
-                                   同源的 wv.CoreWebView2.Environment（控件已就绪的真实环境对象）。 */
-                                Microsoft.Web.WebView2.Core.CoreWebView2PrintSettings psPdf = null;
-                                try
-                                {
-                                    psPdf = wv.CoreWebView2.Environment.CreatePrintSettings();
-                                    psPdf.ShouldPrintHeaderAndFooter = true;
-                                    psPdf.HeaderTitle = string.IsNullOrEmpty(docTitle) ? "拾光小册" : docTitle;
-                                    try { psPdf.FooterUri = " "; }
-                                    catch (Exception exF)
-                                    {
-                                        HostBridge.Log("pdf: FooterUri 空格被拒（" + exF.Message + "），页脚左侧改印应用名");
-                                        try { psPdf.FooterUri = "拾光小册"; } catch (Exception) { }
-                                    }
-                                    HostBridge.Log("pdf: 已启用打印页眉页脚（页眉=" + psPdf.HeaderTitle + "，页脚=页码）");
-                                }
-                                catch (Exception exPs)
-                                {
-                                    psPdf = null;
-                                    HostBridge.Log("pdf: 打印设置构造失败，本次退回默认（无页码）← " + exPs.Message);
-                                }
-                                try
-                                {
-                                    bool okPdf = await wv.CoreWebView2.PrintToPdfAsync(abs, psPdf);
-                                    HostBridge.Log("pdf: PrintToPdfAsync -> " + okPdf + " " + abs);
-                                    tcs.TrySetResult(okPdf);
-                                }
-                                catch (Exception ex) { HostBridge.Log("pdf FAILED: " + ex.Message); tcs.TrySetException(ex); }
-                            }));
-                            if (!tcs.Task.Wait(60000)) resp = "{\"ok\":false,\"error\":\"生成 PDF 超时（60s）\"}";
-                            else if (!tcs.Task.Result) resp = "{\"ok\":false,\"error\":\"PrintToPdfAsync 返回 false\"}";
-                            else resp = "{\"ok\":true,\"path\":\"" + EscJs(rel) + "\",\"bytes\":\"" + (File.Exists(abs) ? new FileInfo(abs).Length : 0) + "\"}";
-                        }
-                        catch (Exception ex)
-                        {
-                            HostBridge.Log("pdf FAILED: " + ex.Message);
-                            resp = "{\"ok\":false,\"error\":\"" + EscJs(ex.Message) + "\"}";
-                        }
-                    }
-                }
-                else if (op == "printDirect")
-                {
-                    /* 2026-10-11 新增（用户要求「像 Word/WPS 那样点一下就打」）：
-                       WebView2 的 PrintAsync 直接打到指定打印机、**不弹任何对话框**，
-                       这正是 Word/WPS 的体验；而 ShowPrintUI 只是打开预览、要用户再点一次打印。
-                       实现要点：PrintSettings 来自 CoreWebView2Environment.CreatePrintSettings()；
-                       不传 printer 就用系统默认打印机；PrintAsync 的返回值是打印状态枚举，
-                       可直接区分「成功 / 打印机不可用 / 其他错误」，便于如实回执给页面。 */
-                    try
-                    {
-                        string want = ExtractStringTop(raw, "printer");
-                        var tcsP = new System.Threading.Tasks.TaskCompletionSource<string>();
-                        BeginInvoke((Action)(async () =>
-                        {
-                            try
-                            {
-                                var ps = env.CreatePrintSettings();
-                                if (string.IsNullOrEmpty(want))
-                                {
-                                    /* 不传名字时必须解析**系统默认打印机名**：
-                                       PrintAsync 需要明确的 PrinterName，空名字会被判无效设置 ⇒ OtherError + 0 页空作业（实测）。 */
-                                    try { want = new System.Drawing.Printing.PrinterSettings().PrinterName; }
-                                    catch (Exception ex2) { HostBridge.Log("printDirect: 取默认打印机失败 " + ex2.Message); }
-                                }
-                                if (!string.IsNullOrEmpty(want)) ps.PrinterName = want;
-                                else HostBridge.Log("printDirect: 警告——没拿到打印机名，可能失败");
-                                /* 实测：只设 PrinterName 时 status=OtherError（1.5 秒即返回 ⇒ 被快速判为"设置对该打印机无效"，
-                                   官方文档口径：E_INVALIDARG + OTHER_ERROR）。怀疑默认页面尺寸/边距对这个 IPP 类驱动无效，
-                                   所以显式给 A4 与常规边距/缩放（单位：英寸）。 */
-                                try
-                                {
-                                    ps.PageWidth = 8.27;      // A4 210mm
-                                    ps.PageHeight = 11.69;    // A4 297mm
-                                    ps.MarginTop = 0.4; ps.MarginBottom = 0.4; ps.MarginLeft = 0.4; ps.MarginRight = 0.4;
-                                    ps.ScaleFactor = 1.0;
-                                    ps.ShouldPrintBackgrounds = true;
-                                    ps.ShouldPrintHeaderAndFooter = false;
-                                    HostBridge.Log("printDirect: 已设 A4 " + ps.PageWidth + "x" + ps.PageHeight + " in, bg=" + ps.ShouldPrintBackgrounds);
-                                }
-                                catch (Exception ex3) { HostBridge.Log("printDirect: 设打印参数失败 " + ex3.Message); }
-                                HostBridge.Log("printDirect: PrintAsync printer=" + (string.IsNullOrEmpty(want) ? "(default)" : want));
-                                var status = await wv.CoreWebView2.PrintAsync(ps);
-                                HostBridge.Log("printDirect: status=" + status);
-                                tcsP.TrySetResult(status.ToString());
-                            }
-                            catch (Exception ex) { HostBridge.Log("printDirect FAILED: " + ex.Message); tcsP.TrySetException(ex); }
-                        }));
-                        if (!tcsP.Task.Wait(180000)) resp = "{\"ok\":false,\"error\":\"直接打印超时（180s）\"}";
-                        else resp = "{\"ok\":true,\"status\":\"" + EscJs(tcsP.Task.Result) + "\"}";
-                    }
-                    catch (Exception ex)
-                    {
-                        HostBridge.Log("printDirect FAILED: " + ex.Message);
-                        resp = "{\"ok\":false,\"error\":\"" + EscJs(ex.Message) + "\"}";
-                    }
-                }
-                else if (op == "printPdf")
-                {
-                    /* 2026-10-11 新增：**把已生成的 PDF 交给系统打印** —— 用户要的「像 Word/WPS 点一下就出纸」。
-                       为什么不用 WebView2 的 PrintAsync：实测在本机恒定 status=OtherError 且生成 0 字节空作业
-                       （显式传打印机名 + A4 参数后仍失败）；而 PrintToPdfAsync 同内容却正常。
-                       为什么用 shell 的 print 动词：本机 .pdf 关联到 KWPS.PDF.9，其注册表里**有 print 动词**
-                       （wps.exe /prometheus /pdf /n /p "%1"）。实测用它打印那份 963KB 重做卷，
-                       打印机自身计数器 TotalImpressions 7965→7968（**真的印了 3 页**）。
-                       路径必须落在题库根内（复用唯一实现 TryResolveInsideRoot）。 */
-                    string rel = ExtractStringTop(raw, "path"), abs, why, pext;
-                    if (!bridge.TryResolveInsideRoot(rel, out abs, out why))
-                    {
-                        HostBridge.Log("printPdf REJECTED: " + rel + " ← " + why);
-                        resp = "{\"ok\":false,\"error\":\"" + EscJs(why) + "\"}";
-                    }
-                    else if (!File.Exists(abs)) resp = "{\"ok\":false,\"error\":\"PDF 不存在：" + EscJs(rel) + "\"}";
-                    /* ★ 2026-11-02（R3 同一条判据，附带）：这里也是一处"把库内文件交给 ShellExecute"
-                       （`Verb=print`），改前同样没有类型准入 —— payload.path 是页面给的，
-                       传一个库内 .bat 进来就会走系统关联的 print 动词。复用同一张表：
-                       非图片/PDF 一律不交系统程序（本功能实际只用 .pdf，行为不变）。 */
-                    else if (LocalLinks.RouteFor(abs, out pext) != LocalLinks.OpenRoute.System)
-                        resp = "{\"ok\":false,\"error\":\"该类型不交系统程序（printPdf 走 R3 的类型准入）：" + EscJs(rel) + "\"}";
-                    else
-                    {
-                        try
-                        {
-                            var psi = new System.Diagnostics.ProcessStartInfo(abs);
-                            psi.Verb = "print";
-                            psi.UseShellExecute = true;
-                            System.Diagnostics.Process.Start(psi);
-                            HostBridge.Log("printPdf: shell print verb -> " + abs);
-                            resp = "{\"ok\":true,\"mode\":\"shell-print-verb\",\"path\":\"" + EscJs(rel) + "\"}";
-                        }
-                        catch (Exception ex)
-                        {
-                            HostBridge.Log("printPdf FAILED: " + ex.Message);
-                            resp = "{\"ok\":false,\"error\":\"" + EscJs(ex.Message) + "\"}";
-                        }
-                    }
-                }
-                else if (op == "quit")
-                {
-                    resp = "{\"ok\":true}";
-                    BeginInvoke((Action)(() => { try { if (tray != null) tray.Visible = false; } catch { } Application.Exit(); }));
-                }
-                else resp = "{\"ok\":false,\"error\":\"unknown op\"}";
                 if (resp == null) return;
                 HostBridge.Log("responding id=" + id + " op=" + op + " bytes=" + resp.Length);
                 BeginInvoke((Action)(() => PostToWeb(id, resp)));
             });
+        }
+
+        /* ★ 2026-12-01（C1）：op 分派链的唯一实现 —— 从 OnWebMessage 的 Task.Run 里抽出来，
+           目的是让**整条链**能被一层 try/catch 包住（见 OnWebMessage 里的说明）。
+           抽出来不改变任何分支的行为：分支体逐字照搬，只有缩进从 16 空格变成 12 空格。
+           ⚠ EscJs：产出的是 **JSON 字符串字面量**里的内容（不是 HTML），
+              `<` `>` 在 JSON 字符串里无害 —— 取证见 tests\neg-shell-escape-and-dispatch.cjs。 */
+        string DispatchOp(string op, string payload, string raw)
+        {
+            string resp = null;
+            if (op == "hello") resp = "{\"version\":\"" + EscJs(HostBridge.AppVersionString()) + "\",\"appRoot\":\"" + EscJs(HostBridge.AppRoot) + "\",\"dataRoot\":\"" + EscJs(HostBridge.DataRoot) + "\",\"port\":\"" + EscJs(HostBridge.ResolveSrvPort() ?? "") + "\"}";
+            else if (op == "state") { string s = bridge.ReadState(); resp = s != null ? s : bridge.Rebuild(); }
+            else if (op == "regen") resp = bridge.Rebuild();
+            else if (op == "pendingResolve") resp = bridge.PendingResolve(payload);
+            else if (op == "pendingAdd") resp = bridge.PendingAdd(payload);
+            /* ★ 2026-11-03（批次 4）：人工修订通道 —— 候选（写）/ 修订链（只读）/ 正式写入（写）。 */
+            else if (op == "reviewList") resp = bridge.ReviewList(payload);
+            else if (op == "reviewCandidate") resp = bridge.ReviewCandidate(payload);
+            else if (op == "reviewAdopt") resp = bridge.ReviewAdopt(payload);
+            /* ★ 2026-10-23 新增：新建学生（空库第一步）。
+               起因（用户实测 BUG#1）：空库里没有任何地方能建"孩子"，新用户进门就堵死。 */
+            else if (op == "createStudent") resp = bridge.CreateStudent(payload);
+            else if (op == "mark") resp = bridge.Mark(payload);
+            /* ★ 2026-11-29：红字异议的界面裁决通道（用户在待办工作台直接裁决）。
+               透明转发到 _标记复习.mjs 异议裁决，见 HostBridge.ConflictResolve 的注释。 */
+            else if (op == "conflictResolve") resp = bridge.ConflictResolve(payload);
+            /* ★ 2026-10-27 新增：配方层通道（界面「录题」页）。
+               壳只做透明转发，配方逻辑全在 _配方.mjs —— 加一条反例不需要重编壳。 */
+            else if (op == "recipe") resp = bridge.Recipe(payload);
+            /* ★ 2026-11-03（批次 1 收尾「页面接线」）：录题任务通道（三层校验 / 人工确认）。
+               白名单纪律同 recipe：op 名固定、参数逐项映射，见 HostBridge.TaskCheck/TaskConfirm。 */
+            else if (op == "taskCheck") resp = bridge.TaskCheck(payload);
+            else if (op == "taskConfirm") resp = bridge.TaskConfirm(payload);
+            /* ★ 2026-11-04：录题**入库**通道（校验通过 + 已确认 ⇒ 落成真错题卡）。
+               白名单纪律同上，见 HostBridge.IngestLand。写用户库 ⇒ 进写闸。 */
+            else if (op == "ingestLand") resp = bridge.IngestLand(payload);
+            else if (op == "worksheetWrite") resp = bridge.WorksheetWrite(payload);
+            else if (op == "readFile") resp = bridge.ReadFile(payload);
+            else if (op == "openFile")
+            {
+                /* 越界一律拒（F-03）：Path.Combine 对绝对路径「直接返回第二参」，不校验就能拿系统程序开任意 exe。
+                   ★ 2026-11-02（审计 A2/A3 → R3/R4）：门禁之后还有**类型准入**（唯一实现在
+                   LocalLinks.RouteFor：图片/pdf 交系统程序、.md 走内置阅读器、其余只定位不打开），
+                   且回执按**真实结果**给 —— 改前只要过了路径门禁就回 {"ok":true}，
+                   于是"文件不存在 / 系统程序打不开 / 类型被拒"在页面上全变成"成功但没反应"。 */
+                string rel = ExtractStringTop(raw, "path"), abs, why;
+                if (!bridge.TryResolveInsideRoot(rel, out abs, out why))
+                {
+                    HostBridge.Log("openFile REJECTED: " + rel + " ← " + why);
+                    resp = "{\"ok\":false,\"error\":\"" + EscJs(why) + "\"}";
+                }
+                else
+                {
+                    try
+                    {
+                        LocalLinks.OpenResult r = LocalLinks.Dispatch(this, env, new Uri(abs).AbsoluteUri);
+                        HostBridge.Log("openFile " + rel + " → " + (r.Ok ? "ok" : "失败：" + r.Err));
+                        resp = r.Ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"" + EscJs(r.Err) + "\"}";
+                    }
+                    catch (Exception ex)
+                    {
+                        HostBridge.Log("openFile FAILED: " + rel + " ← " + ex.Message);
+                        resp = "{\"ok\":false,\"error\":\"" + EscJs(ex.Message) + "\"}";
+                    }
+                }
+            }
+            else if (op == "revealFile")
+            {
+                string rel = ExtractStringTop(raw, "path"), abs, why;
+                if (!bridge.TryResolveInsideRoot(rel, out abs, out why))
+                {
+                    // 与 e2e「壳侧 revealFile op 已装载」探针同口径：越界也写 reveal FAILED，日志可被断言看见
+                    HostBridge.Log("reveal FAILED [" + rel + "]: " + why);
+                    resp = "{\"ok\":false,\"error\":\"" + EscJs(why) + "\"}";
+                }
+                else resp = LocalLinks.Reveal(abs) ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"资源管理器打不开该路径（文件不存在）\"}";
+            }
+            else if (op == "print")
+            {
+                /* ⚠ 2026-10-11 新增（用户实测报障：「点打印，打印机不应答」）：
+                   WebView2 里 `window.print()` 是**空操作** —— 打印对话框必须由宿主实现。
+                   官方 API：ICoreWebView2_16::ShowPrintUI（WebView2 Win32 1.0.1518.46 起；
+                   本仓 SDK 1.0.2903.40 / 运行时 153.x 均支持，见 WebView2.idl:3238）。
+                   kind=system → 系统打印对话框（可直接选打印机）；kind=browser → 浏览器打印预览。
+                   必须在 UI 线程调用。对话框是异步的：这里**立刻回执**（不等它关闭），
+                   页面侧据回执决定何时清空打印区，避免把桥堵住 10 分钟。 */
+                try
+                {
+                    string kind = ExtractStringTop(raw, "kind");
+                    CoreWebView2PrintDialogKind dlg = (kind == "browser")
+                        ? CoreWebView2PrintDialogKind.Browser
+                        : CoreWebView2PrintDialogKind.System;
+                    HostBridge.Log("print: ShowPrintUI(" + dlg + ")");
+                    BeginInvoke((Action)(() =>
+                    {
+                        try
+                        {
+                            /* ⚠ .NET 包装里 ShowPrintUI 返回 **void**（不是 Task），不能 await；
+                               而且它在"对话框弹出"时就返回、**不是**等用户关掉它 ⇒ 页面侧**不能**靠回执去清空打印区
+                               （那样会在对话框还开着时把卷面清掉）。页面侧改为：壳通道下保留卷面不清，
+                               顺便让 Ctrl+P 这条退路也能印出正确内容。 */
+                            wv.CoreWebView2.ShowPrintUI(dlg);
+                            HostBridge.Log("print: dialog shown");
+                            /* ★ 2026-11-27（用户报障「点『关闭』反应特别慢」—— 实测复盘）：
+                               壳的**浏览器式**打印预览（edge://print）开着时，**主页面一个鼠标事件都收不到**
+                               （CDP Input 派发 0 命中，连页面里临时放的探针按钮也收不到 click；
+                               关掉预览后立刻恢复）⇒ 用户回到主界面点「关闭」，那一下**根本没送到页面**
+                               ⇒ 抽屉纹丝不动 ⇒ 表现为「点了没反应 / 特别慢」，而页面侧毫无线索。
+                               ⚠ 壳侧**给不出**"预览已关闭"的信号：WebView2 SDK 1.0.2903.40 只有
+                               ShowPrintUI/PrintAsync/PrintToPdf*，**无对话框事件**；实测该预览也
+                               **不是独立 Win32 窗口**（枚举可见窗口只有主窗「拾光小册」）⇒ 窗口标题判据同样不成立。
+                               ⇒ 所以修法全部落在**页面侧**（src/app/js/shell.js 的 S.printLock）：
+                               页面自己判断"输入回来了"（能收到点击 ⇒ 预览已关）并撤遮罩。 */
+                        }
+                        catch (Exception ex) { HostBridge.Log("print FAILED: " + ex.Message); }
+                    }));
+                    resp = "{\"ok\":true,\"mode\":\"showprintui\",\"kind\":\"" + EscJs(kind == "browser" ? "browser" : "system") + "\"}";
+                }
+                catch (Exception ex)
+                {
+                    HostBridge.Log("print FAILED: " + ex.Message);
+                    resp = "{\"ok\":false,\"error\":\"" + EscJs(ex.Message) + "\"}";
+                }
+            }                else if (op == "pdf")
+            {
+                /* 2026-10-11 新增（用户报障「点打印没反应」的**根治性替代路**）：
+                   用户目标是「打出来给孩子纸面重做」，而打印对话框能否成功还取决于打印机/驱动。
+                   PrintToPdfAsync 把当前卷面直接写成 PDF —— **不依赖任何打印机**，
+                   产物可用系统默认 PDF 阅读器打开再打印，也可存档/发到打印店。
+                   路径必须落在题库根内（复用唯一实现 TryResolveInsideRoot，防越界写）。
+                   PrintToPdfAsync 要在 UI 线程发起，而本分派跑在 Task.Run 里 ⇒
+                   用 TaskCompletionSource + BeginInvoke 桥接，并**等它完成**再回执（页面才知道何时去打开文件）。 */
+                string rel = ExtractStringTop(raw, "path"), abs, why;
+                if (!bridge.TryResolveInsideRoot(rel, out abs, out why))
+                {
+                    HostBridge.Log("pdf REJECTED: " + rel + " ← " + why);
+                    resp = "{\"ok\":false,\"error\":\"" + EscJs(why) + "\"}";
+                }
+                else
+                {
+                    try
+                    {
+                        string dir = Path.GetDirectoryName(abs);
+                        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                        var tcs = new System.Threading.Tasks.TaskCompletionSource<bool>();
+                        /* 2026-11-21（用户要求「孩子试卷与家长答案册都要有页数编号」）：
+                           原来传 null（默认设置）= 无页眉页脚 ⇒ 多页卷的 PDF 和纸面都没有页码，
+                           散页后无法复原顺序，答案册与试卷页页对不上。
+                           Chromium 打印管线的 CSS @page 边框盒计数器（@bottom-center 等）不被
+                           WebView2 支持 ⇒ 页码只能走引擎自带打印页脚：「第 x 页，共 y 页」
+                           由引擎逐页计、天然准确（随系统语言，zh-CN 即中文）。
+                           页眉 = 前端透传的卷名（HeaderTitle 显式覆盖 document.title，否则
+                           试卷/答案册/家长报告的页眉全都印页面标题「拾光小册」，无法区分）；
+                           页脚左侧默认印本地 file:/// 路径（隐私红线），FooterUri 显式清空，
+                           被拒则退应用名。设置构造失败退回 null（= 原行为，无页码但能出 PDF）。 */
+                        string docTitle = ExtractStringTop(raw, "title");
+                        BeginInvoke((Action)(async () =>
+                        {
+                            /* 2026-11-21 实测（部署壳日志）：设置构造原本放在外面的分派线程
+                               （Task.Run），env 的 RCW 跨线程 QI ICoreWebView2Environment6 抛
+                               InvalidCastException（Unable to cast to …Environment6）⇒ 每次都
+                               静默退回 null、页码不出现。 PrintToPdfAsync 本来就要求 UI 线程，
+                               设置构造同属一条路 —— 一起挪进 BeginInvoke，并改用与官方示例
+                               同源的 wv.CoreWebView2.Environment（控件已就绪的真实环境对象）。 */
+                            Microsoft.Web.WebView2.Core.CoreWebView2PrintSettings psPdf = null;
+                            try
+                            {
+                                psPdf = wv.CoreWebView2.Environment.CreatePrintSettings();
+                                psPdf.ShouldPrintHeaderAndFooter = true;
+                                psPdf.HeaderTitle = string.IsNullOrEmpty(docTitle) ? "拾光小册" : docTitle;
+                                try { psPdf.FooterUri = " "; }
+                                catch (Exception exF)
+                                {
+                                    HostBridge.Log("pdf: FooterUri 空格被拒（" + exF.Message + "），页脚左侧改印应用名");
+                                    try { psPdf.FooterUri = "拾光小册"; } catch (Exception) { }
+                                }
+                                HostBridge.Log("pdf: 已启用打印页眉页脚（页眉=" + psPdf.HeaderTitle + "，页脚=页码）");
+                            }
+                            catch (Exception exPs)
+                            {
+                                psPdf = null;
+                                HostBridge.Log("pdf: 打印设置构造失败，本次退回默认（无页码）← " + exPs.Message);
+                            }
+                            try
+                            {
+                                bool okPdf = await wv.CoreWebView2.PrintToPdfAsync(abs, psPdf);
+                                HostBridge.Log("pdf: PrintToPdfAsync -> " + okPdf + " " + abs);
+                                tcs.TrySetResult(okPdf);
+                            }
+                            catch (Exception ex) { HostBridge.Log("pdf FAILED: " + ex.Message); tcs.TrySetException(ex); }
+                        }));
+                        if (!tcs.Task.Wait(60000)) resp = "{\"ok\":false,\"error\":\"生成 PDF 超时（60s）\"}";
+                        else if (!tcs.Task.Result) resp = "{\"ok\":false,\"error\":\"PrintToPdfAsync 返回 false\"}";
+                        else resp = "{\"ok\":true,\"path\":\"" + EscJs(rel) + "\",\"bytes\":\"" + (File.Exists(abs) ? new FileInfo(abs).Length : 0) + "\"}";
+                    }
+                    catch (Exception ex)
+                    {
+                        HostBridge.Log("pdf FAILED: " + ex.Message);
+                        resp = "{\"ok\":false,\"error\":\"" + EscJs(ex.Message) + "\"}";
+                    }
+                }
+            }
+            else if (op == "printDirect")
+            {
+                /* 2026-10-11 新增（用户要求「像 Word/WPS 那样点一下就打」）：
+                   WebView2 的 PrintAsync 直接打到指定打印机、**不弹任何对话框**，
+                   这正是 Word/WPS 的体验；而 ShowPrintUI 只是打开预览、要用户再点一次打印。
+                   实现要点：PrintSettings 来自 CoreWebView2Environment.CreatePrintSettings()；
+                   不传 printer 就用系统默认打印机；PrintAsync 的返回值是打印状态枚举，
+                   可直接区分「成功 / 打印机不可用 / 其他错误」，便于如实回执给页面。 */
+                try
+                {
+                    string want = ExtractStringTop(raw, "printer");
+                    var tcsP = new System.Threading.Tasks.TaskCompletionSource<string>();
+                    BeginInvoke((Action)(async () =>
+                    {
+                        try
+                        {
+                            var ps = env.CreatePrintSettings();
+                            if (string.IsNullOrEmpty(want))
+                            {
+                                /* 不传名字时必须解析**系统默认打印机名**：
+                                   PrintAsync 需要明确的 PrinterName，空名字会被判无效设置 ⇒ OtherError + 0 页空作业（实测）。 */
+                                try { want = new System.Drawing.Printing.PrinterSettings().PrinterName; }
+                                catch (Exception ex2) { HostBridge.Log("printDirect: 取默认打印机失败 " + ex2.Message); }
+                            }
+                            if (!string.IsNullOrEmpty(want)) ps.PrinterName = want;
+                            else HostBridge.Log("printDirect: 警告——没拿到打印机名，可能失败");
+                            /* 实测：只设 PrinterName 时 status=OtherError（1.5 秒即返回 ⇒ 被快速判为"设置对该打印机无效"，
+                               官方文档口径：E_INVALIDARG + OTHER_ERROR）。怀疑默认页面尺寸/边距对这个 IPP 类驱动无效，
+                               所以显式给 A4 与常规边距/缩放（单位：英寸）。 */
+                            try
+                            {
+                                ps.PageWidth = 8.27;      // A4 210mm
+                                ps.PageHeight = 11.69;    // A4 297mm
+                                ps.MarginTop = 0.4; ps.MarginBottom = 0.4; ps.MarginLeft = 0.4; ps.MarginRight = 0.4;
+                                ps.ScaleFactor = 1.0;
+                                ps.ShouldPrintBackgrounds = true;
+                                ps.ShouldPrintHeaderAndFooter = false;
+                                HostBridge.Log("printDirect: 已设 A4 " + ps.PageWidth + "x" + ps.PageHeight + " in, bg=" + ps.ShouldPrintBackgrounds);
+                            }
+                            catch (Exception ex3) { HostBridge.Log("printDirect: 设打印参数失败 " + ex3.Message); }
+                            HostBridge.Log("printDirect: PrintAsync printer=" + (string.IsNullOrEmpty(want) ? "(default)" : want));
+                            var status = await wv.CoreWebView2.PrintAsync(ps);
+                            HostBridge.Log("printDirect: status=" + status);
+                            tcsP.TrySetResult(status.ToString());
+                        }
+                        catch (Exception ex) { HostBridge.Log("printDirect FAILED: " + ex.Message); tcsP.TrySetException(ex); }
+                    }));
+                    if (!tcsP.Task.Wait(180000)) resp = "{\"ok\":false,\"error\":\"直接打印超时（180s）\"}";
+                    else resp = "{\"ok\":true,\"status\":\"" + EscJs(tcsP.Task.Result) + "\"}";
+                }
+                catch (Exception ex)
+                {
+                    HostBridge.Log("printDirect FAILED: " + ex.Message);
+                    resp = "{\"ok\":false,\"error\":\"" + EscJs(ex.Message) + "\"}";
+                }
+            }
+            else if (op == "printPdf")
+            {
+                /* 2026-10-11 新增：**把已生成的 PDF 交给系统打印** —— 用户要的「像 Word/WPS 点一下就出纸」。
+                   为什么不用 WebView2 的 PrintAsync：实测在本机恒定 status=OtherError 且生成 0 字节空作业
+                   （显式传打印机名 + A4 参数后仍失败）；而 PrintToPdfAsync 同内容却正常。
+                   为什么用 shell 的 print 动词：本机 .pdf 关联到 KWPS.PDF.9，其注册表里**有 print 动词**
+                   （wps.exe /prometheus /pdf /n /p "%1"）。实测用它打印那份 963KB 重做卷，
+                   打印机自身计数器 TotalImpressions 7965→7968（**真的印了 3 页**）。
+                   路径必须落在题库根内（复用唯一实现 TryResolveInsideRoot）。 */
+                string rel = ExtractStringTop(raw, "path"), abs, why, pext;
+                if (!bridge.TryResolveInsideRoot(rel, out abs, out why))
+                {
+                    HostBridge.Log("printPdf REJECTED: " + rel + " ← " + why);
+                    resp = "{\"ok\":false,\"error\":\"" + EscJs(why) + "\"}";
+                }
+                else if (!File.Exists(abs)) resp = "{\"ok\":false,\"error\":\"PDF 不存在：" + EscJs(rel) + "\"}";
+                /* ★ 2026-11-02（R3 同一条判据，附带）：这里也是一处"把库内文件交给 ShellExecute"
+                   （`Verb=print`），改前同样没有类型准入 —— payload.path 是页面给的，
+                   传一个库内 .bat 进来就会走系统关联的 print 动词。复用同一张表：
+                   非图片/PDF 一律不交系统程序（本功能实际只用 .pdf，行为不变）。 */
+                else if (LocalLinks.RouteFor(abs, out pext) != LocalLinks.OpenRoute.System)
+                    resp = "{\"ok\":false,\"error\":\"该类型不交系统程序（printPdf 走 R3 的类型准入）：" + EscJs(rel) + "\"}";
+                else
+                {
+                    try
+                    {
+                        var psi = new System.Diagnostics.ProcessStartInfo(abs);
+                        psi.Verb = "print";
+                        psi.UseShellExecute = true;
+                        System.Diagnostics.Process.Start(psi);
+                        HostBridge.Log("printPdf: shell print verb -> " + abs);
+                        resp = "{\"ok\":true,\"mode\":\"shell-print-verb\",\"path\":\"" + EscJs(rel) + "\"}";
+                    }
+                    catch (Exception ex)
+                    {
+                        HostBridge.Log("printPdf FAILED: " + ex.Message);
+                        resp = "{\"ok\":false,\"error\":\"" + EscJs(ex.Message) + "\"}";
+                    }
+                }
+            }
+            else if (op == "quit")
+            {
+                resp = "{\"ok\":true}";
+                BeginInvoke((Action)(() => { try { if (tray != null) tray.Visible = false; } catch { } Application.Exit(); }));
+            }
+            else resp = "{\"ok\":false,\"error\":\"unknown op\"}";
+            return resp;
         }
 
 

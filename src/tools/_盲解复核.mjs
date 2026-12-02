@@ -53,12 +53,17 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { spawnSync } from 'child_process';
+/* ★ 2026-12-01（T3）：子进程**强制超时 + 杀进程树**（`--refresh` 跑生成器原先没有 timeout
+   ⇒ 生成器卡住 = 永久挂死）。 */
+import { spawnSyncWithTimeout, TIMEOUT } from './_子进程超时.mjs';
 import { fileURLToPath } from 'url';
 import { libraryRoot, toolPath } from './_库根.mjs';
 import { readJsonStrict, writeJsonAtomic, acquireLibLock, writeTextAtomic } from './_安全写.mjs';
 /* ★ 2026-11-04（M1·实测）：参数解析改走**唯一实现** `_参数.mjs`。 */
 import { parseArgs, COMMON_VALUE_FLAGS } from './_参数.mjs';
 import { indexFiles } from './_题库发现.mjs';
+/* ★ 2026-12-01（T5 判据收敛）：图形签名的唯一实现（与 `_作答门禁.mjs` 共用）。 */
+import { figureSignatureV2 as figureSignatureV2Shared, figureSignatureV3 as figureSignatureV3Shared } from './_图形签名.mjs';
 /* ★ 2026-11-12（审计 F04）：`answerSource` 取值契约与合格性判据的唯一真源。 */
 import { isAcceptableSource } from './_来源.mjs';
 /* ★ 2026-11-29：红字归一化收敛到 `_红字冲突.mjs`（唯一真源，避免两处各抄一份必然漂移）。 */
@@ -367,35 +372,33 @@ const targets = () => allItems().filter(x =>
  *   v3 才含图资产哈希；**新落的结论一律写 v3**，从此享受"换图即失效"。
  *
  *   v2 与 v3 的差别只有一条：v3 多了 `[asset:题图.jpg:#<hash16>]` 这几行。
+ *
+ * ★ 2026-12-01（T5 判据收敛）：**算法本体已搬到 `src\tools\_图形签名.mjs`**（零副作用共享模块）。
+ *   本文件原先与 `_作答门禁.mjs` 各抄了一份图形签名（一份剥 width/height/style，一份不剥），
+ *   两份各写各的 ⇒ 同一判据两份实现必然漂移（AGENTS.md 红线 8）。
+ *   收敛后**抽取/拼接/空白规范化只有一份实现**，而两个**历史口径一字不变**：
+ *     · v2 = 不剥样式（剥了会让 73 张老卡集体失效）
+ *     · v3 = v2 + 外链图资产哈希
+ *   剥样式那一份（作答契约用）在同模块的 `figureSignatureOf` 里，两边共用同一套底层函数。
  */
 function figureSignature(x) {
   const p = path.join(x.dirAbs, '题干.html');
-  const parts = [];
-  if (fs.existsSync(p)) {
-    const h = fs.readFileSync(p, 'utf8');
-    for (const m of h.matchAll(/<svg[\s\S]*?<\/svg>/gi)) parts.push(m[0]);
-    for (const m of h.matchAll(/<img\b[^>]*>/gi)) parts.push(m[0]);
-  }
+  const stemHtml = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '';
   /* v3 才并入外链图资产的内容哈希（v2 不含 ⇒ 老卡指纹不受影响） */
+  const assets = [];
   for (const f of ['题图.jpg', '题干.jpg']) {
     const fp = path.join(x.dirAbs, f);
     if (!fs.existsSync(fp)) continue;
-    try {
-      const buf = fs.readFileSync(fp);
-      parts.push(`[asset:${f}:#${crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16)}]`);
-    } catch { /* 读不动 ⇒ 不并入（不误杀） */ }
+    try { assets.push({ name: f, bytes: fs.readFileSync(fp) }); }
+    catch { /* 读不动 ⇒ 不并入（不误杀） */ }
   }
-  return parts.map(s => s.replace(/\s+/g, ' ').trim()).join('\n');
+  return figureSignatureV3Shared(stemHtml, assets);
 }
 /** v2 的签名（不含外链图资产哈希）——老卡按 v2 比对时用它，保证老指纹不失效 */
 function figureSignatureV2(x) {
   const p = path.join(x.dirAbs, '题干.html');
   if (!fs.existsSync(p)) return '';
-  const h = fs.readFileSync(p, 'utf8');
-  const parts = [];
-  for (const m of h.matchAll(/<svg[\s\S]*?<\/svg>/gi)) parts.push(m[0]);
-  for (const m of h.matchAll(/<img\b[^>]*>/gi)) parts.push(m[0]);
-  return parts.map(s => s.replace(/\s+/g, ' ').trim()).join('\n');
+  return figureSignatureV2Shared(fs.readFileSync(p, 'utf8'));
 }
 const fingerprintV1 = fingerprintV1Legacy;   // 兼容别名：老卡比对用
 const fingerprint = (text, fig = '') => fingerprintV1(String(text) + '\u0000' + String(fig));
@@ -858,8 +861,34 @@ switch (action) {
 }
 
 if (opt.refresh) {
-  /* ★ 2026-11-09 清债：PS1 生成器已退役删除，改跑 Node 生成器（镜像 _服务端.mjs runGen 参数）。 */
-  const r = spawnSync(process.execPath, [toolPath('生成状态.mjs')],
-    { stdio: 'ignore', cwd: ROOT, env: Object.assign({}, process.env, { CTB_DATA: ROOT }) });
-  console.log(r.status === 0 ? '状态包已刷新' : '状态包刷新失败，请手动重跑：node 生成状态.mjs');
+  /* ★ 2026-11-09 清债：PS1 生成器已退役删除，改跑 Node 生成器（镜像 _服务端.mjs runGen 参数）。
+   * ★ 2026-12-01（T3 + T4）：改前
+   *     const r = spawnSync(..., { stdio: 'ignore', ... });
+   *     console.log(r.status === 0 ? '状态包已刷新' : '状态包刷新失败，请手动重跑：…');
+   *   三个错叠在一起：① 没有 timeout ⇒ 卡住 = 永久挂死；② `status===null`（spawn 没起来）
+   *   与「非零退出」合并成同一句，看不出真因；③ `stdio:'ignore'` 吞掉 stderr；
+   *   ④ **不改变主动作的退出码** ⇒ 盲解录入报"成功"而状态包没刷新 ⇒ 界面显示旧数据。
+   *   现在：强制超时（超时报红）、区分三类失败、摘出 stderr、**失败时主动作也判红**。 */
+  const r = spawnSyncWithTimeout(process.execPath, [toolPath('生成状态.mjs')],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], cwd: ROOT, env: Object.assign({}, process.env, { CTB_DATA: ROOT }) },
+    TIMEOUT.GENERATOR);
+  if (r.timedOut) {
+    console.error('✖ 状态包刷新失败：子进程超时（' + TIMEOUT.GENERATOR + 'ms，已杀整棵进程树）——' + r.reason);
+    console.error('  ⚠ 状态包**未刷新**，界面可能仍是旧数据（别以为刚才的录入没生效而重复录入）。');
+    console.error('  → 手动重跑：node 生成状态.mjs');
+    process.exitCode = 1;
+  } else if (r.status === null) {
+    console.error('✖ 状态包刷新失败：**spawn 没能启动**生成器（不是"生成器跑失败"）——' + (r.error ? String(r.error.message || r.error) : '未知原因'));
+    console.error('  ⚠ 状态包**未刷新**，界面可能仍是旧数据（别以为刚才的录入没生效而重复录入）。');
+    console.error('  → 手动重跑：node 生成状态.mjs');
+    process.exitCode = 1;
+  } else if (r.status !== 0) {
+    const tail = String(r.stderr || r.stdout || '').trim().split(/\r?\n/).filter(Boolean).slice(-8).join('\n   ');
+    console.error('✖ 状态包刷新失败：生成器退出码 ' + r.status + (tail ? '：\n   ' + tail : ''));
+    console.error('  ⚠ 状态包**未刷新**，界面可能仍是旧数据（别以为刚才的录入没生效而重复录入）。');
+    console.error('  → 手动重跑：node 生成状态.mjs');
+    process.exitCode = 1;
+  } else {
+    console.log('状态包已刷新');
+  }
 }

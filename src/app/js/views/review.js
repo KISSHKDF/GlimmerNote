@@ -27,14 +27,20 @@ let longOpen = false, maskOpen = false;
     if (expectKey && x.key !== expectKey) return;              // 陈旧按钮（渲染后已换卡）
     const k = x.kid + '|' + x.subject + '|' + x.card.id;
     if (res === '错' && requeueWrong && !x._rq) { const copy = Object.assign({}, x, { _rq: 1 }); s.queue.push(copy); }
-    M.sessionGrade(res);
-    if (s.results[k] && noteVal) s.results[k].note = noteVal;
     /* ★ 2026-11-14（口述确认闭环 · 用户报障「224 题错因未经孩子口述确认」永远弹）：
        孩子判分时填了「转折点」＝ 他口述了当时怎么想、在哪拐错 —— 这正是「错因口述确认」的定义。
        在此把口述写回本场判定（endSession → 批改 --note 已带转折点），并标记该卡错因已确认；
        落库侧（_标记复习.mjs 批改）见到 note 里有转折点 + 卡是 causeConfirmed=false 就置 true。
        没填转折点的不动（没口述就没确认，不代孩子确认）。 */
-    if (noteVal && x.card.causeConfirmed === false) s.results[k].causeConfirmedByNote = true;
+    /* ★ 2026-12-01：口述与「谁判的」**随判定事件一起落进 gradeLog**，
+       由 `model.js::rebuildResults` 派生到 s.results。
+       修前：判定写进 s.results 之后，这里再补写 note / causeConfirmedByNote；
+       而「同一张卡判两次」时第二次会整条覆盖第一次 ⇒ 第一次的口述与 by 一起丢。
+       现在：每次判定是一条独立事件，note/by/口述都挂在事件上 ⇒ 撤销与覆盖都不丢。 */
+    M.sessionGrade(res, {
+      note: noteVal || '',
+      causeConfirmedByNote: !!(noteVal && x.card.causeConfirmed === false),
+    });
     delete noteByKey[x.key];
     reveal = false; noteVal = ''; longOpen = false; maskOpen = false;
     S.render();
@@ -62,12 +68,10 @@ let longOpen = false, maskOpen = false;
     const p = S.routeParam() || {};
     let src = p.queue || U.lsGet('ctb2.rvSrc', 'due');
     const all = M.cardsOf();
-    const cards = all.filter(x => M.canGroup(x.card));
-    /* F-24：`cards.length - M.cardsOf().length` 恒为 0（两边同范围），「被门禁拦掉几题」从来没呈现过。
-       真正的差集是「本范围内的题」减「可进复习流的题」。 */
-    const blockCnt = all.length - cards.length;
-    const due = cards.filter(x => M.dueInfo(x.card).code === 'due').sort((a, b) => M.dueInfo(b.card).overdue - M.dueInfo(a.card).overdue);
-    const unrev = cards.filter(x => !x.card.reviewCount && M.dueInfo(x.card).code !== 'due').sort((a, b) => (a.card.sourceDate || '').localeCompare(b.card.sourceDate || ''));
+    const pool = M.reviewPool(all);
+    const cards = pool.cards;
+    const due = pool.due.slice().sort((a, b) => M.dueInfo(b.card).overdue - M.dueInfo(a.card).overdue);
+    const unrev = pool.unrev.slice().sort((a, b) => (a.card.sourceDate || '').localeCompare(b.card.sourceDate || ''));
     /* ⚠ 2026-10-25（同 bank.js:104 的同类错）：basketCards() 返回包装对象，必须取 .card。
        此前 `filter(M.canGroup)` 让"题源=组卷篮"永远空池。 */
     const basket = M.basketCards().filter(x => M.canGroup(x.card));
@@ -85,6 +89,12 @@ let longOpen = false, maskOpen = false;
     const subjects = ['全部', ...new Set(M.cardsOf().map(x => x.subject))];
     let sj = U.lsGet('ctb2.rvSj', '全部');
     let cap = U.lsGet('ctb2.rvCap', 15);
+
+    /* 正常退出/准入警示要与当前学科筛选同范围；否则题源列表已按学科缩小，说明却仍报全学科数字。 */
+    function poolInScope() {
+      if (sj === '全部') return pool;
+      return Object.fromEntries(Object.entries(pool).map(([name, list]) => [name, list.filter(x => x.subject === sj)]));
+    }
 
     /* 随机池：洗牌结果按 学生+学科+卡数 记忆（模块级缓存，见文件头注）——
        画界面/切选项不重抽；点「🎲 换一批」或数据集变化才重洗。 */
@@ -106,21 +116,30 @@ let longOpen = false, maskOpen = false;
       if (sj !== '全部') list = list.filter(x => x.subject === sj);
       return list;
     }
+    function poolNotes() {
+      const scope = poolInScope();
+      const normal = [];
+      if (scope.mastered.length) normal.push('已掌握 <b class="num">' + scope.mastered.length + '</b> 题');
+      if (scope.archived.length) normal.push('已归档 <b class="num">' + scope.archived.length + '</b> 题');
+      return (normal.length ? '<div class="small muted">' + normal.join('、') + '，不进入常规复习（正常状态）。</div>' : '') +
+        (scope.blocked.length ? '<div class="small rv-warn">⚠ 另有 <b class="num">' + scope.blocked.length + '</b> 题暂不可练（准入校验未通过或不在册）——<button class="btn xs ghost" data-a="bank">去题库查看具体状态</button></div>' : '');
+    }
     /* 空态三段式（沿用总览的设计语言：图标 +「现在是什么状态」+「所以你可以做什么」+ 一个可点下一步）。
        本仓铁律「空真不得报通过」：必须分清是**被筛掉/被门禁拦掉**还是**本来就没有**。
        ⚠ 2026-10-11（F-RB-12，中）：此前可练题 0 时界面只有一句「0 题进场」+ 一颗禁用按钮，
        用户读到的不是「为什么没题」而是「界面坏了」（探针实测 emptyEls=0、无 .ready、按钮 disabled）。 */
     function emptyBox() {
+      const scope = poolInScope();
       const others = Object.keys(pools).filter(k => k !== src && pools[k][1].length);
       if (!all.length) return '<div class="empty ready"><div class="e-ic">📚</div><b>这个范围还没有题</b>' +
         '<div class="e-sub">当前学生档里一张错题卡都没有——不是被筛掉，是题库这个范围本来就是空的。先切到有数据的学生，或去题库浏览确认导入情况。</div>' +
         '<div class="e-act"><button class="btn sm" data-a="allStu">看全部学生</button><button class="btn sm" data-a="bank">去题库浏览</button></div></div>';
-      if (!cards.length) return '<div class="empty ready"><div class="e-ic">🔒</div><b>' + all.length + ' 题全部被门禁挡在复习流外</b>' +
-        '<div class="e-sub">不是没有题，是这些题还不能练：盲解未过，或答案来源不足（工具会在组卷时同样拦下）。去题库按「盲解未过」筛出来，逐张看卡在哪道门禁。</div>' +
-        '<div class="e-act"><button class="btn sm primary" data-a="bankBlind">看被拦的题</button></div></div>';
+      if (!cards.length) return '<div class="empty ready"><div class="e-ic">' + (scope.blocked.length ? '🔒' : '✅') + '</div><b>这个范围暂时没有可练的题</b>' +
+        '<div class="e-sub">' + (scope.blocked.length ? '暂不可练的题数及已掌握、已归档数量见下方说明。可到题库逐张查看具体状态。' : '题目都已掌握或已归档，不需要进入常规复习。可到题库查看。') + '</div>' +
+        '<div class="e-act"><button class="btn sm primary" data-a="bank">去题库查看</button></div></div>';
       return '<div class="empty ready"><div class="e-ic">🧺</div><b>这个「题源 × 学科」组合是空的</b>' +
         '<div class="e-sub">题源「' + U.esc(pools[src][0]) + '」' + (sj !== '全部' ? '配学科「' + U.esc(sj) + '」' : '') +
-        '筛下来 0 题（本范围内可练共 <b class="num">' + cards.length + '</b> 题）。换一个题源、或把学科切回「全部」就能开始。</div>' +
+        '筛下来 0 题（本范围内可练共 <b class="num">' + scope.cards.length + '</b> 题）。换一个题源、或把学科切回「全部」就能开始。</div>' +
         '<div class="e-act">' + (sj !== '全部' ? '<button class="btn sm primary" data-a="sjAll">学科切回全部</button>' : '') +
         (others.length ? '<button class="btn sm' + (sj === '全部' ? ' primary' : '') + '" data-a="pool" data-v="' + others[0] + '">切到「' + U.esc(pools[others[0]][0]) + '」（<b class="num">' + pools[others[0]][1].length + '</b> 题）</button>' : '') +
         '<button class="btn sm" data-a="bank">去题库浏览</button></div></div>';
@@ -143,12 +162,12 @@ let longOpen = false, maskOpen = false;
         '<div class="card">' + (q.length ?
           '<div class="row"><div class="rv-grow"><b class="num">' + q.length + '</b> 题进场' +
           '<div class="small muted">' + (src === 'due' ? '按逾期天数倒序，逾期最久的先还账；没有到期题时这里主要是未复习题。' : src === 'basket' ? '组卷篮里的题直接屏幕重做。' : src === 'random' ? '从可练的题里随机抽——答完只在本屏对答案，<b>不计入复习记录</b>（建议日与组卷池都不动）。' : '未复习存量按入册先后排。') + '</div>' +
-          (blockCnt ? '<div class="small rv-warn">⚠ 本范围内另有 <b class="num">' + blockCnt + '</b> 题被门禁挡在复习流外（盲解未过 / 答案来源不足 / 红字异议待裁决 / 已掌握 / 已归档）——<button class="btn xs ghost" data-a="bankBlind">按「盲解未过」筛出来看原因</button></div>' : '') +
+          poolNotes() +
           '</div>' +
           (src === 'random' ? '<button class="btn" id="rvReshuffle">🎲 换一批</button>' : '') +
           '<button class="btn primary" id="rvStart">▶ 开始（空格=翻答案 · 1/2/3=判分）</button>' +
           '<button class="btn" id="rvPaper">改用纸质卷（打印重做）</button></div>' :
-          emptyBox() + '<div class="row rv-empty-act"><span class="small muted">屏幕练不了时，也可以直接把题印成纸质卷重做：</span><button class="btn" id="rvPaper">改用纸质卷（打印重做）</button></div>') +
+          emptyBox() + poolNotes() + '<div class="row rv-empty-act"><span class="small muted">屏幕练不了时，也可以直接把题印成纸质卷重做：</span><button class="btn" id="rvPaper">改用纸质卷（打印重做）</button></div>') +
         '</div></div>';
       el.querySelectorAll('#rvSrc button').forEach(b => b.onclick = () => { src = b.dataset.v; U.lsSet('ctb2.rvSrc', src); draw(); });
       /* 键盘可达（F-RB-7）：chip 此前是裸 span（tabIndex -1），Tab 永远到不了 ⇒ 键盘用户筛不了学科 */
@@ -160,7 +179,6 @@ let longOpen = false, maskOpen = false;
       });
       const acts = {
         bank: () => S.route('bank'),
-        bankBlind: () => S.route('bank', { blind: 'no' }),
         paper: () => S.route('paper'),
         sjAll: () => { sj = '全部'; U.lsSet('ctb2.rvSj', sj); draw(); },
         allStu: () => { M.student('全部'); S.render(); },
@@ -262,9 +280,10 @@ let longOpen = false, maskOpen = false;
        会**重新显示上一道已判过的题**（判定还在 results 里），用户以为跳题没生效。
        现在：用 skipped 集合标记、idx 单调前进（不改题目顺序，撤销栈的语义也保持不变）。 */
     U.$id('rvSkip').onclick = () => {
-      if (!s.skipped) s.skipped = {};
-      s.skipped[s.queue[s.idx] && s.queue[s.idx].key] = 1;
-      s.idx++;
+      /* ★ 2026-12-01：跳过改走 `M.sessionSkip`（进统一事件栈）——
+         修前跳过只动 s.skipped + idx，撤销栈认不出它 ⇒「跳过 → 撤销」会退回**上一题**
+         而不是那道被跳过的题（语义错位）。 */
+      M.sessionSkip();
       S.render();
     };
     U.$id('rvUndo').onclick = () => { M.sessionUndo(); S.render(); };

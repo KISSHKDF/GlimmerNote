@@ -28,6 +28,10 @@ import { writeJsonAtomic, acquireLibLock } from './_安全写.mjs';
 import { resolver, encRel } from './_原图寻址.mjs';
 /* ★ 2026-11-04（M1·实测）：参数解析改走**唯一实现** `_参数.mjs`。 */
 import { parseArgs, COMMON_VALUE_FLAGS } from './_参数.mjs';
+/* ★ 2026-12-01（T6 判据收敛）：题库发现的**唯一真源**（含「作业/假期」跳过 + 深度档位）。 */
+import { indexFiles as libIndexFiles, MAX_DEPTH_2 } from './_题库发现.mjs';
+/* ★ 2026-12-01（T3）：子进程 timeout 档位（门禁 180s）。 */
+import { TIMEOUT } from './_子进程超时.mjs';
 /* ★ 2026-11-14（异议桥）：卡上未裁决的红字异议 → 待办工作台派生条目（不落盘，随状态包走）。 */
 import { deriveConflictTodos } from './_异议桥.mjs';
 
@@ -58,26 +62,18 @@ log('[生成状态] 库根=' + ROOT);
 
 /* ══════════════ 1) 找一个学生一册 / 一学生一学科一册的索引 ══════════════ */
 
-const SKIP_DIR = new Set(['.git', 'backups', '备份', '回收站', '收件箱', '出件箱', '_probe',
-  'node_modules', 'students', '数据']);
+/* ★ 2026-12-01（T6 判据收敛）：索引发现改为 import `_题库发现.mjs` 的 `indexFiles`
+   —— 原先这里是**第三份** `findIndexes` 实现（有 `SKIP_DIR` 名单但**缺「作业/假期」跳过**），
+   于是状态包会把 `作业`/`假期` 目录下的卡也收进来，而其它工具扫不到 ⇒ **两边分母不同**
+   （真库实测这类目录有 6 个，形如 `<学生>\原卷\<批次名含"作业">`）。
+   ⚠ **深度语义必须保持「最多 2 层」**：旧 `findIndexes(base, 2)` 只认
+   `库根\<学生>\_索引.json` 与 `库根\<学生>\<学科>\_索引.json`；
+   而 `_题库发现.mjs` 的 `indexFiles` 原本是**无限深度** ⇒ 直接换会扩大扫描范围。
+   现在 `_题库发现.mjs` 新增了 `maxDepth` 参数（口径已用实测对拍校准，见该文件注释），
+   这里传 `MAX_DEPTH_2` 显式保留原语义。 */
 
-/** 从某个起点递归找 _索引.json，最多 2 层（库根\学生、库根\学生\学科） */
-function findIndexes(base, depth) {
-  const out = [];
-  let ents;
-  try { ents = fs.readdirSync(base, { withFileTypes: true }); } catch { return out; }
-  for (const e of ents) {
-    if (!e.isDirectory()) continue;
-    if (SKIP_DIR.has(e.name) || e.name.startsWith('.') || e.name.startsWith('_')) continue;
-    const dir = path.join(base, e.name);
-    const idx = path.join(dir, '_索引.json');
-    if (fs.existsSync(idx)) out.push(idx);
-    if (depth > 1) out.push(...findIndexes(dir, depth - 1));
-  }
-  return out;
-}
-
-const indexFiles = findIndexes(ROOT, 2).sort();
+/** 从某个起点递归找 `_索引.json`，最多 2 层（库根\学生、库根\学生\学科） */
+const indexFiles = libIndexFiles(ROOT, [], MAX_DEPTH_2).sort();
 if (!indexFiles.length) {
   log('[生成状态] 库里没有 _索引.json');
 }
@@ -291,12 +287,18 @@ function runChannel(tool, args, label) {
   if (!fs.existsSync(abs)) throw new Error('缺少工具 ' + tool + '（' + label + ' 取不到判据）');
   let stdout = '';
   try {
+    /* ★ 2026-12-01（T3）：加 **timeout** —— 门禁子进程卡住 = 生成器永久挂死
+       （而生成器是服务端 `POST /api/state` 与 `--refresh` 的必经之路）。
+       超时抛 ETIMEDOUT ⇒ 下面 catch 走"stdout 为空 ⇒ 抛出去"的分支 ⇒ **响亮失败**。 */
     stdout = execFileSync(process.execPath, [abs, ...args],
-      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: Object.assign({}, process.env, { CTB_DATA: ROOT }) });
+      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: TIMEOUT.GATE, env: Object.assign({}, process.env, { CTB_DATA: ROOT }) });
   } catch (e) {
     /* 门禁语义：退出码 1 = 有未通过项，但 stdout 仍是完好 JSON —— 必须当成功解析 */
     stdout = String(e.stdout || '');
     if (!stdout.trim()) {
+      if (e && (e.code === 'ETIMEDOUT' || /timed out/i.test(String(e.message || '')))) {
+        throw new Error(label + ' 通道超时（' + TIMEOUT.GATE + 'ms）：' + tool + ' ' + args.join(' ') + ' —— 状态包未刷新，界面可能仍是旧数据');
+      }
       throw new Error(label + ' 通道失败（' + tool + ' ' + args.join(' ') + '）：' + String(e.message || e).slice(0, 300));
     }
   }

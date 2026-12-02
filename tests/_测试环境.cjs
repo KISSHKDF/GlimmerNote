@@ -488,6 +488,17 @@ const TMP_PREFIXES = [
   'gn-pairdom-',      // tests\neg-v2-review-pair-dom.cjs 的临时库（含 Edge profile，批次 4 真机体检）
   'gn-cold-',         // tests\neg-server-cold-library.cjs 的冷库夹具（批次 4 真机体检）
   'gn-mathnowrap-',   // tests\neg-stem-math-nowrap.cjs 的临时页 + Edge profile（2026-11-04 打印折行护栏）
+  /* ↑ 2026-12-02（审计整改批次）新增用例的夹具前缀。登记的理由不是"好看"：
+     本表的判据是"被杀之后下一轮能认领并清掉"，没登记的前缀会永久留在 %TEMP% 里
+     （2026-11-02 实测过一次 8.3 GB 残留）。新用例**必须**在这里登记自己的前缀。 */
+  'gn-closure-add-',    // tests\neg-closure-completed-add.cjs 的合成库
+  'gn-hc-summary-',    // tests\neg-health-summary.cjs 的合成库
+  'gn-ledger-preserve-', // tests\neg-ledger-preservation.cjs 的合成库
+  'gn-lost-verify-',   // tests\neg-lost-verify.cjs 的合成库
+  'gn-empty-rb-',      // tests\neg-recyclebin-recovery.cjs 的空回收站对照目录
+  'gn-conv-',          // tests\neg-tool-convergence.cjs 的合成库（覆盖 gn-conv-to-/gn-conv-lib- 两个子前缀）
+  'gn-conv-to-',       // 同上：超时用例的临时工具目录
+  'gn-conv-lib-',      // 同上：共享模块对拍夹具
 ];
 const TMP_STALE_MS = 24 * 60 * 60 * 1000;
 const _ownedTmp = new Set();
@@ -522,6 +533,19 @@ function cleanupTempDirs() {
   }
   _ownedTmp.clear();
 }
+/** 这个目录正被一个**活着的开发壳**当库根用吗？（清扫时必须跳过它）
+    *  依据 = 开发壳登记表（tests\\_开发壳登记.cjs）：记着「壳 pid + 它正在用的库目录」。
+    *  壳 pid 死了 ⇒ 它的库就是残留，可以删（登记在 claimExclusiveShell 里清掉）。 */
+function devShellUsesDir(full) {
+  try {
+    const reg = require('./_开发壳登记.cjs').readDevShell();
+    if (!reg || !reg.pid || !reg.lib) return false;
+    if (!reg.pid || reg.pid <= 0) return false;
+    if (path.resolve(reg.lib) !== path.resolve(full)) return false;
+    return require('./_开发壳登记.cjs').pidAlive(reg.pid);
+  } catch { return false; }
+}
+
 /** 启动清扫：清 %TEMP% 里**已知前缀**的崩溃残留。返回 {removed, kept}（供测试直接对拍）。 */
 function sweepStaleTempDirs() {
   const base = os.tmpdir();
@@ -539,6 +563,16 @@ function sweepStaleTempDirs() {
     const stale = now - st.mtimeMs > TMP_STALE_MS;
     /* 留着：主还活着且不算陈旧（可能在并发跑）；或名字里没 pid 又很新（可能是别人的老式夹具） */
     if ((live && !stale) || (!pid && !stale)) { kept.push(e.name); continue; }
+    /* ★ 2026-12-02（修「开发壳 boot 不完成 · 空状态包」）：
+       这个目录**正被一个活着的开发壳当库根用** ⇒ 不许删。
+       起因：开发壳的副本库目录名带的是 **launch-dev 自己的 pid**（起完壳就退出 ⇒ 立刻变死），
+       上面那条「名字里的 pid 活着吗」判据据此把它当「崩溃残留」删掉 ⇒ 壳的库没了
+       ⇒ regen 出空状态包（`op=state bytes=129`）⇒ 页面 boot 不完成
+       ⇒ `verify-shell-visual.cjs` 红在「25s 内 boot 未完成」。
+       判据：开发壳登记表（`_开发壳登记.cjs`）里记着「壳 pid + 它正在用的库目录」，
+       那个 pid 还活着且目录对得上 ⇒ 有人在用它，不许删。
+       ⚠ 删的是**开发壳自己的库**（测试夹具），不是用户数据 ⇒ 不涉及用户数据安全。 */
+    if (devShellUsesDir(full)) { kept.push(e.name); continue; }
     try { fs.rmSync(full, { recursive: true, force: true }); removed.push(e.name); } catch { kept.push(e.name); }
   }
   return { removed, kept };

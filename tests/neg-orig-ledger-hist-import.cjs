@@ -8,7 +8,7 @@
  * 那正是本仓最忌讳的形态（假 page 比"未定位"危害大）。所以每条硬约束都必须**能红**：
  *   ① 逐条自证：历史 page 归一化后必须"在盘 或 能被三层兜底找回"，否则**不许导入**；
  *   ② 全键命中：`学生|卡号` 必须都在库里（卡号跨学生会撞号），库内没这张卡就不许建条目；
- *   ③ 框以卡自己的裁图记录为准：与历史框冲突时取裁图记录，且**报出来**（不静默二选一）；
+ *   ③ 框必须属于同一原页：sidecar.src 无同源证据时保留历史框，且**报出来**（不跨页移植）；
  *   ④ `--dry` 必须一个字节都不写（用 write ledger 的 sha 前后比对自证）；
  *   ⑤ 幂等：已有 page 的条目默认跳过。
  *
@@ -69,7 +69,7 @@ wj(LIB, '学生A/数学/_索引.json', {
 });
 mk(LIB, '学生A/数学/M0001-测试/原卷截图.jpg', png(300, 80));
 wj(LIB, '学生A/数学/M0001-测试/_裁图记录.json', {
-  src: '_收件箱/某批次/p01.jpg',                                /* 库内不存在、备份里也没有 */
+  src: '_收件箱/某批次/p01.jpg',                                /* 无同源证据：不得把此页的框套到 CANON */
   srcPx: '2024x2940', normBox: B_REC, scale: 2, out: '原卷截图.jpg',
 });
 mk(LIB, '学生A/数学/M0002-测试/原卷截图.jpg', png(300, 80));
@@ -79,7 +79,7 @@ const HIST = path.join(TMP, 'hist.json');
 wj(TMP, 'hist.json', {
   version: 1,
   cards: {
-    '学生A|M0001': { page: LEGACY, box: B_HIST, by: 'sidecar' },      /* 应导入；框冲突取裁图记录 */
+    '学生A|M0001': { page: LEGACY, box: B_HIST, by: 'sidecar' },      /* 应导入；裁图 src 未证同源，保留历史框 */
     '学生A|M0002': { page: 'Z:' + path.sep + '根本不存在' + path.sep + 'x.jpg', box: null },  /* 找不到 ⇒ 不许导入 */
     '学生B|M0001': { page: LEGACY, box: null },                        /* 库里没有这张卡 ⇒ 不许建条目 */
   },
@@ -99,7 +99,7 @@ A('①a 基线：两张卡都还没定位', card('学生A|M0001').page === null 
   A('①e --dry 之后该卡仍未导定位（没偷偷写）', card('学生A|M0001').page === null, String(card('学生A|M0001').page));
 }
 
-/* ════ ② 真导入：逐条自证 + 框取裁图记录 ════ */
+/* ════ ② 真导入：逐条自证 + 拒绝跨页移植裁图坐标 ════ */
 {
   const r = run(['_原卷台账.mjs', '导入历史', '--from', HIST]);
   A('②a 退出 0', r.code === 0, 'exit=' + r.code);
@@ -109,8 +109,8 @@ A('①a 基线：两张卡都还没定位', card('学生A|M0001').page === null 
   A('②c page = 规范相对路径', e.page === CANON, String(e.page));
   A('②d by = 手工·历史台账迁移', e.by === '手工·历史台账迁移', String(e.by));
   A('②e need = false（已经定位，不再挂"待定位"）', e.need === false, String(e.need));
-  A('②f 框冲突时取卡目录裁图记录', Array.isArray(e.box) && e.box.every((v, i) => Math.abs(v - B_REC[i]) < 1e-9), JSON.stringify(e.box));
-  A('②g 冲突被**报出来**（不静默二选一）', /框冲突 1 条/.test(r.out), (r.out.match(/.*框冲突.*/) || [''])[0].slice(0, 140));
+  A('②f 未证同源时保留历史框（不得套另一页的裁图框）', Array.isArray(e.box) && e.box.every((v, i) => Math.abs(v - B_HIST[i]) < 1e-9), JSON.stringify(e.box));
+  A('②g 未证同源的裁图框被**报出来**（不静默忽略）', /原页未证同源 1 条/.test(r.out), (r.out.match(/.*原页未证同源.*/) || [''])[0].slice(0, 140));
   A('②h 字节落点写进 note（保全家 _原图\）', /保全库/.test(e.note || ''), String(e.note).slice(0, 140));
 }
 
