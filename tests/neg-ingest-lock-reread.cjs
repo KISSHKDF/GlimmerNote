@@ -26,6 +26,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const E = require('./_测试环境.cjs');
+const { collectDeps } = require('./_依赖收集.cjs');
 
 let fails = 0, total = 0;
 const A = (n, ok, d) => {
@@ -161,9 +162,16 @@ const mutatedLand = path.join(mutatedDir, '_录题入库.mjs');
   while (queue.length) {
     const f = queue.shift();
     const body = f === '_录题入库.mjs' ? LAND_SRC : fs.readFileSync(path.join(ROOT, 'src', 'tools', f), 'utf8');
-    for (const m of body.matchAll(/from\s+'\.\/([^']+\.mjs)'/g)) if (!deps.has(m[1])) { deps.add(m[1]); queue.push(m[1]); }
+    /* 依赖收集（2026-12-03 统一到 tests/_依赖收集.cjs）：跳过注释与字符串字面量，
+       并认 toolPath() 按路径调起的同目录兄弟工具（'_原图.mjs' / '_原图落库闸.mjs'）。
+       缺一 ⇒ 变异体跑到那一步就 "Cannot find module"。 */
+    collectDeps(body, deps, queue);
   }
-  for (const f of deps) fs.copyFileSync(path.join(ROOT, 'src', 'tools', f), path.join(mutatedDir, f));
+  for (const f of deps) {
+    const dst = path.join(mutatedDir, f);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, 'src', 'tools', f), dst);
+  }
   fs.writeFileSync(mutatedLand, MUTATED || '', 'utf8');
   const chk = spawnSync(process.execPath, ['--check', mutatedLand], { encoding: 'utf8' });
   A('变异体语法自检通过（锚点没切坏源码）', MUTATED && chk.status === 0, MUTATED ? String(chk.stderr || '').split('\n').filter(Boolean).slice(0, 2).join(' | ') : '锚点没找到——源码里的注释被改了，请同步更新本用例的锚点');
