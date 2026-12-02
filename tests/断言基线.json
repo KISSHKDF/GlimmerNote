@@ -239,7 +239,7 @@
   "neg-server-bom.cjs": 22,
   "neg-server-get-readonly.cjs": 17,
   "neg-server-origin.cjs": 22,
-  "neg-server-static-path.cjs": 23,
+  "neg-server-static-path.cjs": 22,
   "neg-server-bad-target.cjs": 73,
   "neg-server-junction.cjs": 29,
   "neg-v2-smoke.cjs": 23,
