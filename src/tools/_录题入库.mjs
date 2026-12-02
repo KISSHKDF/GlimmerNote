@@ -1400,10 +1400,21 @@ function cmdLand() {
     return 0;
   }
 
-  const srcImg = imageAbs(task);
+  let srcImg = imageAbs(task);
+  /* ★★ 2026-12-03（原图落库闸 · 真实事故倒推）：**找不到原图 ⇒ 拒绝入库**，不再是"警告后照入"。
+     事故原形（2026-10-12 某批作业）：建卡只把**裁好的单题图**写进卡目录，整页原件留在
+     工作目录；次日（10-13 11:35）工作目录被删进回收站 ⇒ 整页母本**从未进过任何库** ⇒
+     10 张卡在 10-16 被判「素材灭失」并豁免门禁，一路绿灯到 2026-12-02 才捞回来。
+     原文是「找不到原图…**这不拦入库**（卡面内容已经齐了）」—— 警告式的闸一次都没拦住过任何东西。
+     原图是**唯一不可复现的数据**：卡面内容都能从原图重推，反过来不行。
+     ⇒ 这里直接拒绝（exit 1），由调用方先把整页原件放进库（见 _原图落库闸.mjs 的建议落点）。 */
   if (!srcImg) {
-    console.error('⚠ 找不到原图（' + (task.image && task.image.rel) + '）——卡会入库，但**没有**原卷截图，也无法登记溯源。');
-    console.error('  原图缺失时：_原卷台账 会少一条溯源；这不拦入库（卡面内容已经齐了），但请把原图补回库内再重跑一次溯源登记。');
+    console.error('✖ 找不到原图（' + (task.image && task.image.rel) + '）—— **拒绝入库**。');
+    console.error('  原图是唯一不可复现的数据：卡面内容（题干/答案/解析）都能从原图重推，反过来不行。');
+    console.error('  没有整页母本，这张卡就只剩一张裁图 ⇒ 溯源链断在上游（2026-10-12 真实事故：整页母本从未入库，10 张卡被判「素材灭失」）。');
+    console.error('  怎么办：① 先把整页原件放进库（收件箱投递即可）；② 跑 `node src\tools\_原图落库闸.mjs --place --src <原图路径> --student <小名> --subject <学科>` 看它该住哪；');
+    console.error('     ③ 原图在收件箱里时，它必须**先被搬进工作家并进保全家**（两个家），才能建卡。');
+    process.exit(1);
   }
 
   /* ⑨ 写盘（锁 + 事务）
@@ -1438,6 +1449,76 @@ function cmdLand() {
     /* 学科目录按需创建（新学生的第一张卡）：必须先登记，
        否则回滚时只删卡目录、留下一个空学科目录 ⇒ N4「有册无卡/有卡无册」两头都可能违规。 */
     tx.mkdir(tgt.dirAbs);
+    /* ★★ 2026-12-03（原图落库闸 · N10 收口配套）：**原图落家 + 落库闸** ——
+       录题时原图常在 `_收件箱\`（投递入口）。但工作家（`<小名>\<学科>\原卷\<批次>\`）与
+       保全家（`_原图\`）才是它的两个家 ⇒ 这里把原件**复制进工作家 + 复制进保全家**，
+       并让裁图与 sidecar 都指向工作家那份；两个家不齐 ⇒ **拒绝入库**。
+       为什么必须在这里做：2026-10-12 事故的根子就是"原件留在工作目录、没进库"，
+       工作目录一被删 ⇒ 整页母本永久消失（10 张卡被判「素材灭失」，直到 12-02 才捞回来）。
+       ⚠ 用**复制**不是移动：收件箱那份由投递流程自己清（规范 §3.5 第 2 行：收件箱只做投递入口）。
+       ⚠ 位置：必须在 `tx.mkdir(tgt.dirAbs)` **之后** —— neg-ingest-lock-reread.cjs 的变异体
+         正好切掉「取锁后重读索引 → tx.mkdir(tgt.dirAbs)」那一段；本块若夹在中间会被一起切掉，
+         变异体就会先栽在闸门上，测不到它本来要测的东西。 */
+    {
+      const rel0 = (task.image && task.image.rel) ? String(task.image.rel).replace(/\\/g, "/") : null;
+      if (rel0 && !path.isAbsolute(rel0) && rel0.split("/")[0] === "_收件箱") {
+        const fileName = path.basename(rel0);
+        /* 收件箱批次目录名按 N13 解析：<YYYY-MM-DD>-<小名>-<学科>[-<描述>]。
+           日期本身带横杠 ⇒ 不能简单按 split("-")[2] 取学科，要先跳过开头的数字段。 */
+        const segs0 = rel0.split("/");
+        const inboxBatch = segs0.length >= 3 ? segs0[1] : null;
+        let batchDir;
+        if (inboxBatch) {
+          const s = inboxBatch.split("-");
+          let k = 0; while (k < s.length && /^\d+$/.test(s[k])) k++;      // 跳过 YYYY / MM / DD
+          const bStu = s[k], bSubj = s[k + 1];
+          batchDir = (bStu === student && bSubj === subj)
+            ? inboxBatch                                              // 已是 N13 形态，沿用
+            : (inboxBatch + "-" + student + "-" + subj);                // 老式命名 ⇒ 补齐学科段
+        } else {
+          batchDir = fileName.replace(/\.[^.]+$/, "") + "-" + student + "-" + subj;
+        }
+        const whRel = student + "/" + subj + "/原卷/" + batchDir + "/" + fileName;
+        const whAbs = path.join(root, whRel);
+        if (!fs.existsSync(whAbs)) {
+          tx.mkdir(path.dirname(whAbs));
+          tx.writeBytes(whAbs, fs.readFileSync(srcImg));
+          console.log("  · 原图已落工作家：" + whRel);
+        } else {
+          console.log("  · 原图在工作家已就位（不重复落）：" + whRel);
+        }
+        /* 保全家：同一份字节进 `_原图\`（内容寻址）。走官方工具，
+           它的三条不变量（只增不改 / 不删源 / 落盘后逐字节复核）才成立。 */
+        if (!DRY) {
+          try {
+            execFileSync("node", [toolPath('_原图.mjs'), "入库", whAbs, "--batch", batchDir], { encoding: "utf8", stdio: "pipe", env: { ...process.env, CTB_DATA: root } });
+            console.log("  · 原图已进保全家（两个家齐了）");
+          } catch (e) {
+            const msg = String((e && e.stdout) || "") + String((e && e.stderr) || "");
+            throw new Error("原图进保全家失败 ⇒ 拒绝入库（没有两个家的原图不许建卡）：" + msg.trim().slice(0, 300));
+          }
+        } else {
+          console.log("  · --dry：跳过进保全家（预演不写盘）；实际入库时会进");
+        }
+        /* 裁图与 sidecar 都改指工作家那份（它才是"两个家"里的活路径）。 */
+        srcImg = whAbs;
+        task.image = { ...(task.image || {}), rel: whRel };
+      }
+      /* ★ 2026-12-03：原图**本来就在库里**（不在收件箱）时也必须过闸 ——
+         「在库里」不等于「有两个家」。判据用闸门工具**唯一实现**（P1：一份事实只住一个家）。 */
+      if (!DRY) {
+        const rel1 = (task.image && task.image.rel) ? String(task.image.rel).replace(/\\/g, "/") : null;
+        if (rel1 && !path.isAbsolute(rel1) && rel1.split("/")[0] !== "_收件箱") {
+          const b2 = rel1.split("/")[3] || "_未分批";
+          try {
+            execFileSync("node", [toolPath('_原图落库闸.mjs'), "--src", rel1, "--student", student, "--subject", subj, "--batch", b2], { encoding: "utf8", stdio: "pipe", env: { ...process.env, CTB_DATA: root } });
+          } catch (e) {
+            const msg = String((e && e.stdout) || "") + String((e && e.stderr) || "");
+            throw new Error("原图落库闸未过 ⇒ 拒绝入库（没有两个家的原图不许建卡）：" + msg.trim().slice(0, 400));
+          }
+        }
+      }
+    }
     const made = [];
     const figs = [];
     const answers = [];

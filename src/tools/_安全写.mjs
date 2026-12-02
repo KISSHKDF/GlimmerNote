@@ -163,6 +163,35 @@ export function writeTextAtomic(file, text, { encoding = 'utf8' } = {}) {
   return file;
 }
 
+/**
+ * 二进制原子写（2026-12-03 新增：原图落工作家要搬**整页原件**的字节）。
+ *
+ * 为什么之前没有：事务里只有 writeJson / writeText —— 两者都按**字符串**处理，
+ * 拿它们写 JPEG 会把字节当 UTF-8 解码再编码 ⇒ **内容被改写**（不可逆）。
+ * 裁图（`cropWithDotnet`）一直是直接 fs 写盘、不进事务日志，于是它**回滚不掉**
+ * （这正是"建卡失败却留下半张卡"那一族问题的来源之一）。
+ *
+ * 口径与 writeJsonAtomic 同款：同目录临时文件 → fsync → rename（原子替换）。
+ */
+export function writeBytesAtomic(file, buf) {
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = path.join(dir, `${path.basename(file)}.tmp-${process.pid}-${Date.now()}`);
+  let fd = null;
+  try {
+    fd = fs.openSync(tmp, 'wx');
+    fs.writeFileSync(fd, buf);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd); fd = null;
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    if (fd !== null) { try { fs.closeSync(fd); } catch { } }
+    try { fs.unlinkSync(tmp); } catch { }
+    throw new Error(`[安全写] 写 ${path.basename(file)} 失败（原文件未改动）：${e.message}`);
+  }
+  return file;
+}
+
 /* Windows 上另一个进程正读着目标文件时 rename 可能 EPERM/EBUSY/EACCES —— 短暂重试即可。
    ⚠ 绝不"先删目标再 rename"：那会在两步之间留下「目标不存在」的窗口，且第二步再失败就真丢了。
    宁可失败退出（目标原样），也不破坏"要么旧、要么新"这条不变量。 */
@@ -532,6 +561,9 @@ export function openTransaction(root, { label = '' } = {}) {
     mkdir(dir) { trackDir(dir); fs.mkdirSync(dir, { recursive: true }); return dir; },
     writeJson(file, obj, opts) { snapshot(file); return writeJsonAtomic(file, obj, opts); },
     writeText(file, text, opts) { snapshot(file); return writeTextAtomic(file, text, opts); },
+    /* ★ 2026-12-03：二进制写（原图整页原件）。**不能**用 writeText/writeJson 代替 ——
+       那两者按字符串处理，JPEG 字节会被 UTF-8 解码再编码 ⇒ 内容被改写。 */
+    writeBytes(file, buf) { snapshot(file); return writeBytesAtomic(file, buf); },
     commit() {
       if (done) return;
       done = true;

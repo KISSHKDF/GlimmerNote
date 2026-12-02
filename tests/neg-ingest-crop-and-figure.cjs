@@ -29,6 +29,8 @@
  * 退出码：0=全绿；1=有断言失败
  */
 'use strict';
+const { collectDeps } = require('./_依赖收集.cjs');
+
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -121,16 +123,18 @@ function copyEngine(mutSrc, dirName) {
   const queue = ['_录题入库.mjs'];
   while (queue.length) {
     const f = queue.shift();
-    if (deps.has(f)) continue;
-    const src = path.join(ROOT, 'src', 'tools', f);
-    if (!fs.existsSync(src)) continue;
-    deps.add(f);
-    const body = f === '_录题入库.mjs' ? mutSrc : fs.readFileSync(src, 'utf8');
-    for (const m of body.matchAll(/from\s+'\.\/([^']+\.mjs)'/g)) if (!deps.has(m[1])) queue.push(m[1]);
+    const body = f === '_录题入库.mjs' ? (typeof LAND_SRC !== 'undefined' ? LAND_SRC : mutSrc) : fs.readFileSync(path.join(ROOT, 'src', 'tools', f), 'utf8');
+    /* 依赖收集（2026-12-03 统一到 tests/_依赖收集.cjs）：跳过注释与字符串字面量，
+       并认 toolPath() 按路径调起的同目录兄弟工具。缺一 ⇒ 变异体 "Cannot find module"。 */
+    collectDeps(body, deps, queue);
   }
   const dir = path.join(TMP, dirName);
   fs.mkdirSync(dir, { recursive: true });
-  for (const f of deps) fs.copyFileSync(path.join(ROOT, 'src', 'tools', f), path.join(dir, f));
+  for (const f of deps) {
+    const dst = path.join(dir, f);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, 'src', 'tools', f), dst);
+  }
   const p = path.join(dir, '_录题入库.mjs');
   fs.writeFileSync(p, mutSrc, 'utf8');
   return p;
