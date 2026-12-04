@@ -85,6 +85,13 @@ function makeLib(pageW, pageH, cropW, cropH) {
     },
   };
   fs.writeFileSync(path.join(lib, '_原卷台账.json'), JSON.stringify(led, null, 1), 'utf8');
+  /* 索引也要有：`_原卷台账.mjs 门禁` 靠索引认卡 ——
+     没有索引时门禁会报「空真：扫到索引文件 0 个…门禁没有任何被检查的对象」，
+     那是门禁**拒绝空过**，不是"通过" ⇒ 夹具必须把索引一起造出来。 */
+  fs.writeFileSync(path.join(lib, '学生甲', '_索引.json'), JSON.stringify({
+    student: '学生甲', grade: '七年级',
+    subjects: { 数学: { items: [{ id: 'M0001', dir: 'M0001-测试题', source: '测试卷 · 第1题' }] } },
+  }, null, 1), 'utf8');
   return lib;
 }
 

@@ -32,6 +32,7 @@
  *       写真源前把旧台账复制到 _备份-原卷台账-*。
  */
 import fs from 'fs';
+import os from 'node:os';
 import path from 'path';
 import crypto from 'crypto';
 import { execFileSync } from 'child_process';
@@ -1197,6 +1198,57 @@ function probeLostEvidence(key, cur) {
 }
 
 /**
+ * ★ 2026-12-04：`cropInkRatio` —— 量一张图（或图中一块矩形）的**墨量占比**。
+ *   口径与 `_录题入库.mjs` 的 `cropInkRatio` / `_原卷重裁.mjs` 的 `inkRatio` **完全一致**：
+ *   缩到 400×400 再数「R+G+B < 690」的像素占比。
+ *   ⚠ 三处口径必须一致（同一张卡入库时判过、重裁/复核时判不过 = 闸门失效）。
+ *   ⚠ 参数名用 `-F`（不是 `-File`）：powershell.exe 自己有 `-File`（脚本路径），
+ *     传 `-File <图片>` 会被它抢走 ⇒ 报 "A constructor was not found"，静默失效。
+ *   @param {string} file 图片绝对路径
+ *   @param {{x:number,y:number,w:number,h:number}} [rect] 只量这一块（像素坐标）
+ *   @returns {number|null} 墨量占比；读不动 ⇒ null（**不知道就不下结论**）
+ */
+function cropInkRatio(file, rect) {
+  const ps = [
+    'param([string]$F,[int]$X,[int]$Y,[int]$W2,[int]$H2)',
+    'Add-Type -AssemblyName System.Drawing',
+    '$img=[System.Drawing.Image]::FromFile($F)',
+    '$w=$img.Width; $h=$img.Height',
+    '$sx=0; $sy=0; $sw=$w; $sh=$h',
+    'if($W2 -gt 0 -and $H2 -gt 0){ $sx=$X; $sy=$Y; $sw=$W2; $sh=$H2 }',
+    'if($sx -lt 0){$sx=0}; if($sy -lt 0){$sy=0}',
+    'if($sx + $sw -gt $w){$sw=$w-$sx}; if($sy + $sh -gt $h){$sh=$h-$sy}',
+    'if($sw -lt 1){$sw=1}; if($sh -lt 1){$sh=1}',
+    '$tw=$sw; $th=$sh',
+    '$max=400',
+    'if($tw -gt $max -or $th -gt $max){ $k=[math]::Min($max/$tw,$max/$th); $tw=[int]($tw*$k); $th=[int]($th*$k) }',
+    'if($tw -lt 1){$tw=1}; if($th -lt 1){$th=1}',
+    '$bmp=New-Object System.Drawing.Bitmap($tw,$th)',
+    '$g=[System.Drawing.Graphics]::FromImage($bmp)',
+    '$g.InterpolationMode=[System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic',
+    '$g.DrawImage($img, (New-Object System.Drawing.Rectangle(0,0,$tw,$th)), (New-Object System.Drawing.Rectangle($sx,$sy,$sw,$sh)), [System.Drawing.GraphicsUnit]::Pixel)',
+    '$g.Dispose()',
+    '$ink=0; $total=$tw*$th',
+    'for($y2=0;$y2 -lt $th;$y2+=1){ for($x2=0;$x2 -lt $tw;$x2+=1){ $c=$bmp.GetPixel($x2,$y2); if(($c.R+$c.G+$c.B) -lt 690){$ink++} } }',
+    '$bmp.Dispose(); $img.Dispose()',
+    'Write-Output ("{0:F6}" -f ($ink/$total))',
+  ].join("\r\n");
+  const tmp = path.join(os.tmpdir(), 'gn-ink-' + process.pid + '-' + Date.now() + '.ps1');
+  try {
+    fs.writeFileSync(tmp, '﻿' + ps, 'utf8');
+    const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', tmp, '-F', file];
+    if (rect) args.push('-X', String(rect.x), '-Y', String(rect.y), '-W2', String(rect.w), '-H2', String(rect.h));
+    const r = execFileSync('powershell.exe', args, { encoding: 'utf8', timeout: TIMEOUT, stdio: 'pipe' });
+    const v = parseFloat(String(r || '').trim());
+    return Number.isFinite(v) ? v : null;
+  } catch {
+    return null;   /* 读不动 ⇒ 不知道，不下结论（宁可不下结论也不误杀） */
+  } finally {
+    try { fs.unlinkSync(tmp); } catch { }
+  }
+}
+
+/**
  * ★ 2026-12-04：`probePageMismatch` —— **这张裁图是不是这张整页的一块？**
  *   用途：`--retract-page`（撤销"指错了"的整页指向）的前置复核。
  *   为什么要有：逐卡复核实测发现一批卡的 `page` **指向的整页与裁图毫无关系** ——
@@ -1272,15 +1324,58 @@ function probePageMismatch(key, cur) {
             evidence: ev.join('；'),
           };
         }
-        /* 宽高比对不上（且不是互为倒数）⇒ 形状不符 */
+        /* 宽高比对不上 ⇒ 形状不符。
+           ⚠ 2026-12-04（修）：这条判据**只在裁图横跨整页宽度时**才成立。
+             裁图是整页上的一块 ⇒ 它可以只占宽度的一部分 ⇒ 宽高比**本来就可以与整页不同**
+             （实测：裁图 1200×300（ar 4.0）出自 2000×1400 的整页（ar 1.43）—— 合法!).
+             只有当裁图**几乎横跨整页**（宽度 ≥ 90%）时，"它就是整页的一横条"才成立，
+             此时它的宽高比必须与整页（或其倒数）一致 ⇒ 对不上就是错指。
+             宽度占比小 ⇒ 这条判据**无效**，不能拿来判错指。 */
         const ar = cw0 / Math.max(1, ch0), par = sz.w / Math.max(1, sz.h);
         const inv = 1 / Math.max(1e-6, par);
-        if (Math.abs(ar - par) > 0.35 && Math.abs(ar - inv) > 0.35) {
+        const spansWidth = cw0 >= sz.w * 0.9;
+        if (spansWidth && Math.abs(ar - par) > 0.35 && Math.abs(ar - inv) > 0.35) {
           return {
             mismatch: true,
-            why: '裁图宽高比 ' + ar.toFixed(2) + ' 与当前 page 的 ' + par.toFixed(2) + '（及其倒数）都差得远 ⇒ 形状对不上。',
+            why: '裁图（' + cw0 + 'x' + ch0 + '）横跨整页宽度，但宽高比 ' + ar.toFixed(2) +
+              ' 与整页的 ' + par.toFixed(2) + '（及其倒数）都差得远 ⇒ 形状对不上。',
             evidence: ev.join('；'),
           };
+        }
+        if (!spansWidth) {
+          ev.push('裁图只占整页宽度 ' + Math.round(cw0 / sz.w * 100) + '%（不是整页的一横条）⇒ 宽高比判据不适用');
+        }
+      }
+    }
+  }
+  /* ④ 按台账框裁出来**是空白** ⇒ 这张整页与本题无关（机械判据，不看像素内容）。
+     为什么需要：`probePageMismatch` 的 ①②③ 都是**尺寸/形状**判据，
+     遇到"裁图装得进整页、宽高比也像"的错指就**放过了**（实测 2 张）。
+     而"按框裁出来是空白"是**硬证据**：题目的证据图不可能来自空白。
+     口径与 `_录题入库.mjs` / `_原卷重裁.mjs` 完全一致（同一套 PS、同一阈值）。 */
+  if (pageRel && Array.isArray(cur.box) && cur.box.length === 4) {
+    const pageAbs = path.join(ROOT, pageRel);
+    if (fs.existsSync(pageAbs)) {
+      const sz = imageSize(pageAbs);
+      if (sz) {
+        const [bx, by, bw, bh] = cur.box.map(Number);
+        const x1 = Math.max(0, Math.min(Math.round(bx * sz.w), sz.w - 1));
+        const y1 = Math.max(0, Math.min(Math.round(by * sz.h), sz.h - 1));
+        const x2 = Math.max(x1 + 1, Math.min(Math.round((bx + bw) * sz.w), sz.w));
+        const y2 = Math.max(y1 + 1, Math.min(Math.round((by + bh) * sz.h), sz.h));
+        if (x2 > x1 && y2 > y1) {
+          const ink = cropInkRatio(pageAbs, { x: x1, y: y1, w: x2 - x1, h: y2 - y1 });
+          if (ink !== null) {
+            ev.push('按台账框裁出的区域墨量 = ' + (ink * 100).toFixed(2) + '%');
+            if (ink < 0.05) {
+              return {
+                mismatch: true,
+                why: '按台账框从该整页裁出来的区域**几乎是空白**（墨量 ' + (ink * 100).toFixed(2) +
+                  '% < 5%）⇒ 这张整页与本题无关。',
+                evidence: ev.join('；'),
+              };
+            }
+          }
         }
       }
     }

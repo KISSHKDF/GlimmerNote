@@ -376,6 +376,9 @@
   "neg-ingest-student-select-id.cjs": 19,
   "neg-shell-datahook.cjs": 22,
   "neg-shell-escape-and-dispatch.cjs": 31,
-  "smoke-shell.mjs": 15
+  "smoke-shell.mjs": 15,
+  "neg-orig-ingest-gate.cjs": 24,
+  "neg-recrop.cjs": 10,
+  "neg-retract-page.cjs": 15
  }
 }
