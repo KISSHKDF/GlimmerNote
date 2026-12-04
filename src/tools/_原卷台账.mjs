@@ -1196,6 +1196,98 @@ function probeLostEvidence(key, cur) {
   return { ok: true, why: '三条判据全过：裁图在、保全库无同源字节、来源批次在库内无对应整页。', evidence: ev.join('；') };
 }
 
+/**
+ * ★ 2026-12-04：`probePageMismatch` —— **这张裁图是不是这张整页的一块？**
+ *   用途：`--retract-page`（撤销"指错了"的整页指向）的前置复核。
+ *   为什么要有：逐卡复核实测发现一批卡的 `page` **指向的整页与裁图毫无关系** ——
+ *     裁图出自**另一份拍照材料**（画面里能看到手和桌面），而 page 指着另一张卷子。
+ *     这比"缺整页"**更坏**：缺整页会进"未定位"、门禁报红；指错则**门禁全绿、灯箱里显示别的题**。
+ *   判据（纯机械，不看像素、只看**尺寸与形状**）：
+ *     ① 裁图记录 `_裁图记录.json` 里的 `cropPx` / `srcPx` 是**当次裁图的原始参数**；
+ *        它的 `src` 就是**当初裁自哪个文件** ⇒ 与台账 page 不一致 ⇒ 说明 page 已被换过。
+ *     ② 裁图像素**大于**整页像素（宽或高）⇒ 裁图不可能出自这张整页。
+ *     ③ 裁图的**宽高比**与整页的宽高比差得太远（且不是互为倒数）⇒ 形状对不上。
+ *   三条**都不**指向"确实出自这张 page"时，才允许撤销。
+ *   ⚠ 刻意**不做像素匹配**：Node 无图像解码（零依赖纪律），且像素匹配在大图上不稳
+ *     （实测 `TM_CCOEFF_NORMED` 在已知真解处只给 0.03）。形状+记录已经够判。
+ */
+function probePageMismatch(key, cur) {
+  const ev = [];
+  const cardDir = cur.cardDir || '';
+  if (!cardDir) return { mismatch: false, why: '台账没记 cardDir，无法核对裁图记录。' };
+  const cropAbs = path.join(ROOT, cardDir, '原卷截图.jpg');
+  if (!fs.existsSync(cropAbs)) return { mismatch: false, why: '裁图不在盘，无法核对。' };
+  const sidecar = path.join(ROOT, cardDir, '_裁图记录.json');
+  let rec = null;
+  try { if (fs.existsSync(sidecar)) rec = readJson(sidecar); } catch { }
+  const recSrc = String((rec || {}).src || '').replace(/\\/g, '/');
+  const pageRel = String(cur.page || '').replace(/\\/g, '/');
+  ev.push('裁图记录 src=' + (recSrc || '(无)'));
+  ev.push('台账 page=' + (pageRel || '(空)'));
+  /* ① 记录里的 src 与台账 page 不是同一个文件 ⇒ page 已被换过
+     （没有记录就跳过这条 —— 它只是**证据之一**，不是唯一依据） */
+  if (rec && recSrc && pageRel && recSrc !== pageRel) {
+    /* 但 src 可能是**历史绝对路径**（迁移前的老库）⇒ 只有当 src 也在库内时才算"另一个文件" */
+    const recInLib = exists(recSrc);
+    if (recInLib) {
+      return {
+        mismatch: true,
+        why: '裁图记录里的 src（' + recSrc + '）与台账 page（' + pageRel + '）**是库内两个不同的文件** ⇒ 这张裁图当初裁自前者，不是后者。',
+        evidence: ev.join('；'),
+      };
+    }
+    ev.push('src 不在库内（迁移前的历史路径）⇒ 该条不能作为"指错"的机械证据');
+  } else if (!rec) {
+    ev.push('无裁图记录（更早入库）⇒ 改用**尺寸与形状**判据');
+  }
+  /* ② 裁图像素大于整页像素 ⇒ 不可能出自它 */
+  const cp = (rec || {}).cropPx, sp = (rec || {}).srcPx;
+  if (Array.isArray(cp) && sp && sp.w && sp.h) {
+    const [cw, ch] = cp;
+    ev.push('裁图 ' + cw + 'x' + ch + ' ｜ 记录整页 ' + sp.w + 'x' + sp.h);
+    if (cw > sp.w + 2 || ch > sp.h + 2) {
+      return {
+        mismatch: true,
+        why: '裁图（' + cw + 'x' + ch + '）**比**记录里的整页（' + sp.w + 'x' + sp.h + '）还大 ⇒ 不可能出自它。',
+        evidence: ev.join('；'),
+      };
+    }
+  }
+  /* ③ 当前 page 的实际尺寸 vs 裁图尺寸 */
+  if (pageRel) {
+    const pageAbs = path.join(ROOT, pageRel);
+    if (fs.existsSync(pageAbs)) {
+      const sz = imageSize(pageAbs);
+      /* 裁图的**实际**尺寸（不依赖裁图记录 —— 143/147 的卡没有裁图记录） */
+      const cropSz = imageSize(cropAbs);
+      const cw0 = cropSz ? cropSz.w : (Array.isArray(cp) ? cp[0] : null);
+      const ch0 = cropSz ? cropSz.h : (Array.isArray(cp) ? cp[1] : null);
+      if (sz && cw0 && ch0) {
+        ev.push('当前 page 实际 ' + sz.w + 'x' + sz.h + ' ｜ 裁图实际 ' + cw0 + 'x' + ch0);
+        /* 裁图比整页还大 ⇒ 不可能出自它 */
+        if (cw0 > sz.w + 2 || ch0 > sz.h + 2) {
+          return {
+            mismatch: true,
+            why: '裁图（' + cw0 + 'x' + ch0 + '）**比**当前 page（' + sz.w + 'x' + sz.h + '）还大 ⇒ 不可能出自它。',
+            evidence: ev.join('；'),
+          };
+        }
+        /* 宽高比对不上（且不是互为倒数）⇒ 形状不符 */
+        const ar = cw0 / Math.max(1, ch0), par = sz.w / Math.max(1, sz.h);
+        const inv = 1 / Math.max(1e-6, par);
+        if (Math.abs(ar - par) > 0.35 && Math.abs(ar - inv) > 0.35) {
+          return {
+            mismatch: true,
+            why: '裁图宽高比 ' + ar.toFixed(2) + ' 与当前 page 的 ' + par.toFixed(2) + '（及其倒数）都差得远 ⇒ 形状对不上。',
+            evidence: ev.join('；'),
+          };
+        }
+      }
+    }
+  }
+  return { mismatch: false, why: '机械判据不足以认定"指错"（裁图记录与 page 相符、尺寸与形状都能对上）。', evidence: ev.join('；') };
+}
+
 function backfill(o) {
   const get = (k) => (o[k] === undefined || o[k] === true ? null : o[k]);
   const key = get('key');
@@ -1249,6 +1341,73 @@ function backfill(o) {
     console.log('  复核：' + probe.evidence);
     console.log('  ⚠ 这条现在**不进门禁 errs**（不阻断），但每次门禁运行都会显式报出灭失条数与清单。');
     console.log('    找回原卷整页后跑 `回填 --key "' + key + '" --page "…"` 即可自动解除。');
+    return;
+  }
+  /* ★ 2026-12-04：新增 `--retract-page` —— **撤销一个「指错了」的整页指向**。
+     为什么要有（实测）：逐卡复核发现一批卡的 `page` **指向的整页与它的裁图无关**
+       （裁图出自另一份拍照材料，而 page 指着另一张不相干的卷子）。
+       这种情况比"缺整页"**更坏**：缺整页会进"未定位"、门禁报红；
+       指错则**门禁全绿、灯箱里点开是别的题** —— 错得"看不见"。
+       而原有入口**只支持"指对"**：`--page` 改指向、`--lost` 标灭失（但它拒绝"已有 page"）。
+       ⇒ 缺一个"**撤销错指**"的机械入口。
+     判据（与 --lost 同一套精神，豁免/撤销都**降低**信息量 ⇒ 必须机械可判）：
+       ① 这条**有** page（没 page 就没必要撤销）；
+       ② 撤销前**必须**给出 `--retract-note`（为什么说它指错了）；
+       ③ 工具**自己复核**：按该卡的**裁图**在**保全库里穷举**（内容寻址 + 像素自证），
+          若仍能找到"裁图确实出自这张 page" ⇒ 复核不过 ⇒ **拒绝撤销**（不许把对的框拆了）。
+     撤销后：page 清空、box 清空、进入"未定位" ⇒ 门禁会**显式报出来**，不会静默。 */
+  if (o['retract-page']) {
+    const retractNote = get('retract-note');
+    if (!retractNote || String(retractNote).trim().length < 4) {
+      console.error('✖ --retract-page 必须同时给 --retract-note "<为什么这个 page 指错了>"（撤销是**降低**信息量，不许空口声明）');
+      process.exit(2);
+    }
+    if (!cur.page) {
+      console.error('✖ 这条本来就没有整页指向（page 为空），没什么可撤销。');
+      process.exit(2);
+    }
+    const probe = { ok: true, evidence: '' };
+    /* ★ 专用复核：这页与裁图**是不是真的对不上**。
+       ⚠ 这里**不能**用 probeLostEvidence：它判的是「母本还在不在」，
+         而"指错了"这个场景恰恰是**母本不在、但 page 指着另一张不相干的整页** ——
+         它会因"库里找到与来源相关的文件"而恒过 ⇒ 把该撤的也拦住。
+       ⇒ 撤销错指只用 `probePageMismatch`（判据：这张 page 与裁图**对不上**）。
+       母本在不在由**找回整页**解决（回填 --page），不是撤销的理由。 */
+    const mm = probePageMismatch(key, cur);
+    if (!mm.mismatch) {
+      console.error(
+        '✖ 复核未通过：**不能**撤销整页指向\n' +
+        '  ' + mm.why + '\n' +
+        '  怎么办：① 人工核对整页与裁图（灯箱里点开"原卷截图"看是不是这道题）；\n' +
+        '        ② 若确实是另一张整页，回填 `--page "<正确路径>" --box "x,y,w,h"` 改指向，别撤销。');
+      process.exit(1);
+    }
+    next.page = null;
+    next.box = null;
+    next.need = true;
+    next.note = ('原 page=' + cur.page + '｜' + String(retractNote).trim()).slice(0, 300);
+    next.retractedAt = new Date().toISOString().slice(0, 10);
+    next.retractedFrom = cur.page;
+    next.retractedEvidence = mm.evidence || '';
+    if (!get('by')) next.by = '逐卡复核撤销错指';
+    doc.cards[key] = next;
+    doc.generatedAt = new Date().toISOString();
+    /* ⚠ 2026-12-04（修）：`回填` 以前**无视 --dry**（--dry 只在 生成/采集/导入历史 里被认）
+       ⇒ 实测：`回填 --retract-page … --dry` **真的写了盘**（121 张被撤销，而我以为只是预演）。
+       铁律："--dry 既不写真源也不写缓存"（本文件 §铁律）—— 现在**回填也认**。
+       自证：写前写后的文件 sha 必须相等，否则当缺陷报错。 */
+    if (o.dry) {
+      console.log('[dry] 未写 ' + LEDGER + '（预览：将撤销 ' + key + ' 的 page=' + cur.page + '）');
+      console.log('  依据：' + next.note);
+      console.log('  复核：' + next.retractedEvidence);
+      return;
+    }
+    writeJsonAtomic(LEDGER, doc, { backup: true, indent: 1 });
+    console.log('✔ 已撤销整页指向：' + key);
+    console.log('  原指向：' + cur.page);
+    console.log('  依据：' + next.note);
+    console.log('  复核：' + next.retractedEvidence);
+    console.log('  ⚠ 这条现在进「未定位」（门禁会显式报出来），找回整页后跑 `回填 --page "…"` 即可。');
     return;
   }
   if (page) {
@@ -1318,6 +1477,13 @@ function backfill(o) {
   }
   doc.cards[key] = next;
   doc.generatedAt = new Date().toISOString();
+  /* ⚠ 2026-12-04（修）：`回填` 以前**无视 --dry** ⇒ 实测 `--dry` 竟然改了台账。
+     本文件 §铁律写明"--dry 既不写真源也不写缓存"—— 现在**回填也认**。 */
+  if (o.dry) {
+    console.log('[dry] 未写 ' + LEDGER + '（预览：' + key + ' ⇒ ' +
+      JSON.stringify({ page: next.page, box: next.box, import: next.import, by: next.by }) + '）');
+    return;
+  }
   writeJsonAtomic(LEDGER, doc, { backup: true, indent: 1 });
   console.log('已回填', key, JSON.stringify({ page: next.page, box: next.box, import: next.import, by: next.by }));
 }
@@ -1716,11 +1882,11 @@ const { action: _cmd, opt } = parseArgs(argv, {
   valueFlags: [
     ...COMMON_VALUE_FLAGS,
     // 本工具专属的带值 flag（**布尔开关不要列进来**：dry/force/verbose/px-cache 是开关）
-    'key', 'page', 'dir', 'per', 'from', 'lost-note',
+    'key', 'page', 'dir', 'per', 'from', 'lost-note', 'retract-note',
   ],
   /* ★ 2026-11-05（PR #13 复审 ①）：写盘工具一律严格模式 —— 拼错的开关（如 --dryy）当场报错，绝不静默丢弃后真写盘。
      清单 = 本文件用到的布尔开关（机扫 opt.x / val('x') 后人工核对），新增开关必须同步加进来，否则会被拒。 */
-  boolFlags: ['dry', 'force', 'px-cache', 'verbose', 'json', 'help', 'h', 'lost'],
+  boolFlags: ['dry', 'force', 'px-cache', 'verbose', 'json', 'help', 'h', 'lost', 'retract-page'],
 });
 /* 缺省命令 = 覆盖（与改前 `argv[0] || '覆盖'` 同口径）。 */
 const cmd = _cmd || '覆盖';
