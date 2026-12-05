@@ -23,7 +23,7 @@
  *   连跑两次必须都稳定（L-405 的强制点）。
  *
  * 用法：`node tests\verify-v2-interactive-sweep.cjs`（先 `node tests\launch-dev.cjs`）
- * 壳不在 ⇒ 打印 `RESULT=SKIP`，exit 0（**不是**静默通过）。
+   * 壳页面 30 秒内未就绪 ⇒ `RESULT=FAIL`，exit 1。
  */
 const fs = require('fs');
 const path = require('path');
@@ -112,10 +112,15 @@ class Cdp {
       catch (e) { clearTimeout(timer); rej(e); }
     });
   }
-  async evalJs(e) {
+  async evalJs(e, label = '') {
     // 页面内 Promise 最多给 15s（比外层略短，好留时间做清理与报错）
-    const r = await this.send('Runtime.evaluate',
-      { expression: e, returnByValue: true, awaitPromise: true }, Math.min(cdpTimeout(), 15000));
+    let r;
+    try {
+      r = await this.send('Runtime.evaluate',
+        { expression: e, returnByValue: true, awaitPromise: true }, Math.min(cdpTimeout(), 15000));
+    } catch (error) {
+      throw new Error((label ? label + '：' : '') + error.message + ' | expression=' + e.slice(0, 180), { cause: error });
+    }
     if (r.exceptionDetails) throw new Error('eval 抛错: ' + JSON.stringify(r.exceptionDetails).slice(0, 400));
     return r.result && r.result.value;
   }
@@ -254,6 +259,19 @@ window.__SWSTUB = { calls: [], n: 0, dl: 0, confirms: 0, prints: 0 };
     return Promise.resolve({ ok: true, results: (rs || []).map(function (r) { return { id: r.id, status: 'ok' }; }), state: clone() });
   };
   CTB.host.pendingAdd = function (f) { rec('pendingAdd', (f && f.student) || ''); return Promise.resolve({ ok: true, newId: 'TSWEEP9', state: clone() }); };
+  /* 仅台账读取使用内存样本；每位合成学生都有回录入口，不依赖既有批次归属/状态。 */
+  var readFile = CTB.host.readFile;
+  S.ledger = { batches: CTB.model.students().map(function(kid,i){
+    var rows=CTB.model.cards.filter(function(x){return x.kid===kid;});
+    var first=rows[0];
+    return { paperId:'P20990101-'+String(i+1).padStart(2,'0'), student:kid,
+      subject:first&&first.subject, date:'2099-01-01', title:'合成回录扫描', status:'待批改', results:{},
+      items:rows.filter(function(x){return first&&x.subject===first.subject;}).slice(0,3).map(function(x){return x.card.id;}) };
+  }) };
+  CTB.host.readFile = function(rel){
+    if(rel==='_组卷台账.json'){rec('readLedger');return Promise.resolve({text:JSON.stringify(S.ledger)});}
+    return readFile.apply(this,arguments);
+  };
   CTB.host.openFile = function (p) { rec('openFile', p); return Promise.resolve({ ok: true }); };
   CTB.host.reveal = function (p) { rec('reveal', p); return Promise.resolve({ ok: true }); };
   CTB.host.quit = function () { rec('quit'); return Promise.resolve({ ok: true }); };
@@ -295,15 +313,11 @@ window.__SWSTUB = { calls: [], n: 0, dl: 0, confirms: 0, prints: 0 };
 
 /* ---------------- 主流程 ---------------- */
 (async () => {
-  let pg = null;
-  try {
-    const list = await (await fetch(BASE + '/json/list')).json();
-    pg = list.find(t => E.isAppUrl(dec(t.url)) && t.type === 'page');
-  } catch (e) { }
+  const { page: pg } = await E.waitAppPageTarget(BASE, { timeoutMs: 30000 });
   if (!pg) {
-    S('交互穷举扫描', `CDP ${PORT} 上没有 v2 页面（真实桌面壳没跑）。先 node tests\\launch-dev.cjs 再跑本脚本。`);
-    console.log(`\nRESULT=SKIP 断言=0 跳过=${skips}`);
-    process.exit(0);
+    A('交互穷举前置：30秒内真实桌面页面就绪', false, `CDP ${PORT} 未找到应用页`);
+    console.log(`\nRESULT=FAIL 断言=${asserts} 失败=${fails}`);
+    process.exit(1);
   }
 
   fs.mkdirSync(OUT_SHOTS, { recursive: true });
@@ -396,13 +410,15 @@ window.__SWSTUB = { calls: [], n: 0, dl: 0, confirms: 0, prints: 0 };
   await sleep(4000);
   await c.evalJs(HELPERS);
   await c.evalJs(STUB);
+  const ledgerSample = JSON.parse(await c.evalJs(`JSON.stringify(window.__SWSTUB.ledger)`));
+  A('回录扫描每位合成学生都有非空待批改批次', ledgerSample.batches.length > 0 && ledgerSample.batches.every(b => b.student && b.subject && b.items.length && b.status === '待批改'));
   console.log('== 1b 写通道打桩 ==', await c.evalJs(`JSON.stringify({mark:typeof CTB.host.mark,regen:typeof CTB.host.regen,pr:typeof CTB.host.pendingResolve,pa:typeof CTB.host.pendingAdd})`), '| confirm 恒 true（配合打桩，真写路径不可达）');
 
   /* ---- 通用：单元素一步 ---- */
   async function step(scope, opts, label, pre) {
-    if (pre) { await c.evalJs(pre); await sleep(260); }
+    if (pre) { await c.evalJs(pre, scope + ' 准备 ' + label); await sleep(260); }
     const mark = c.runtime.length;
-    const status = await c.evalJs(`window.__SWSTEP(${JSON.stringify(opts)})`);
+    const status = await c.evalJs(`window.__SWSTEP(${JSON.stringify(opts)})`, scope + ' 操作 ' + label);
     const st = B(scope);
     if (status === 'gone') { gone++; st.gone++; return status; }
     if (status === 'disabled') { st.skipDis++; return status; }
@@ -471,7 +487,31 @@ window.__SWSTUB = { calls: [], n: 0, dl: 0, confirms: 0, prints: 0 };
   const PRE_PEND_LB = `(async function(){window.__SWCLEAN();CTB.shell.route('pending');await new Promise(function(r){setTimeout(r,180)});var z=document.querySelector('#view [data-zoom]');if(z)z.click();await new Promise(function(r){setTimeout(r,400)});return 1})()`;
   const PRE_PEND_ADD = `(async function(){window.__SWCLEAN();CTB.shell.route('pending');await new Promise(function(r){setTimeout(r,180)});var b=document.getElementById('pdAdd');if(b)b.click();await new Promise(function(r){setTimeout(r,280)});return 1})()`;
   const PRE_RV_CARD = `(async function(){window.__SWCLEAN();try{localStorage.setItem('ctb2.rvSj',JSON.stringify('全部'));localStorage.setItem('ctb2.rvSrc',JSON.stringify('due'));localStorage.setItem('ctb2.rvCap',JSON.stringify(15));}catch(e){}CTB.shell.route('review');await new Promise(function(r){setTimeout(r,200)});/* 不点 #rvSrc（见 prepView 注释） */var j=[].slice.call(document.querySelectorAll('#view #rvSj .chip')).filter(function(e){return (e.textContent||'').trim()==='全部'})[0];if(j)j.click();var b=document.getElementById('rvStart');if(b)b.click();await new Promise(function(r){setTimeout(r,280)});return 1})()`;
-  const PRE_RV_SUM = `(async function(){window.__SWCLEAN();try{localStorage.setItem('ctb2.rvSj',JSON.stringify('全部'));localStorage.setItem('ctb2.rvSrc',JSON.stringify('due'));localStorage.setItem('ctb2.rvCap',JSON.stringify(15));}catch(e){}CTB.shell.route('review');await new Promise(function(r){setTimeout(r,200)});/* 不点 #rvSrc（见 prepView 注释） */var j=[].slice.call(document.querySelectorAll('#view #rvSj .chip')).filter(function(e){return (e.textContent||'').trim()==='全部'})[0];if(j)j.click();var b=document.getElementById('rvStart');if(b)b.click();await new Promise(function(r){setTimeout(r,220)});var g=0;while(CTB.model.session&&!CTB.model.sessionDone()&&g++<90){var rv=document.getElementById('rvReveal');if(rv)rv.click();await new Promise(function(r){setTimeout(r,25)});var gg=document.querySelector('[data-grade="错"]');if(gg)gg.click();await new Promise(function(r){setTimeout(r,40)});}await new Promise(function(r){setTimeout(r,260)});return 1})()`;
+  const PRE_RV_SUM = `(function(){
+    window.__SWCLEAN();
+    localStorage.setItem('ctb2.rvSj',JSON.stringify('全部'));
+    localStorage.setItem('ctb2.rvSrc',JSON.stringify('due'));
+    localStorage.setItem('ctb2.rvCap',JSON.stringify(15));
+    CTB.shell.route('review');
+    /* 翻答案、判分和重绘是同步动作；逐题核对进度，不在单次 CDP 里累积页面定时器等待。 */
+    var j=[].slice.call(document.querySelectorAll('#view #rvSj .chip')).filter(function(e){return (e.textContent||'').trim()==='全部'})[0];
+    if(j)j.click();
+    var b=document.getElementById('rvStart');
+    if(!b||b.disabled)throw new Error('结算屏准备缺少可开始的合成样本');
+    b.click();
+    if(!CTB.model.session||!CTB.model.session.queue.length)throw new Error('结算屏准备没有实际会话');
+    var g=0;
+    while(!CTB.model.sessionDone()&&g++<90){
+      var before=CTB.model.session.idx;
+      var rv=document.getElementById('rvReveal');if(rv)rv.click();
+      var gg=document.querySelector('#view [data-grade="错"]');
+      if(!gg)throw new Error('结算屏准备缺少判分按钮，idx='+before);
+      gg.click();
+      if(!CTB.model.session||CTB.model.session.idx<=before)throw new Error('结算屏准备判分后进度未前进，idx='+before);
+    }
+    if(!CTB.model.sessionDone()||!document.getElementById('rvCommit'))throw new Error('结算屏准备未完成真实判题流程');
+    return g;
+  })()`;
   const PRE_PAPER_COMPOSE = `(async function(){window.__SWCLEAN();CTB.model.student(CTB.__SWKID||CTB.model.state.data[0].name);CTB.model.basketSet(CTB.model.cardsOf().filter(function(x){return CTB.model.canGroup(x.card)}).slice(0,12).map(function(x){return x.kid+'|'+x.card.id}));CTB.shell.route('paper',{reset:true});await new Promise(function(r){setTimeout(r,220)});return 1})()`;
   const PRE_PAPER_PREVIEW = `(async function(){window.__SWCLEAN();CTB.model.student(CTB.__SWKID||CTB.model.state.data[0].name);CTB.model.basketSet(CTB.model.cardsOf().filter(function(x){return CTB.model.canGroup(x.card)}).slice(0,12).map(function(x){return x.kid+'|'+x.card.id}));CTB.shell.route('paper',{reset:true});await new Promise(function(r){setTimeout(r,200)});var b=document.getElementById('pbPrev2')||document.getElementById('ppPrev');if(b&&!b.disabled)b.click();await new Promise(function(r){setTimeout(r,340)});return 1})()`;
   const PRE_PAPER_LEDGER = `(async function(){window.__SWCLEAN();CTB.model.student(CTB.__SWKID||CTB.model.state.data[0].name);CTB.model.basketSet(CTB.model.cardsOf().filter(function(x){return CTB.model.canGroup(x.card)}).slice(0,12).map(function(x){return x.kid+'|'+x.card.id}));CTB.shell.route('paper',{reset:true});await new Promise(function(r){setTimeout(r,200)});var b=document.getElementById('pbLedger2');if(b)b.click();await new Promise(function(r){setTimeout(r,900)});return 1})()`;
@@ -1020,5 +1060,7 @@ window.__SWSTUB = { calls: [], n: 0, dl: 0, confirms: 0, prints: 0 };
       console.log('[兜底] 已重载页面清掉打桩，避免污染后续测试');
     }
   } catch (e2) { console.log('[兜底] 清理失败：' + (e2 && e2.message)); }
+  A('交互穷举完整执行', false, e && e.message);
+  console.log(`RESULT=FAIL 断言=${asserts} 失败=${fails}`);
   process.exit(1);
 });

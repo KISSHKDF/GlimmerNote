@@ -4,12 +4,12 @@
  *
  *   node tests\run.mjs fixture —— **零依赖自检**：只跑与环境无关的子集（不需要已构建的 exe、
  *                                不需要真实题库影像）。**新克隆 / CI / 换机后先跑这个。**
- *   node tests\run.mjs quick   —— 单元+界面回归（要求已构建的壳 exe；库指向真库时最有用）
+ *   node tests\run.mjs quick   —— 合成数据单元+界面回归（要求已构建的壳 exe）
  *   node tests\run.mjs full    —— 重编+带口重启 → 界面回归 → 写路径闭环 → 收尾干净重启
  *
  * 三种模式的分工（2026-10-24 审计后写清，见 docs\路径规范.md 与 DEFECT-REGISTRY D-051）：
  *   fixture  源文件级、纯纯函数、无外部依赖 —— 干净克隆能跑通，exit 0
- *   quick    需要 `src\shell\build.ps1` 产出的 exe（gitignored），且部分门禁校验真实卡影像
+ *   quick    需要 `src\shell\build.ps1` 产出的 exe（gitignored），影像由合成夹具现场生成
  *   full     quick + 重编 + 重启 + 写路径闭环
  * 所以"克隆完直接 quick exit 0"本架构下不成立，这是设计事实，不是缺陷；
  * 新克隆请先跑 fixture，再按 README「新克隆自检」补齐 exe 与库。
@@ -28,7 +28,7 @@ const require = createRequire(import.meta.url);
 /* ★ 2026-10-23 程序与数据分家：测试环境收进 tests\_测试环境.cjs（唯一实现）
      REPO  = 仓库根（找 tests\、src\、VERSION.json）
      TOOLS = REPO\src\tools（业务 .mjs 现在都在这儿，不再散在仓库根）
-     LIB   = 库根（数据源；默认开发机真库，只读；可用 CTB_TEST_LIB 覆盖） */
+     LIB   = 测试库根（默认 fixtures 临时物化；可显式指定临时合成库） */
 const E = require('./_测试环境.cjs');
 const ROOT = E.REPO;
 const mode = process.argv[2] === 'full' ? 'full' : (process.argv[2] === 'fixture' ? 'fixture' : 'quick');
@@ -36,12 +36,8 @@ const t0 = Date.now();
 
 console.log('测试环境：' + E.describe());
 if (E.isFrozen(E.LIB)) console.log('⚠ 库指向真库（冻结区）：本次只跑只读门禁；写盘类测试会自己拒绝执行');
-/* ★ 2026-11-01：落到合成库必须显眼。合成库上"恢复类/证据类"断言天然不可满足
-   （没有本地备份、没有 git 历史）；旧版因为真库路径写死，运行区一搬就**静默**落到这里，
-   于是 quick 常态红、回归也不再对着真库跑。来源判据见 tests\_测试环境.cjs 的 LIB_SOURCE。 */
 if (/fixtures/.test(String(E.LIB_SOURCE || ''))) {
-  console.log('⚠ 库落到仓库自带合成库（来源=' + E.LIB_SOURCE + '）：本轮的恢复/证据类断言只反映合成库形状。');
-  console.log('  要对着真库跑：设 GLIMMERNOTE_PROD 指向运行区根（或 CTB_TEST_LIB 指向 <运行区>\\数据）。');
+  console.log('✔ 使用仓库合成库（来源=' + E.LIB_SOURCE + '）：影像现场生成，备份/恢复用例另建正反样本。');
 }
 
 /* ★ 2026-11-12 新增（审计 T-01）：**断言数对账**。
@@ -453,6 +449,13 @@ if (mode === 'fixture') {
      干净克隆的门禁覆盖从 6 项升到 10 项——原卷台账（含 lost 豁免/box 对位路径）、
      待办证据图、配图台账三条主链路从此有真实回归。 */
   const HERMETIC = [
+    ['neg-test-env-isolation.cjs', '默认合成数据、父子进程库同源、物化与清理归属（临时库）'],
+    ['neg-shell-drawer-owner.cjs', '确认队列替换、面板归属和快捷键隔离（合成内存 DOM）'],
+    ['neg-review-event-integrity.cjs', '跳过/速测身份/跨学生恢复/历史判分与失败重试（合成卡）'],
+    ['neg-workspace-actions.cjs', '题库异步读取与跨学生关联、纸卷刷新、批量回录表单恢复'],
+    ['neg-student-workflows.cjs', '录题归属快照与待办范围隔离（合成 DOM + 内存变异）'],
+    ['neg-transaction-recovery-block.cjs', '恢复失败阻断新写、提交失败保全恢复材料（隔离故障注入）'],
+    ['neg-ingest-write-integrity.cjs', '零卡演练零写、锁内任务幂等与机器输出失败状态（隔离 CLI）'],
     ['repo-hygiene.cjs', '全仓内部痕迹机检（真实化名/内部根名 tracked 0 命中，B-09）'],
     ['neg-v2-smoke.cjs', 'v2 纯函数回归（污染/净化/fig 兜底）'],
     ['neg-review-counts.cjs', '复习计数同池：合成 46/14、121 正常退出、学生隔离与内存源码变异（零库依赖）'],
@@ -892,6 +895,14 @@ const unitTests = [
      · 闭环稽核「已补建卡」须由真实卡片证明
      · 台账保全 / 体检摘要分类 / 录题页「挂到」独立 id / 壳的 CTB_DATA 注入与转义作用域 */
   ['neg-review-requeue-undo.cjs'],   // 复习流重排判定不丢（事件栈 + 撤销只撤最后一次）
+  ['neg-test-env-isolation.cjs'],
+  ['neg-shell-drawer-owner.cjs'],
+  ['neg-review-event-integrity.cjs'],
+  ['neg-workspace-actions.cjs'],
+  ['neg-student-workflows.cjs'],
+  ['neg-transaction-recovery-block.cjs'],
+  ['neg-ingest-write-integrity.cjs'],
+  ['neg-workspace-layout.cjs'],     // 独立合成库服务 + Edge，双主题、三个视口、全部视图
   ['neg-due-counts-converge.cjs'],   // 到期/在册口径统一（唯一真源 + 恒等式 + 差额说明）
   ['neg-tool-convergence.cjs'],      // 工具链收敛（判据单一真源 / 超时杀树 / 空真判据）
   ['neg-lost-verify.cjs'],          // 素材灭失显式豁免（机械复核 + 找回自动解除）
@@ -935,7 +946,7 @@ const unitTests = [
      本用例守三件：① 假阳性必须消掉（描述性红字 / 答案片段红字）；② **真冲突必须仍被抓住**
      （漏判比误报严重得多 —— 那会让错卡悄悄进组卷池）；③ 改卡不许抹掉已裁决的记录
      （修前 `改卡` 无条件重置 teacherConflict ⇒ 卡面写着「✔ 已裁决」、索引却显示未裁决 ⇒ 待办复活）。
- 真库回归只**读**真库（40 张带 teacherConflict 的卡）。 */
+     回归从零合成冲突/已裁决/假阳性与卡面索引分叉。 */
   ['neg-ink-conflict-false-positive.cjs'],
   /* ★ 2026-11-06（收口）：待办「回话分情况」判据 —— 用户每条回话归到哪一类、推出什么判定/处置。
      正例/负例（不该被认成这类的不许被认出来）/枚举合法性/不越权（撤卡·建卡必须留给人）
@@ -950,8 +961,8 @@ const unitTests = [
   ['neg-orig-ledger-backup-page.cjs'],
   ['neg-orig-ledger-hist-import.cjs'],
   ['neg-v1-admit-consumption.cjs'],   // ★ v1 JS 必须真的引用 ADMIT/HEALTH（注入了没人读 = 等于没注入）
-  ['verify-stem-13.cjs'],             // 13 张补出的题干.html 与盲解所据文本等价
-  ['verify-stem-shape.cjs'],          // 全库题干形状（片段/无 BOM/无整篇文档）
+   ['verify-stem-13.cjs'],             // 合成文本矩阵：md→HTML等价、条件/title污染与真实盲解门禁
+   ['verify-stem-shape.cjs'],          // 合成图形矩阵：真实模型净化、v2图形指纹与mtime边界
   ['neg-v2-ui-dash-toast-grid.cjs'],  // ★ v2 界面回归：提示不得堆叠遮挡正文 + 右栏不得挤成一字一行（含阴性自证）
   ['neg-v2-ui-review-bank.cjs'],      // ★ v2 复习流/题库：重复入账、陈旧事件、空态两态分离、判分预告口径（51 断言 + 变异自证）
   ['neg-review-counts.cjs'],          // 真实前端 VM：到期计数同池、正常退出/真实拦截分开说明（零库依赖 + 内存变异）
@@ -1666,6 +1677,11 @@ if (mode === 'full') {
     }
   }
 }
+// 单元测试结束后才补齐桌面用的记录、裁图和整页；缺文件形状对照仍使用原夹具。
+if (path.dirname(E.LIB) === path.resolve(os.tmpdir()) && path.basename(E.LIB).startsWith('gn-synthlib-')) {
+  const desktop = require('./_合成库.cjs').prepareDesktopLibrary(E.LIB);
+  console.log('\n桌面合成前置：' + JSON.stringify(desktop));
+}
 if (mode === 'full') {
   // launch-dev 是 fire-and-forget（spawn 新壳后自身退出），跑完等端口；它没有断言 ⇒ 用 runRaw
   const l = runRaw('launch-dev.cjs');
@@ -1726,7 +1742,7 @@ if (mode === 'full') {
        ① 让"这次 full 到底有没有验写路径"在**汇总输出**里就看得见 —— 不能只在某个子进程的
           输出中间有一行 SKIP，那样等于静默（本仓的老坑：SKIP 不可见 = 假绿）；
        ② 用例自身的准入闸仍有独立判据（它才是最靠近写盘点的那道），两层不冲突。
-     真跑写路径：先把库复制到副本，`set CTB_TEST_LIB=<副本>`，再跑 full。 */
+     默认合成夹具会现场物化影像并完整跑写路径；也可显式指定自建临时合成库。 */
   const wpGate = E.guardWriteTest('e2e-writepath.cjs');
   if (wpGate.skip) {
     console.log('\n[SKIP] e2e-writepath.cjs —— ' + wpGate.reason);
@@ -1747,6 +1763,8 @@ if (mode === 'full') {
   await sleep(1500);
   const p = spawn(path.join(ROOT, 'src', 'app', '拾光小册.exe'), [], { detached: true, stdio: 'ignore' });
   p.unref();
+  // 无调试口也占单实例互斥体；下一轮独占冒烟必须能按登记认领这个测试实例。
+  require('./_开发壳登记.cjs').rememberDevShell(p.pid, E.LIB);
   await sleep(2500);
 }
 /* 真库零写入断言结账：放在最终汇总**之前**，好让违反并进退出码（早退路径由 exit 钩子兜底） */

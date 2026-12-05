@@ -27,8 +27,16 @@ const A = (label, ok, extra = '') => {
   else { fail++; console.log('  [FAIL] ' + label + (extra ? '  → ' + extra : '')); }
 };
 
-const toolPath = path.join(ROOT, 'src', 'tools', '_标记复习.mjs');
+const sourceTool = path.join(ROOT, 'src', 'tools', '_标记复习.mjs');
+const toolsDir = E.allocTempDir('gn-tmp-');
+for (const name of fs.readdirSync(path.dirname(sourceTool)).filter(n => n.endsWith('.mjs'))) fs.copyFileSync(path.join(path.dirname(sourceTool), name), path.join(toolsDir, name));
+const toolPath = path.join(toolsDir, '_标记复习.mjs');
 const TOOL_SRC = fs.readFileSync(toolPath, 'utf8');
+const runIsolated = (args, tmp) => {
+  const r = require('child_process').spawnSync(process.execPath, [toolPath, ...args], { encoding: 'utf8', timeout: 30000,
+    maxBuffer: 64 * 1024 * 1024, env: { ...process.env, CTB_DATA: tmp } });
+  return { code: r.status == null ? 1 : r.status, out: String(r.stdout || ''), err: String(r.stderr || r.error || '') };
+};
 const BLIND_OK = ['已通过', '已修正'];
 
 /* ── 副本库注入：同名学生、排序在前、学科与真索引不同的小索引（复刻现场前提）──
@@ -80,7 +88,7 @@ function main() {
       fs.readdirSync(tmp).findIndex(n => fs.existsSync(path.join(tmp, n, '_索引.json')) && n !== path.basename(injectDir)),
       path.basename(injectDir) + ' subject=' + other);
 
-    const run = args => E.runToolSync('_标记复习.mjs', args, { data: tmp });
+    const run = args => runIsolated(args, tmp);
     const ledgerAt = () => { const p = path.join(tmp, '_组卷台账.json'); return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : { batches: [] }; };
 
     console.log('\n═══ ② 正例：subject+ids 参与选索引 → 用真实编号组卷成功入账（只动副本）═══');
@@ -126,8 +134,8 @@ function main() {
         try {
           fs.writeFileSync(bak, TOOL_SRC, 'utf8');
           fs.writeFileSync(toolPath, mutSrc, 'utf8');
-          const r = E.runToolSync('_标记复习.mjs', ['组卷', '--student', sample.student,
-            '--subject', sample.subject, '--ids', sample.ids.join(','), '--no-repeat-days', '0'], { data: tmp2 });
+           const r = runIsolated(['组卷', '--student', sample.student,
+             '--subject', sample.subject, '--ids', sample.ids.join(','), '--no-repeat-days', '0'], tmp2);
           const errLine = String(r.err || '').split('\n').filter(l => /Error/.test(l))[0] || '';
           A('★ 自证 · 旧行为下同一条命令报「库中不存在编号」（正例的通过确由新选择逻辑带来）',
             r.code !== 0 && /库中不存在编号/.test(r.err || ''),
@@ -140,7 +148,7 @@ function main() {
           try { fs.rmSync(uniq, { recursive: true, force: true }); } catch { }
           try { fs.rmSync(tmp2, { recursive: true, force: true }); } catch { }
         }
-        A('变异源码已还原（不留半截改造）', fs.readFileSync(toolPath, 'utf8') === TOOL_SRC);
+         A('隔离变异已还原且仓库源码未动', fs.readFileSync(toolPath, 'utf8') === TOOL_SRC && fs.readFileSync(sourceTool, 'utf8') === TOOL_SRC);
     }
   } finally {
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { }

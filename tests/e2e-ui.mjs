@@ -18,6 +18,7 @@ function cdpTimeout() { const v = Number(process.env.CTB_CDP_TIMEOUT); return Nu
 const PORT = +(process.env.CTB_CDP_PORT || 9223);
 const BASE = 'http://127.0.0.1:' + PORT;
 import fs from 'fs';
+import E from './_测试环境.cjs';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const dec = u => { try { return decodeURIComponent(u || ''); } catch { return u || ''; } };
 /* ★ 2026-10-23：前端从 <库根>\v2\index.html 搬到 <程序目录>\index.html，
@@ -125,6 +126,19 @@ const S = (name, why) => { skipped++; P('[SKIP]' + name + '  → ' + why); };
     process.exit(2);
   }
 
+  const prerequisites = JSON.parse(await cdp.evalJs(`(function(){
+    var cards=CTB.model.cards||[], groups={};
+    cards.forEach(function(x){if(CTB.model.canGroup(x.card))(groups[x.kid+'|'+x.subject]=groups[x.kid+'|'+x.subject]||[]).push(x.card.id)});
+    return JSON.stringify({cards:cards.length,md:cards.filter(x=>x.card.md).length,img:cards.filter(x=>x.card.img).length,
+      page:cards.filter(x=>x.card.origPage&&x.card.origBox&&x.card.origResolve==='direct').length,
+      practice:Object.values(groups).some(x=>x.length>=2),dataRoot:CTB.host.dataRoot||''});
+  })()`));
+  A('合成前置包含记录、裁图、整页和同学生同科练习组', prerequisites.md > 0 && prerequisites.img > 0 && prerequisites.page > 0 && prerequisites.practice, JSON.stringify(prerequisites));
+  A('桌面写探针仅指向已声明的临时合成库', !!prerequisites.dataRoot && !E.isFrozen(prerequisites.dataRoot) && path.resolve(prerequisites.dataRoot) === path.resolve(E.LIB) && path.resolve(prerequisites.dataRoot).startsWith(path.join(os.tmpdir(), 'gn-')), '临时合成库归属核对');
+  if (!prerequisites.md || !prerequisites.img || !prerequisites.page || !prerequisites.practice || failures) {
+    cdp.close(); P('RESULT=FAIL 断言=' + assertions + ' 失败=' + failures); process.exit(1);
+  }
+
   /* ★ 2026-11-29：自造一条**非派生**的待办样本（跑前造、跑完删）。
      起因：下面两组断言（灯箱办结流 / 证据图全量加载）都**隐式依赖"台账里至少有一条
        带证据图的未办结待办"**；真库待办清零后它们只能 SKIP ⇒ 断言数下降 ⇒
@@ -198,6 +212,7 @@ const S = (name, why) => { skipped++; P('[SKIP]' + name + '  → ' + why); };
   // rc.5：用户状态保护——测试会动篮子/主题/筛选，开局快照、收尾原样恢复
   const lsSnap = await cdp.evalJs(`(function(){var o={};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(/^ctb2\\./.test(k))o[k]=localStorage.getItem(k);}return JSON.stringify(o)})()`);
   A('localStorage 快照就绪', typeof lsSnap === 'string' && lsSnap[0] === '{');
+  await cdp.evalJs(`CTB.model.student('全部');CTB.shell.render()`);
   A('卡片对账：model vs 状态包一致', await cdp.evalJs(`(function(){var n=0;CTB.model.state.data.forEach(function(k){k.subjects.forEach(function(s){n+=s.items.length})});return CTB.model.cards.length===n})()`));
   const nCards = await cdp.evalJs(`CTB.model.cards.length`);
   P('[i] 卡片总数 = ' + nCards);
@@ -438,12 +453,13 @@ const S = (name, why) => { skipped++; P('[SKIP]' + name + '  → ' + why); };
     out.boxShown=!b.hidden;
     out.box=[parseFloat(b.style.left||'0'),parseFloat(b.style.top||'0'),parseFloat(b.style.width||'0'),parseFloat(b.style.height||'0')];
     out.img=[g('lbImg').naturalWidth,g('lbImg').naturalHeight];
-    var tf=(w.style.transform||'').match(/translate\\(([-\\d.]+)px,\\s*([-\\d.]+)px\\) scale\\(([-\\d.]+)\\)/);
-    out.tf=tf?[+tf[1],+tf[2],+tf[3]]:null;
+    var matrix=new DOMMatrixReadOnly(getComputedStyle(w).transform);
+    var tf=[matrix.e,matrix.f,matrix.a];
+    out.tf=tf;
     var r0=st.getBoundingClientRect();
-    if(tf){var cx=out.box[0]+out.box[2]/2,cy=out.box[1]+out.box[3]/2;
-      out.center=[r0.left+ +tf[1]+cx*+tf[3], r0.top+ +tf[2]+cy*+tf[3]];
-      out.view=[r0.left,r0.top,r0.right,r0.bottom];}
+    var rb=b.getBoundingClientRect();
+    out.center=[rb.left+rb.width/2,rb.top+rb.height/2];
+    out.view=[r0.left,r0.top,r0.right,r0.bottom];
     CTB.shell.closeLightbox();
     return JSON.stringify(out);
   })()`));
@@ -688,4 +704,4 @@ const S = (name, why) => { skipped++; P('[SKIP]' + name + '  → ' + why); };
   P('RESULT=' + (failures ? 'FAIL(' + failures + ')' : 'PASS') + ' 断言=' + assertions + (skipped ? ' 跳过=' + skipped : '') + '（本行数字即权威计数，CHANGELOG 抄这里）');
   fs.writeFileSync(path.join(ROOT, 'tests', 'out', 'e2e-ui.log'), out.join('\r\n'), 'utf8');
   process.exit(failures ? 1 : 0);
-})().catch(e => { P('[EXC] ' + (e && e.stack || e)); fs.writeFileSync(path.join(ROOT, 'tests', 'out', 'e2e-ui.log'), out.join('\r\n'), 'utf8'); process.exit(3); });
+})().catch(e => { P('[EXC] ' + (e && e.stack || e)); P('RESULT=FAIL 断言=' + assertions + ' 失败=' + (failures + 1)); fs.writeFileSync(path.join(ROOT, 'tests', 'out', 'e2e-ui.log'), out.join('\r\n'), 'utf8'); process.exit(3); });

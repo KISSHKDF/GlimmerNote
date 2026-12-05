@@ -29,7 +29,8 @@
            那个锚点一旦消失，用例会在"变异锚点不是唯一命中"处**崩**（而不是判红）⇒ 门禁失去牙齿。
            ⇒ 结论：**别把这一行删掉，也别把它写成别的形状**（要改判据口径请改 model.js 的 dueBuckets）。 */
     const dueB = M.dueBuckets(cards);
-    const open = M.pendingOpen();
+    const open = M.pendingInScope();
+    const heat = M.heatValues(cards);
     const due = pool.due.length;
     const overdueMax = dueB.overdueMax;
     let toDo = 0, mastered = 0, arch = 0, unrev = 0;
@@ -50,22 +51,22 @@
     ];
 
     el.innerHTML =
-      '<div class="row" style="margin-bottom:16px">' +
-      '<div style="font-size:21px;font-weight:800">' + bucket() + '，' + (M.isAll() ? (M.students().length ? M.students().length + ' 个孩子' : '还没有学生') : U.esc(M.student())) + '</div>' +
-      '<div class="muted small">' + U.today() + ' 周' + '日一二三四五六'[new Date().getDay()] + ' · 全库 <b class="num">' + M.cards.length + '</b> 题（当前范围 <b class="num">' + cards.length + '</b>）</div>' +
-      '<div class="tb-sp"></div>' +
-      /* ★ 2026-10-23（用户实测 BUG#1）：空库时把「新建学生」摆在最显眼处 ——
-         新用户进门第一件事就是建孩子，之前这个入口压根不存在（只能手工建目录写索引）。 */
-      (M.students().length ? '' : '<button class="btn primary" data-a="newStu">＋ 新建学生</button>') +
-      (due ? '<button class="btn primary" data-a="revDue">🔁 开始今日复习（到期 ' + due + '）</button>' : '<button class="btn primary" data-a="revPick">🔁 进入复习流</button>') +
-      '<button class="btn" data-a="paper">🧾 组一张重做卷</button>' +
-      '</div>' +
+      '<section class="today-hero" aria-label="今日学习">' +
+      '<div class="today-copy"><div class="today-date">' + U.today() + ' · 星期' + '日一二三四五六'[new Date().getDay()] + '</div>' +
+      '<h1>' + bucket() + '，' + (M.isAll() ? (M.students().length ? '从一道错题开始' : '欢迎来到拾光小册') : U.esc(M.student())) + '</h1>' +
+      '<p>' + (!M.students().length ? '先为孩子建一个小册，再把散落的错题收进来。' : !cards.length ? '这个范围还没有题。录入第一张照片，就能开始整理与复习。' : due ? '有 ' + due + ' 道题到了建议复习日。先自己重做，再翻开答案核对。' : '今天没有到期题。可以复习未练的题，或把新错题收进来。') + '</p></div>' +
+      '<div class="today-actions">' +
+      (!M.students().length ? '<button class="btn primary" data-a="newStu">＋ 新建学生</button>' :
+        !cards.length ? '<button class="btn primary" data-a="ingest">📥 录入第一道题</button>' :
+          due ? '<button class="btn primary" data-a="revDue">开始今日复习（到期 ' + due + '） →</button>' : '<button class="btn primary" data-a="revPick">进入复习流 →</button>') +
+      (M.students().length && cards.length ? '<div class="today-secondary"><button class="btn ghost sm" data-a="ingest">录入新错题</button><button class="btn ghost sm" data-a="paper">组卷打印</button></div>' : '') +
+      '</div></section>' +
 
-      '<div class="grid g4" style="margin-bottom:16px">' +
+      '<div class="grid g4 today-kpis">' +
       kpi(0, '📚', '在册错题', dueB.inBook, '另有已归档 ' + arch + ' 题') +
       kpi(1, '🔁', '到期待复习', due, overdueMax ? '最长逾期 ' + overdueMax + ' 天' +
         (dueB.dueMastered ? '；另有 ' + dueB.dueMastered + ' 题已掌握但建议日未清' : '') +
-        (dueB.duePending ? '；' + dueB.duePending + ' 题在等批改' : '') : 'nextDue 仅为建议日') +
+        (dueB.duePending ? '；' + dueB.duePending + ' 题在等批改' : '') : '建议复习日仅供参考') +
       kpi(2, '📋', '未办结待办', open.length, '错因口述类 ' + noCause + ' 条') +
       kpi(3, '✅', '已掌握', mastered, '连对 2 次才算（防蒙对）') +
       '</div>' +
@@ -88,30 +89,30 @@
       '<button class="btn sm" data-a="pend">☰ 工作台（共 ' + open.length + '）</button></span></div>' +
       (top.length ? top.map(pendRow).join('') : '<div class="empty ready"><div class="e-ic">🎉</div><b>待办清零了</b>' +
         '<div class="e-sub">没有挂起的疑问。刚拿不准的题当场记进台账，回头一条都不会漏。</div>' +
-        '<div class="e-act"><button class="btn primary sm" data-a="paper">🧾 去组一张重做卷</button>' +
+         '<div class="e-act"><button class="btn sm" data-a="paper">🧾 去组一张重做卷</button>' +
         '<button class="btn sm" data-a="pend">📋 看看台账</button></div></div>') +
       '</div>' +
 
-      '<div class="card"><div class="card-h"><b>🎯 复习面板</b><span class="hint">不排期不强制（a2）</span></div>' +
+      '<div class="card"><div class="card-h"><b>🎯 复习进度</b><span class="hint">按自己的节奏来</span></div>' +
       '<div class="stack" style="gap:12px">' +
       meterRow('未复习', unrev, dueB.inBook, 'var(--brand)') +
       meterRow('复习中·待批改', toDo, dueB.inBook, 'var(--warn)') +
       meterRow('已掌握', mastered, dueB.inBook, 'var(--ok)') +
       '</div><div class="row" style="margin-top:16px">' +
-      (due ? '<button class="btn primary sm" data-a="revDue">只练到期（' + due + '）</button>' : '') +
+      (due ? '<button class="btn sm" data-a="revDue">只练到期（' + due + '）</button>' : '') +
       '<button class="btn sm" data-a="revPick">自选范围复习</button>' +
       (toDo ? '<span class="small muted">' + toDo + ' 题在组卷池等批改 → <a data-a="paper">去回录</a></span>' : '') +
       '</div></div></div>' +
 
-      '<div class="grid g-21">' +
+      '<div class="grid g-21 today-insights">' +
       '<div class="card"><div class="card-h"><b>🗓 学习热力</b><span class="hint">入册/复习均计活跃</span>' +
       '<span class="card-act">' +
       '<span class="seg sm" id="hmSeg">' +
       [[12, '近 12 周'], [26, '近 26 周'], [0, '近一年']].map(([w, t]) =>
         '<button data-w="' + w + '"' + (heatWeeks === w ? ' class="on"' : '') + '>' + t + '</button>').join('') +
       '</span>' +
-      '<span class="small muted">🔥 连续 <b class="num">' + streakNow() + '</b> 天</span></span></div>' +
-      CTB.chart.heatmap(M.heat, { weeks: heatWeeks, streak: streakNow(), rangeLabel: heatWeeks === 0 ? '近一年' : ('近 ' + heatWeeks + ' 周') }) + '</div>' +
+      '<span class="small muted">🔥 连续 <b class="num">' + streakNow(heat) + '</b> 天</span></span></div>' +
+      CTB.chart.heatmap(heat, { weeks: heatWeeks, streak: streakNow(heat), rangeLabel: heatWeeks === 0 ? '近一年' : ('近 ' + heatWeeks + ' 周') }) + '</div>' +
       '<div class="card"><div class="card-h"><b>📊 学科盘面</b><span class="hint">掌握数 / 在册数</span>' +
       '<span class="card-act"><button class="btn sm ghost" data-a="stats">更多分析 →</button></span></div>' +
       subjBars(cards) + '</div></div>';
@@ -122,7 +123,7 @@
          "'pick' 的语义" = 没有到期题时让用户从**全部未复习**里选 ⇒ 正确题源是 'all'。
          （review 侧也已加未知题源兜底，两处都改是为了"语义正确 + 纵深防御"。） */
       revDue: () => S.route('review', { queue: 'due' }), revPick: () => S.route('review', { queue: 'all' }),
-      paper: () => S.route('paper'), pend: () => S.route('pending'), stats: () => S.route('stats'),
+      paper: () => S.route('paper'), pend: () => S.route('pending'), stats: () => S.route('stats'), ingest: () => S.route('ingest'),
       /* ⚠ 2026-12-01（C3-1）：`addPend` 此前在本表里但模板里没有使用点 ⇒ 死动作。
          现在模板里有了「＋ 记一条」按钮（见上方「今日待办」卡头），这个键**真正接上了线**。
          语义 = 跳到待办工作台并**直接打开「＋ 记一条新待办」表单**（pending.js 的 anchor:'new' 分支）。 */
@@ -142,7 +143,7 @@
       const side = card && card.querySelector('.hm-side');
       /* 只换图表本身，不整页重绘：重绘会把滚动位置和焦点一起丢掉 */
       const tmp = document.createElement('div');
-      tmp.innerHTML = CTB.chart.heatmap(M.heat, { weeks: heatWeeks, streak: streakNow(), rangeLabel: heatWeeks === 0 ? '近一年' : ('近 ' + heatWeeks + ' 周') });
+      tmp.innerHTML = CTB.chart.heatmap(heat, { weeks: heatWeeks, streak: streakNow(heat), rangeLabel: heatWeeks === 0 ? '近一年' : ('近 ' + heatWeeks + ' 周') });
       if (wrap && wrap.parentNode) wrap.parentNode.replaceChild(tmp.querySelector('.hm-wrap'), wrap);
       if (side && side.parentNode) side.parentNode.replaceChild(tmp.querySelector('.hm-side'), side);
     });
@@ -174,15 +175,15 @@
   const stale = p => U.diffDays(p.raisedAt || U.today(), U.today());  function kpi(k, ic, label, n, sub) {
     /* n=0 的卡降权：4 张卡里 3 张是 0，却和「201 在册」一样黑一样粗 ⇒ 眼睛分不出哪张是空的。
        0 不是坏消息，只是「还没开始」，所以只降字重与颜色，不做红/警示色。 */
-    return '<div class="card kpi hover' + (n ? '' : ' zero') + '" data-k="' + k + '"><span class="kpi-ic">' + ic + '</span>' +
-      '<span class="kpi-n num">' + n + '</span><span class="kpi-l">' + label + '</span><span class="kpi-x">' + U.esc(sub) + '</span></div>';
+    return '<button class="card kpi hover' + (n ? '' : ' zero') + '" data-k="' + k + '" aria-label="' + label + ' ' + n + (k === 2 ? ' 条' : ' 题') + '，查看详情"><span class="kpi-ic" aria-hidden="true">' + ic + '</span>' +
+      '<span class="kpi-n num">' + n + '</span><span class="kpi-l">' + label + '</span><span class="kpi-x">' + U.esc(sub) + '</span></button>';
   }
   function meterRow(name, n, total, color) {
     return '<div class="meter"><span style="min-width:120px" class="small">' + name + '</span>' +
       '<div class="pbar"><i style="width:' + U.pct(n, total) + '%;background:' + color + '"></i></div><span class="mv">' + n + '</span></div>';
   }
-  function streakNow() {
-    const v = M.heat || {}; let n = 0, d = new Date();
+  function streakNow(heat) {
+    const v = heat || {}; let n = 0, d = new Date();
     if (!v[U.dstr(d)]) d.setDate(d.getDate() - 1);
     for (;;) { if (!v[U.dstr(d)] || n > 400) break; n++; d.setDate(d.getDate() - 1); }
     return n;

@@ -60,8 +60,11 @@ function loadModel(student) {
 }
 
 /* ★ 2026-10-24 B-09：孩子名与卡号不再写死真实数据，从库状态动态取（①/①b 共用）。
-   前置：至少 2 个孩子、第一名孩子至少 5 张卡、第二名至少 2 张（真实库满足；不足则响亮报错，不静默跳过）。 */
-const KID1 = state.data[0].name, KID2 = state.data[1] && state.data[1].name;
+   按卡数选第一名，不依赖状态生成器的索引发现顺序；不足仍响亮报错，不静默跳过。 */
+const kidsByCount = state.data.slice().sort((a, b) =>
+  b.subjects.reduce((n, s) => n + (s.items || []).length, 0) -
+  a.subjects.reduce((n, s) => n + (s.items || []).length, 0));
+const KID1 = kidsByCount[0] && kidsByCount[0].name, KID2 = kidsByCount[1] && kidsByCount[1].name;
 if (!KID2) throw new Error('本测试需要库里至少 2 个孩子（当前：' + JSON.stringify(state.data.map(k => k.name)) + '）');
 const idsOf = kid => state.data.find(k => k.name === kid).subjects.flatMap(s => s.items || []).map(c => c.id);
 const ids1 = idsOf(KID1);
@@ -246,9 +249,17 @@ function loadPaperEngine() {
 /* 全库卡片索引（⑥ 的 lookup / ⑦ 的 M.cards 都吃这一份） */
 const ALL_CARDS = {};
 for (const x of (state.data || [])) for (const sub of (x.subjects || [])) for (const c of (sub.items || [])) ALL_CARDS[c.id] = c;
-/* 真实批次（不写死批次号：台账会随使用变化，写死就变"数据漂移即红"的假红线）。
-   选**题数最多**的那一批——它最能暴露"题序错位/吞题"这类问题。 */
-const BIG_BATCH = (ledger.batches || []).slice().sort((a, b) => (b.items || []).length - (a.items || []).length)[0];
+/* ⑥/⑦/⑨ 固定五题合成批次：题序/缺卡护栏需要 ≥3 题，不让台账规模决定覆盖面。
+   同一批卡同时喂给 lookup 与真实 paper.js，复原时仍须取回原对象引用。 */
+const BIG_CARDS = Array.from({ length: 5 }, (_, i) => ({
+  key: '合成学生|T' + (9001 + i), kid: '合成学生', subject: '数学',
+  card: { id: 'T' + (9001 + i), question: '计算 ' + (i + 1) + ' + 1。', answer: String(i + 2) },
+}));
+for (const x of BIG_CARDS) ALL_CARDS[x.card.id] = x.card;
+const BIG_BATCH = {
+  paperId: 'P20990101-01', date: '2099-01-01', student: '合成学生', subject: '数学',
+  title: '合成题序恢复卷', items: BIG_CARDS.map(x => x.card.id), results: {}, status: '待批改',
+};
 
 /* ════════ ⑥ 回录批改每行必须带「卷面题号」（2026-10-24 用户要求） ════════
  * 用户原话：「录入错题成绩时，没有题目编号，建议加上」。
@@ -259,7 +270,7 @@ console.log('\n═══ ⑥ 回录批改行带卷面题号 ═══');
 {
   const { V } = loadPaperEngine();
   A('前置：paper.js 暴露纯函数 V.gradeRows（门禁能直接断言，不必读正则）', typeof V.gradeRows === 'function');
-  A('前置（样本）：库里有真实批次可测（台账非空）', !!BIG_BATCH && (BIG_BATCH.items || []).length >= 3,
+  A('前置（样本）：合成批次至少 3 题（稳定覆盖题序与缺卡）', !!BIG_BATCH && (BIG_BATCH.items || []).length >= 3,
     BIG_BATCH ? BIG_BATCH.paperId + ' ' + BIG_BATCH.items.length + ' 题' : '台账空');
 
   const items = BIG_BATCH.items.slice(0, 5);
@@ -329,12 +340,13 @@ console.log('\n═══ ⑦ 台账能找回当初那张卷 ═══');
   /* 真卡灌进沙箱的 model（V.batchToSheet 走 M.cards.find） */
   for (const kid of (state.data || [])) for (const sub of (kid.subjects || [])) for (const c of (sub.items || []))
     M.cards.push({ key: kid.name + '|' + c.id, kid: kid.name, subject: sub.name, card: c });
+  M.cards.push(...BIG_CARDS);
 
   A('前置：暴露纯函数 V.batchToSheet / V.ledgerRow（门禁可直接断言）',
     typeof V.batchToSheet === 'function' && typeof V.ledgerRow === 'function');
 
   const real = BIG_BATCH;
-  A('前置（样本）：拿到真实批次（' + (real ? real.paperId : '无') + '）', !!real && (real.items || []).length > 0);
+  A('前置（样本）：拿到合成批次（' + (real ? real.paperId : '无') + '）', !!real && (real.items || []).length > 0);
   const s = V.batchToSheet(real);
   A('真批次能复原出卷面对象', !!s && Array.isArray(s.refs), real.paperId);
   A('★ 题序逐题等于台账 items（错一位整套卷就对不上号）',

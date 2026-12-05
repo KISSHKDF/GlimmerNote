@@ -37,6 +37,10 @@ const idxPaths = E.findIndexes(LIB).map(f => lib(f));
 const pool = [];
 for (const p of idxPaths) {
   const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+  /* 临时合成库中明确造出两族，保证聚类输入有可改善的相邻对，不依赖活库考点分布。 */
+  const math = Array.isArray(j.items) && j.subject === '数学' ? j.items : ((j.subjects || {}).数学 || {}).items || [];
+  math.forEach((it, i) => { it.kpoints = [i < Math.ceil(math.length / 2) ? '合成考点甲' : '合成考点乙']; it.causeCode = i < Math.ceil(math.length / 2) ? 'K01' : 'S01'; });
+  if (math.length) fs.writeFileSync(p, JSON.stringify(j, null, 2) + '\n');
   /* ⚠ 卡号跨学生会撞号（学生A M0032 与 学生B M0032 并存，教训 L-334/L-339）——
      所以键必须带学生，不能只用 id。 */
   const push = (it, subject) => pool.push({ stu: j.student, key: j.student + '|' + it.id, id: it.id, subject, code: it.causeCode || it.causeLayer || '', kps: Array.isArray(it.kpoints) ? it.kpoints : [], src: it.answerSource || '', ok: okSrc(it) && okBlind(it) });

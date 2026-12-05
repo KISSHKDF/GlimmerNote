@@ -39,6 +39,7 @@ import path from 'path';
    ⇒ 派生时用新判据复核：红字与采用答案**其实不冲突** ⇒ 不派生。
    ⚠ 只用于"不再派生"（少派一条），**绝不用于改索引**——索引是事实真源，要改只能走裁决动作。 */
 import { isRealInkConflict } from './_红字冲突.mjs';
+import { indexFiles, MAX_DEPTH_2 } from './_题库发现.mjs';
 
 /** 与 `_标记复习.mjs::teacherConflictOpen` 同口径：有冲突对象且没有 resolvedAt ⇒ 未裁决 */
 const openConflict = it => !!(it && it.teacherConflict && typeof it.teacherConflict === 'object' && !it.teacherConflict.resolvedAt);
@@ -121,18 +122,16 @@ function xcId(student, cardId) {
 export function deriveConflictTodos(ROOT) {
   const out = [];
   const base = ROOT;
-  let ents;
-  try { ents = fs.readdirSync(base, { withFileTypes: true }); } catch { return out; }
-  for (const stu of ents) {
-    if (!stu.isDirectory()) continue;
-    if (stu.name.startsWith('_') || stu.name.startsWith('.')) continue;
-    const stuDir = path.join(base, stu.name);
+  let indexes;
+  try { indexes = indexFiles(base, [], MAX_DEPTH_2).sort(); } catch { return out; }
+  for (const idxPath of indexes) {
+    const stuDirRel = path.relative(base, path.dirname(idxPath));
     /* 两种索引形态与 生成状态.mjs::cardsOf 同口径（多学科 / 单学科） */
-    const idxPath = path.join(stuDir, '_索引.json');
     let idx;
     try { idx = JSON.parse(fs.readFileSync(idxPath, 'utf8').replace(/^\uFEFF/, '')); } catch { continue; }
     const multi = idx.subjects && typeof idx.subjects === 'object' && !Array.isArray(idx.subjects);
-    const subjectNames = multi ? Object.keys(idx.subjects) : [idx.subject || stu.name];
+    const student = idx.student || path.basename(path.dirname(idxPath));
+    const subjectNames = multi ? Object.keys(idx.subjects) : [idx.subject || path.basename(path.dirname(idxPath))];
     for (const sn of subjectNames) {
       const items = multi ? ((idx.subjects[sn] || {}).items || []) : (idx.items || []);
       for (const it of items) {
@@ -140,16 +139,16 @@ export function deriveConflictTodos(ROOT) {
         const tc = it.teacherConflict;
         /* ★ 2026-11-29：卡面已裁决（索引被整体覆盖过）⇒ 不再派生。
            否则用户会看到一条"早就裁过、却又冒出来、而且没有裁决入口"的待办（实测 6 条）。 */
-        if (cardFaceRuled(base, stu.name, sn, String(it.dir || it.id || ''))) continue;
+        if (cardFaceRuled(base, stuDirRel, sn, String(it.dir || it.id || ''))) continue;
         /* ★ 2026-11-29：用**当前**判据复核 —— 卡上的冲突是入库那一刻的快照，
            而当时的判据（纯字面不等）把"红笔划了一道线""红字是答案片段"也当成了冲突。
            ⇒ 存量假阳性若照派，待办工作台仍是那 10 条噪音（用户报障的原始形态）。 */
         if (!isRealInkConflict(it)) continue;
-        const imgRel = cardImageRel(base, stu.name, sn, String(it.dir || it.id || ''));
+        const imgRel = cardImageRel(base, stuDirRel, sn, String(it.dir || it.id || ''));
         const where = (it.source || '').slice(0, 40);
         out.push({
-          id: xcId(idx.student || stu.name, it.id),
-          student: idx.student || stu.name,
+          id: xcId(student, it.id),
+          student,
           subject: sn || '',
           cardId: it.id,
           kind: '红字异议',
@@ -159,7 +158,7 @@ export function deriveConflictTodos(ROOT) {
           detail: '红字：' + String(tc.teacher || '').slice(0, 120) +
             '　采用答案：' + String(tc.adopted || '').slice(0, 120) +
             (tc.note ? '　入库时的说明：' + String(tc.note).slice(0, 160) : '') +
-            '　—— 裁决：node _标记复习.mjs 异议裁决 --student ' + (idx.student || stu.name) +
+            '　—— 裁决：node _标记复习.mjs 异议裁决 --student ' + student +
             ' --ids ' + it.id + ' --as 官方答案|红字参考 --note "依据"',
           source: '红字与采用答案不一致（自动推进，裁决后自动消失）',
           raisedAt: String(tc.at || '') || null,

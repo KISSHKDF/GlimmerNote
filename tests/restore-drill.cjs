@@ -1,159 +1,164 @@
 #!/usr/bin/env node
 /**
- * 错题本 · 恢复能力演练（2026-10-12 建，挂进 tests\run.mjs）
- *
- * 为什么需要这条（审计发现，最高危的缺口）：
- *   `tests\safe-write.test.mjs` 只验"备份目录里出现了文件"，**从不验"能把备份还原回去"**。
- *   全库 grep `restore|git checkout|回滚` 在 tests 下 0 命中 —— 恢复能力**从未被演练过**。
- *   于是"有备份"和"出事能救回来"之间隔着一整层未验证的假设。
- *
- * 这条测试做什么（全程在临时目录，**不碰任何真源**）：
- *   ① 备份存在性：每个真源的 `_备份-真源\` 至少有一份（无备份的列出来供人决策）
- *   ② ★ 真实恢复演练：造一个临时"真源" → 走 `writeJsonAtomic(backup:true)` 产生备份
- *      → 破坏当前文件 → 调**真实**的 `_快照.mjs --restore` 恢复 → 断言内容与破坏前一致
- *   ③ ★ 恢复的安全网：故意恢复一份**形状错误**的 JSON → 断言被形状守卫拒绝并自动退回
- *   ④ 未知参数必须 exit 2（防"手滑参数 → 意料之外的提交"，这是真实发生过的事故）
- *
- * 断言只依赖不变量（恢复后内容逐字节相等），不写死数据条数。
+ * 恢复能力演练：从零构造合成真源，走真实安全写与快照恢复。
+ * 覆盖本地备份、git 历史、无恢复点、形状损坏与未知参数；不读取用户库。
+ * 所有演练目录均登记到测试环境，正常退出和异常退出都会安全清理。
  */
+'use strict';
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
-
-const ROOT = path.resolve(__dirname, '..');
-/* ★ 2026-10-23 程序与数据分家：数据在库根（LIB），工具在 src\tools（TOOLS）。 */
+const { pathToFileURL } = require('url');
 const E = require('./_测试环境.cjs');
+
 let fails = 0, oks = 0;
-const A = (label, cond, detail) => {
+const A = (label, cond, detail = '') => {
   if (cond) { oks++; console.log('  [OK]  ' + label + (detail ? '  → ' + detail : '')); }
-  else { fails++; console.log('  [FAIL] ' + label + '  → ' + detail); }
+  else { fails++; console.log('  [FAIL] ' + label + (detail ? '  → ' + detail : '')); }
 };
-const sha = f => { try { return crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex').slice(0, 16); } catch { return null; } };
-const shaOfStr = s => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
+const sha = f => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+const output = r => String(r.stdout || '') + String(r.stderr || '') + (r.error ? '\n' + r.error.message : '');
+const sandbox = E.allocTempDir('ctb-restore-drill-');
+const mini = path.join(sandbox, 'repo');
+fs.mkdirSync(mini);
+const env = { ...process.env, CTB_DATA: mini, CTB_TXN_DIR: path.join(sandbox, '_txn'), GIT_CONFIG_NOSYSTEM: '1' };
+delete env.CTB_LOCK_TOKEN;
+// 外层 git 环境不能把这份隔离仓库的写入重定向到调用者的仓库。
+for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) delete env[k];
+const runG = (...args) => {
+  const r = spawnSync('git', ['-C', mini, ...args], { encoding: 'utf8', env, windowsHide: true });
+  if (r.status !== 0) throw new Error('演练 git ' + args.join(' ') + '：' + output(r));
+  return String(r.stdout || '').trim();
+};
+const runSnap = (...args) => spawnSync(process.execPath, [E.tool('_快照.mjs'), ...args], {
+  encoding: 'utf8', cwd: mini, env, windowsHide: true, timeout: 30000, maxBuffer: 16e6,
+});
+const commit = message => { runG('add', '-A'); runG('commit', '-q', '-m', 'data: ' + message); };
+const history = rel => runG('log', '--format=%H', '--', rel).split(/\r?\n/).filter(Boolean);
+const backups = file => {
+  const dir = path.join(path.dirname(file), '_备份-真源');
+  const key = path.basename(file).replace(/\.json$/, '') + '-';
+  return fs.existsSync(dir) ? fs.readdirSync(dir).filter(n => n.startsWith(key)).map(n => path.join(dir, n)) : [];
+};
 
-/* ─────────── ① 真源备份覆盖普查（只读）─────────── */
-console.log('═══ ① 真源备份存在性普查 ═══');
-const SOURCES = [
-  '_组卷台账.json', '_待确认.json', '_配图台账.json', '_原卷台账.json',
-  /* ★ 2026-11-03（task-13）：`_原图台账.json` 是①真源，却**既不在本表、也没有 `_备份-真源\` 副本**
-     （`saveLedger` 原先写死 `{ backup: false }`，一字解释都没有）。它丢不掉的只有对象本身
-     （内容寻址：扫 `_原图\` 就能把文件复原），丢得掉的是 `sources` / `names` —— 而"路径 → 哪个对象"
-     正是 `_原图寻址.mjs` 兜底寻址的另一半（真库实测 460 条卡靠它）。登记进本表，让它被同一套判据盯着。
-     注：判据仍是"本地备份 N 份 **或** git 历史 M 个提交"，所以本行在真库上靠 git 就是绿的；
-     本地副本要等下一次真写入才出现（见 `docs\原图保全.md` §三·补二）。 */
-  '_原图台账.json',
-  /* ★ 2026-11-03（批次 4）：`_修订\` 是「正式写入入口」（`_待确认.mjs 采用`）的落点 ——
-     ①真源（`docs\过程文件规范.md §七`），内容 = 被采纳的修订正文，**只增不改**。
-     放进本表 = 它必须像别的真源一样"本地备份 N 份 **或** git 历史 M 个提交"。 */
-  '_修订',
-  '_盲解双路.json', '_笔形台账.json', '_撤卡留档',
-  ...E.findIndexes(),   /* ★ 2026-10-24 B-09：索引动态发现（原写死真实库的两个路径） */
-];
-const notRecoverable = [];
-/* ★ 2026-10-23：git 历史要查**库所在的那个仓库**，不是开发区仓库。
-   起因：`_撤卡留档` 在冻结区旧库（自身是 git 仓库）里有 3 个提交，
-   但测试原先 `git -C ROOT`（ROOT=开发区）查 → 0 个 ⇒ 误报"不可恢复"。
-   现在先问库根属于哪个 git 仓库，查不到就只认本地备份（新库可能还没 init git）。 */
-let gitTop = null;
-try {
-  const r = spawnSync('git', ['-C', E.LIB, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
-  if (r.status === 0) gitTop = String(r.stdout || '').trim() || null;
-} catch { }
-console.log('  库所在 git 仓库：' + (gitTop || '（无，只认本地备份）'));
-for (const rel of SOURCES) {
-  const abs = path.join(E.LIB, rel);
-  let isDir = false;
-  try { isDir = fs.statSync(abs).isDirectory(); } catch { }
-  if (!fs.existsSync(abs)) { console.log('  [跳过] 不存在：' + rel); continue; }
+(async () => {
+  const { writeJsonAtomic } = await import(pathToFileURL(E.tool('_安全写.mjs')).href);
+  console.log('═══ ① 合成真源的恢复点覆盖：真实写前备份 + 隔离 git ═══');
+  runG('init', '-q');
+  runG('config', 'user.email', 'restore-drill@example.invalid');
+  runG('config', 'user.name', 'restore-drill');
+  runG('config', 'core.autocrlf', 'false');
+  runG('config', 'commit.gpgsign', 'false');
+  runG('config', 'core.hooksPath', path.join(sandbox, 'no-hooks'));
+  A('隔离仓库根确为本次临时库', path.resolve(runG('rev-parse', '--show-toplevel')) === mini);
 
-  // ① 本地备份（写前产生；从未被写过的文件自然没有）
-  const dir = isDir ? abs : path.join(path.dirname(abs), '_备份-真源');
-  const key = path.basename(abs).replace(/\.json$/, '');
-  const localHits = (fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.startsWith(key)) : []).length;
+  const sources = [
+    ['_组卷台账.json', { batches: [{ id: 'P-TEST-01', title: '合成演练卷' }] }],
+    ['_待确认.json', { items: [{ id: 'T-TEST-01', status: '未确认' }] }],
+    ['_配图台账.json', { cards: { '测试生|数学|M9001': { figure: '合成图' } } }],
+    ['_原卷台账.json', { cards: { '测试生|数学|M9001': { page: '合成页' } } }],
+    ['_原图台账.json', { objects: { ['0'.repeat(64)]: { names: ['合成原图'] } } }],
+    ['_盲解双路.json', { lanes: { '测试生|数学|M9001': { a: '1', b: '1' } } }],
+    ['_笔形台账.json', { items: [{ id: 'M9001', ink: '合成批注' }] }],
+    ['测试生/_索引.json', { student: '测试生', subjects: { 数学: { items: [{ id: 'M9001', answer: '1' }] } } }],
+  ];
+  for (const [rel, obj] of sources) {
+    const abs = path.join(mini, rel);
+    writeJsonAtomic(abs, { ...obj, note: '写前合成版本' });
+    const before = fs.readFileSync(abs);
+    writeJsonAtomic(abs, { ...obj, note: '写后合成版本' }, { backup: true });
+    A('写前副本逐字节保全 · ' + rel,
+      backups(abs).some(f => fs.readFileSync(f).equals(before)), '真实 writeJsonAtomic(backup:true)');
+  }
+  for (const dir of ['_修订', '_撤卡留档']) {
+    fs.mkdirSync(path.join(mini, dir));
+    fs.writeFileSync(path.join(mini, dir, '演练记录.md'), '# 合成留档\n\n本记录仅供恢复演练。\n', 'utf8');
+  }
+  commit('合成真源恢复基线');
+  const sourcePaths = [...sources.map(([rel]) => rel), '_修订', '_撤卡留档'];
+  for (const rel of sourcePaths) {
+    const abs = path.join(mini, rel);
+    const local = fs.statSync(abs).isFile() ? backups(abs).length : 0;
+    const git = history(rel).length;
+    A('可恢复 · ' + rel, local > 0 || git > 0, '本地备份 ' + local + ' 份 / git 历史 ' + git + ' 个提交');
+  }
+  A('索引发现走合成学生目录', E.findIndexes(mini).includes('测试生/_索引.json'));
 
-  // ② git 历史（另一个可恢复时间点）——查库所在的仓库，路径要相对它的根
-  let gitHits = 0;
-  if (gitTop) {
-    try {
-      const relToGit = path.relative(gitTop, abs).split(path.sep).join('/');
-      const out = spawnSync('git', ['-C', gitTop, 'log', '--format=%H', '--', relToGit], { encoding: 'utf8' });
-      gitHits = (out.stdout || '').trim().split(/\r?\n/).filter(Boolean).length;
-    } catch { }
+  console.log('\n═══ ② 仅本地备份：真实写前备份 → 破坏 → 快照回读 ═══');
+  const localRel = '仅本地/_待确认.json';
+  const localAbs = path.join(mini, localRel);
+  writeJsonAtomic(localAbs, { items: [{ id: 'T-LOCAL-01', note: '合成备份原文' }] });
+  const localGood = fs.readFileSync(localAbs);
+  writeJsonAtomic(localAbs, { items: [{ id: 'T-LOCAL-02', note: '修改后的合成版本' }] }, { backup: true });
+  A('本地分支前置：没有该文件的 git 历史', history(localRel).length === 0);
+  A('本地分支前置：安全写确实留住旧字节', backups(localAbs).some(f => fs.readFileSync(f).equals(localGood)));
+  const broken = '{ "items": [ ← 合成的截断 JSON';
+  fs.writeFileSync(localAbs, broken, 'utf8');
+  const localResult = runSnap('--restore', localRel);
+  A('无 git 历史时从真实本地备份恢复成功', localResult.status === 0, output(localResult).trim());
+  A('恢复来源确为 _备份-真源', /来源：.*_备份-真源/.test(output(localResult)));
+  A('本地备份恢复后逐字节相等', fs.readFileSync(localAbs).equals(localGood));
+  A('恢复前的坏文件仍留档可追溯', backups(localAbs).some(f => fs.readFileSync(f, 'utf8') === broken));
+
+  console.log('\n═══ ③ 无任何恢复点必须拒绝，且当前文件不变 ═══');
+  const missingRel = '无恢复点/_待确认.json';
+  const missingAbs = path.join(mini, missingRel);
+  writeJsonAtomic(missingAbs, { items: [{ id: 'T-NO-BACKUP' }] });
+  const missingBefore = sha(missingAbs);
+  const missing = runSnap('--restore', missingRel);
+  A('无恢复点前置：本地备份和 git 都为空', backups(missingAbs).length === 0 && history(missingRel).length === 0);
+  A('无恢复点必须判红并明确原因', missing.status === 1 && /找不到.*任何可恢复来源/.test(output(missing)), output(missing).trim());
+  A('拒绝恢复没有改动当前真源', sha(missingAbs) === missingBefore);
+
+  console.log('\n═══ ④ git 历史恢复：dry 零写入，真恢复逐字节一致 ═══');
+  const dbRel = '_组卷台账.json';
+  const dbAbs = path.join(mini, dbRel);
+  const good = fs.readFileSync(dbAbs);
+  fs.writeFileSync(dbAbs, broken, 'utf8');
+  A('演练前置：当前内容确已破坏', !fs.readFileSync(dbAbs).equals(good));
+  const beforeDry = sha(dbAbs);
+  const dry = runSnap('--restore', dbRel, '--dry');
+  A('--dry 成功且没有执行写入', dry.status === 0 && sha(dbAbs) === beforeDry, output(dry).trim());
+  const restored = runSnap('--restore', dbRel);
+  A('git 恢复命令 exit 0', restored.status === 0, output(restored).trim());
+  A('git 恢复来源明确来自提交', /来源：最近含它的提交/.test(output(restored)));
+  A('git 恢复后内容逐字节相等', fs.readFileSync(dbAbs).equals(good));
+  const j = JSON.parse(fs.readFileSync(dbAbs, 'utf8'));
+  A('恢复后的 batches 完整且保留合成题号', j.batches.length === 1 && j.batches[0].id === 'P-TEST-01');
+
+  console.log('\n═══ ⑤ 历史坏形状 / 掏空版本必须拒绝并自动退回 ═══');
+  for (const [label, badValue, diagnostic] of [
+    ['batches 变字符串', { ...JSON.parse(good), batches: '这不是数组' }, /形状漂移/],
+    ['batches 被掏空', { ...JSON.parse(good), batches: [] }, /内容被掏空/],
+  ]) {
+    fs.writeFileSync(dbAbs, JSON.stringify(badValue, null, 2) + '\n', 'utf8');
+    commit(label);
+    const badVersion = runG('rev-parse', 'HEAD');
+    fs.writeFileSync(dbAbs, good);
+    commit('正确合成版本');
+    const beforeCount = runG('rev-list', '--count', 'HEAD');
+    const rejected = runSnap('--restore', dbRel, badVersion);
+    A(label + '恢复必须判红', rejected.status === 1 && diagnostic.test(output(rejected)), output(rejected).trim());
+    A(label + '被拦后自动退回原字节', fs.readFileSync(dbAbs).equals(good));
+    A(label + '被拦明确告知已自动退回', /已自动退回/.test(output(rejected)));
+    A(label + '被拦没有偷偷产生 git 提交', runG('rev-list', '--count', 'HEAD') === beforeCount);
   }
 
-  // 判据：至少有一条可恢复路径。真正的风险是"写了很多次却两边都没有"。
-  const recoverable = localHits > 0 || gitHits > 0;
-  A('可恢复 · ' + rel, recoverable, '本地备份 ' + localHits + ' 份 / git 历史 ' + gitHits + ' 个提交');
-  if (!recoverable) notRecoverable.push(rel);
-}
-
-/* ─────────── ② 真实恢复演练（临时目录，不碰真源）─────────── */
-console.log('\n═══ ② 真实恢复演练：破坏 → 恢复 → 逐字节相等 ═══');
-const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'ctb-restore-drill-'));
-// 造一个迷你仓库，让 _快照.mjs 能真的跑 git
-const mini = path.join(sandbox, 'repo');
-fs.mkdirSync(mini, { recursive: true });
-const dbRel = '_组卷台账.json';
-const dbAbs = path.join(mini, dbRel);
-const GOOD = JSON.stringify({ batches: [{ id: 'P-TEST-01', title: '演练卷' }] }, null, 2) + '\n';
-const BROKEN = '{ "batches": [ {"id": "P-TEST-01"   ← 故意写坏：截断的 JSON';
-fs.writeFileSync(dbAbs, GOOD, 'utf8');
-const runG = (...a) => spawnSync('git', ['-C', mini, ...a], { encoding: 'utf8' });
-runG('init', '-q'); runG('config', 'user.email', 'drill@local'); runG('config', 'user.name', 'drill');
-runG('add', '-A'); runG('commit', '-q', '-m', 'data: 演练基线');
-
-// 把真实的 _快照.mjs 与 _安全写.mjs 复制进来（用真脚本，不用假实现）
-/* ★ 2026-10-23：工具搬到 src\tools\ 之后，_快照.mjs 会 import 同目录的 _库根.mjs 与 _安全写.mjs，
-   所以三个一起复制，否则演练仓里跑起来就 ERR_MODULE_NOT_FOUND。 */
-for (const f of ['_快照.mjs', '_安全写.mjs', '_库根.mjs']) {
-  fs.copyFileSync(path.join(E.TOOLS, f), path.join(mini, f));
-}
-const runSnap = (...a) => spawnSync(process.execPath, [path.join(mini, '_快照.mjs'), ...a],
-  { encoding: 'utf8', cwd: mini, env: Object.assign({}, process.env, { CTB_DATA: mini }) });
-
-// 破坏当前文件（模拟"真源被写坏"）
-fs.writeFileSync(dbAbs, BROKEN, 'utf8');
-const shaBroken = sha(dbAbs);
-A('演练前置：文件已被破坏', shaBroken !== shaOfStr(GOOD), '当前 sha=' + shaBroken + ' ≠ 正确 sha=' + shaOfStr(GOOD));
-
-// 恢复
-const r = runSnap('--restore', dbRel);
-A('恢复命令 exit 0', r.status === 0, 'status=' + r.status + ' ' + (r.stdout || '').trim().split('\n').slice(-2).join(' | '));
-A('恢复后内容与破坏前**逐字节相等**', fs.readFileSync(dbAbs, 'utf8') === GOOD, '读回内容与写入基线完全一致');
-try { const j = JSON.parse(fs.readFileSync(dbAbs, 'utf8')); A('恢复后 JSON 合法且 batches 完整', j.batches && j.batches.length === 1 && j.batches[0].id === 'P-TEST-01', JSON.stringify(j.batches)); }
-catch (e) { A('恢复后 JSON 合法', false, e.message); }
-
-/* ─────────── ③ 恢复的安全网：形状错误必须被拒并自动退回 ─── */
-console.log('\n═══ ③ 恢复安全网：历史版本可指定恢复，且恢复后必须过形状守卫 ═══');
-// 提交一个"形状错误"的版本（合法 JSON 但 batches 不是数组），再恢复到它上面那一版
-fs.writeFileSync(dbAbs, JSON.stringify({ batches: '这不是数组' }, null, 2) + '\n', 'utf8');
-runG('add', '-A'); runG('commit', '-q', '-m', 'data: 形状错误的版本');
-// 再提交一个正确版本作为"上一版"
-fs.writeFileSync(dbAbs, GOOD, 'utf8');
-runG('add', '-A'); runG('commit', '-q', '-m', 'data: 正确版本');
-const cntBefore = Number(runG('rev-list', '--count', 'HEAD').stdout.trim());
-const rBad = runSnap('--restore', dbRel, 'HEAD~1');    // 目标版本：batches 是字符串（形状漂移）
-// 守卫应在**写入后**发现漂移并自动退回 ⇒ 落盘结果必须是正常基线，而不是那个坏版本
-A('形状错误的恢复必须判红（非零退出）', rBad.status !== 0, 'status=' + rBad.status + '（守卫拦下）');
-A('守卫拦下后**已自动退回**，文件内容还原为正常基线', fs.readFileSync(dbAbs, 'utf8') === GOOD, '落盘内容 == 正确基线（非坏版本）');
-A('守卫拦下时明确告知已退回', /已自动退回/.test(rBad.stderr || rBad.stdout || ''), '输出含"已自动退回"');
-// 把演练仓恢复成干净状态再继续
-fs.writeFileSync(dbAbs, GOOD, 'utf8'); runG('add', '-A'); runG('commit', '-q', '-m', 'data: 复原');
-
-/* ─────────── ④ 未知参数必须 exit 2（真实发生过的事故）─────────── */
-console.log('\n═══ ④ 未知参数拦截（2026-10-12 真实事故的防线）═══');
-const before4 = sha(dbAbs);
-for (const bad of ['--restor', '--resotre', '--recover', '--undo']) {
-  const r2 = runSnap(bad);
-  A('未知参数 ' + bad + ' → exit 2', r2.status === 2, 'status=' + r2.status + ' 提示含"未知参数"=' + /未知参数/.test(r2.stderr || ''));
-}
-A('连发未知参数后文件未被改动', sha(dbAbs) === before4, 'sha 前后一致');
-// 连发后 git 历史不得多出提交
-const cnt = Number(runG('rev-list', '--count', 'HEAD').stdout.trim());
-A('连发未知参数未产生新提交', cnt === cntBefore + 1, '提交数=' + cnt + '（预期 ' + (cntBefore + 1) + '，只多了"复原"那次）');
-
-console.log('\nRESULT=' + (fails === 0 ? 'PASS' : 'FAIL') + ' 断言=' + (oks + fails) + (fails ? ' 失败=' + fails : '') + (notRecoverable.length ? '\n[i] 本地与 git 都无恢复路径的真源：' + notRecoverable.join(', ') : ''));
-try { fs.rmSync(sandbox, { recursive: true, force: true }); } catch { }
-process.exit(fails === 0 ? 0 : 1);
+  console.log('\n═══ ⑥ 未知参数必须 exit 2，文件和历史零变化 ═══');
+  const beforeFlags = sha(dbAbs);
+  const beforeCount = runG('rev-list', '--count', 'HEAD');
+  for (const flag of ['--restor', '--resotre', '--recover', '--undo']) {
+    const r = runSnap(flag);
+    A('未知参数 ' + flag + ' → exit 2', r.status === 2 && /未知参数/.test(output(r)), 'status=' + r.status);
+  }
+  A('连发未知参数后真源未改动', sha(dbAbs) === beforeFlags);
+  A('连发未知参数未产生新提交', runG('rev-list', '--count', 'HEAD') === beforeCount);
+})().catch(e => {
+  A('恢复演练执行完成', false, e.stack || String(e));
+}).finally(() => {
+  E.cleanupTempDirs();
+  A('本进程登记的临时演练库已安全清理', !fs.existsSync(sandbox));
+  console.log('\nRESULT=' + (fails === 0 ? 'PASS' : 'FAIL') + ' 断言=' + (oks + fails) + (fails ? ' 失败=' + fails : ''));
+  process.exitCode = fails === 0 ? 0 : 1;
+});

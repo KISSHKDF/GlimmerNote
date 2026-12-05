@@ -227,7 +227,11 @@ function imageAbs(task) {
   const abs = path.resolve(ROOT(), rel);
   const rootAbs = path.resolve(ROOT());
   if (!abs.startsWith(rootAbs + path.sep) && abs !== rootAbs) return null;   // 越出库根 ⇒ 不认
-  return fs.existsSync(abs) ? abs : null;
+  try {
+    const relReal = path.relative(fs.realpathSync(rootAbs), fs.realpathSync(abs));
+    if (relReal === '..' || relReal.startsWith('..' + path.sep) || path.isAbsolute(relReal)) return null;
+    return fs.statSync(abs).isFile() ? abs : null;
+  } catch { return null; }
 }
 
 /* ───────────────── 题干 HTML ─────────────────
@@ -1095,7 +1099,7 @@ function cmdLand() {
 
   const lt = loadTask(taskId);
   if (lt.why) return fail(lt.why, 2);
-  const task = lt.task;
+  let task = lt.task;
 
   /* ② 第三层：人工确认。**没确认不许入库** —— 这是契约 §四 第③层。 */
   if (!task.confirmedAt) {
@@ -1147,14 +1151,42 @@ function cmdLand() {
       : '  ℹ 本页按自动口径（ingest-auto）判为全对。若卷面上有红笔批改，请核对回传的 skipped：' +
         'AI 必须把「红笔标的每道题为什么没收」逐条写清——没写就是漏判，请让它重判这一页。';
     const digest0 = sha256(JSON.stringify({ pageSummary: result.pageSummary || null, skipped: result.skipped || [] }) + '\0' + taskId);
-    if (task.landedDigest === digest0) {
-      console.log('已登记过（幂等）：整页无错题（0 卡）——' + taskId);
-      if (zeroHint) console.log(zeroHint);
-      return 0;
-    }
-    task.landedZeroAt = today();
-    task.landedDigest = digest0;
-    writeJsonAtomic(taskFile(taskId), task, { indent: 1 });
+    const root = ROOT();
+    testPrelockHook();
+    const release = acquireLibLock(root, { label: '_录题入库 0卡 ' + taskId });
+    let tx = null;
+    try {
+      const latest = loadTask(taskId);
+      if (latest.why) return fail(latest.why, 2);
+      const fresh = latest.task;
+      if (!fresh.confirmedAt) return fail('取锁后任务确认已失效，拒绝登记', 1);
+      if (fresh.student && fresh.student !== student) return fail('学生与任务不匹配，拒绝登记', 3);
+      const subj = subject || fresh.subject;
+      if (!subj || (fresh.subject && fresh.subject !== subj)) return fail('学科与任务不匹配，拒绝登记', 3);
+      const target = findTarget(student, subj);
+      if (target.why) return fail(target.why, 2);
+      const src = imageAbs(fresh), sha = fresh.image && fresh.image.sha256;
+      if (!src || !sha || sha256(fs.readFileSync(src)).toLowerCase() !== String(sha).toLowerCase()) return fail('原图不存在或 sha 指纹不匹配，拒绝登记 0 卡闭环', 3);
+      if (String(sha).toLowerCase() !== String(task.image && task.image.sha256 || '').toLowerCase()) return fail('取锁期间任务原图已变，拒绝登记', 3);
+      if (DRY) {
+        console.log('--dry：整页无错题（0 卡）校验通过；未写任务记录，也未标记已处理');
+        if (JSON_OUT) process.stdout.write(JSON.stringify({ ok: true, taskId, landed: 0, zeroPage: true, dry: true }) + '\n');
+        return 0;
+      }
+      if (fresh.landedDigest === digest0) {
+        console.log('已登记过（幂等）：整页无错题（0 卡）——' + taskId);
+        if (zeroHint) console.log(zeroHint);
+        if (JSON_OUT) process.stdout.write(JSON.stringify({ ok: true, taskId, landed: 0, zeroPage: true, idempotent: true }) + '\n');
+        return 0;
+      }
+      tx = openTransaction(root, { label: '_录题入库 0卡 ' + taskId });
+      fresh.landedZeroAt = today(); fresh.landedDigest = digest0;
+      tx.writeJson(taskFile(taskId), fresh, { indent: 1 });
+      tx.commit(); tx = null;
+    } catch (e) {
+      if (tx) tx.rollback();
+      throw e;
+    } finally { release(); }
     console.log('✔ 已登记：整页无错题（0 卡）——' + taskId);
     /* ★ 2026-11-19：这句话以前是**假的** —— 收件箱的"已处理"判据只看 `_原卷台账.json`，
        而 0 卡页天生没有卡、永远进不了台账 ⇒ 实测 26 条 0 卡任务里 24 张至今挂在待处理清单。
@@ -1429,6 +1461,21 @@ function cmdLand() {
   const release = acquireLibLock(root, { label: '_录题入库' });
   let tx = null;
   try {
+    /* 索引与任务都要在锁内重读；另一个进程可能已完成同一任务。 */
+    const freshTask = loadTask(taskId);
+    if (freshTask.why) throw new Error(freshTask.why);
+    if (!freshTask.task.confirmedAt) throw new Error('取锁后任务确认已失效，拒绝入库');
+    if (String((freshTask.task.image || {}).sha256 || '').toLowerCase() !== String(imgSha).toLowerCase()) throw new Error('取锁期间任务原图已变，拒绝入库');
+    task = freshTask.task;
+    if (task.student && task.student !== student) throw new Error('学生与任务不匹配，拒绝入库');
+    if (task.subject && task.subject !== subj) throw new Error('学科与任务不匹配，拒绝入库');
+    if (task.landedDigest === digest && Array.isArray(task.landedCardIds) && task.landedCardIds.length) {
+      console.log('✔ 已入库过（锁内幂等跳过）——' + task.landedCardIds.join('、'));
+      if (JSON_OUT) process.stdout.write(JSON.stringify({ ok: true, taskId, student, subject: subj, cards: task.landedCardIds, idempotent: true }) + '\n');
+      return 0;
+    }
+    srcImg = imageAbs(task);
+    if (!srcImg || sha256(fs.readFileSync(srcImg)).toLowerCase() !== String(imgSha).toLowerCase()) throw new Error('原图不存在或 sha 指纹不匹配，拒绝入库');
     tx = openTransaction(root, { label: '_录题入库 ' + taskId });
     /* ★ 2026-11-23（审计 D-01 · P0）：**取锁后重读索引 + 重新规划卡号**。
        修前 ⑥ 在锁外读的索引对象一路带到这里、整份写回 ⇒ 读与取锁之间别的工具写进同一份索引
@@ -1749,18 +1796,18 @@ function cmdLand() {
       blindNote = '盲解清稿生成失败：' + String((e && e.stdout) || '') + String((e && e.stderr) || '');
     }
 
+    const bad = gates.filter(g => !g.ok);
     const out = {
-      ok: true, taskId, student, subject: subj, cards: made.map(m => m.id),
+      ok: bad.length === 0, landed: true, taskId, student, subject: subj, cards: made.map(m => m.id),
       dirs: made.map(m => m.dir), cropped: made.filter(m => m.cropped).map(m => m.id),
       gates: gates.map(g => ({ label: g.label, ok: g.ok, code: g.code || 0 })),
       blind: blindNote,
     };
-    if (JSON_OUT) { process.stdout.write(JSON.stringify(out) + '\n'); return 0; }
+    if (JSON_OUT) { process.stdout.write(JSON.stringify(out) + '\n'); return bad.length ? 1 : 0; }
     console.log('✔ 已入库 ' + made.length + ' 张卡（' + student + ' · ' + subj + '）：' + made.map(m => m.id).join('、'));
     console.log('  卡目录：' + path.relative(root, tgt.dirAbs));
     for (const g of gates) console.log('  ' + (g.ok ? '✔' : '✖') + ' ' + g.label + (g.ok ? '' : '（退出码 ' + g.code + '）'));
     if (blindNote) console.log('  · ' + blindNote);
-    const bad = gates.filter(g => !g.ok);
     if (bad.length) {
       console.error('⚠ 有 ' + bad.length + ' 道门禁没过（卡已入库，内容在；请按门禁输出补齐）：');
       for (const g of bad) console.error('--- ' + g.label + ' ---' + String(g.out).slice(0, 800));

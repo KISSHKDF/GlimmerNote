@@ -319,7 +319,8 @@ function mkPage(over) {
     const PENDING = rd('src/app/js/views/pending.js');
     let GITEM = null, GITEM_ERR = '';
     const GITEM_SRC = sliceIn(PENDING, 'function gItem(p) {', 'function openLbAt(');
-    const buildGItem = (src) => new Function('U', 'H', 'M', 'howto', src + '\nreturn gItem;')(
+    const globalSrc = sliceIn(PENDING, 'const isGlobal =', 'function scopeItems(');
+    const buildGItem = (src) => new Function('U', 'H', 'M', 'howto', globalSrc + '\n' + src + '\nreturn gItem;')(
       { esc: (s) => (s == null ? '' : String(s)) },
       { asset: (r) => r },
       { cards: [], origOf: () => null, ASK_IC: {} },

@@ -38,15 +38,15 @@ A('★ ↑↓ 移动当前行', /e\.key === 'ArrowDown' \|\| e\.key === 'ArrowUp
 A('★ 1/2/3 → 对/半对/错', /const KEY2V = \{ 1: '对', 2: '半对', 3: '错' \}/.test(paper), '');
 A('★ 判完自动跳下一行（否则每题还要按 ↓）', /pick\(rows\[curI\], KEY2V\[e\.key\]\); setCur\(curI \+ 1\)/.test(paper), '');
 A('★ Ctrl/Cmd+Enter 提交', /e\.key === 'Enter' && \(e\.ctrlKey \|\| e\.metaKey\)/.test(paper), '');
-A('抽屉关掉后自行解绑（shell 的 closeDrawer 不会通知这里）',
-  /if \(!document\.body\.contains\(d\)\) \{ document\.removeEventListener\('keydown', keyFn\); return; \}/.test(paper), '');
+A('抽屉关闭/替换后解绑，并拒绝旧 owner 的键盘事件',
+  /if \(!current\(\) \|\| !document\.body\.contains\(d\)\)/.test(paper) && /if \(keyHandler\) document\.removeEventListener\('keydown', keyHandler\)/.test(paper), '');
 A('键盘提示写在界面上（藏起来的快捷键等于没有）',
   /class="small muted lg-keys"/.test(paper) && /Ctrl\+Enter/.test(paper), '');
 
 console.log('\n══ ② 点选与键盘共用同一个入口 ══');
 A('★ 有唯一的 `pick(row, v)`', /const pick = \(row, v\) => \{/.test(paper), '');
 A('★ 点选走 `pick(...)`（不是自己再写一份赋值）',
-  /btn\.onclick = \(\) => pick\(btn\.closest\('\.lg-gline'\), btn\.dataset\.v\)/.test(paper), '');
+  /btn\.onclick = \(\) => \{ if \(current\(\)\) pick\(btn\.closest\('\.lg-gline'\), btn\.dataset\.v\); \}/.test(paper), '');
 A('★ 键盘也走 `pick(...)`', /pick\(rows\[curI\], KEY2V\[e\.key\]\)/.test(paper), '');
 
 console.log('\n══ ③ 输入框守卫 ══');
@@ -69,11 +69,11 @@ A('JS 会挂/摘这个 class', /rows\.forEach\(\(r, k\) => r\.classList\.toggle\
 
 console.log('\n══ ⑥ 阴性自证：拆掉共用入口 ⇒ ② 必须红 ══');
 {
-  const broken = paper.replace(/btn\.onclick = \(\) => pick\(btn\.closest\('\.lg-gline'\), btn\.dataset\.v\)/,
+  const broken = paper.replace(/btn\.onclick = \(\) => \{ if \(current\(\)\) pick\(btn\.closest\('\.lg-gline'\), btn\.dataset\.v\); \}/,
     "btn.onclick = () => { /* 各写一份 */ btn.classList.add('on'); };");
   A('变异点命中', broken !== paper, '');
   A('★ 拆掉后确实能被 ② 的判据抓到',
-    !/btn\.onclick = \(\) => pick\(btn\.closest\('\.lg-gline'\), btn\.dataset\.v\)/.test(broken), '');
+    !/btn\.onclick = \(\) => \{ if \(current\(\)\) pick\(btn\.closest\('\.lg-gline'\), btn\.dataset\.v\); \}/.test(broken), '');
 }
 
 console.log(`\n[neg-grade-keyboard] 断言=${passed} 失败=${worst}`);

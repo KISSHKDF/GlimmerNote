@@ -15,13 +15,13 @@
  *   §1 **假阳性必须消掉**（噪声方向）：描述性红字、答案片段红字 ⇒ 不算冲突。
  *   §2 **真冲突必须抓住**（危险方向）：红字给出**与采用答案不同的答案主张** ⇒ 算冲突。
  *      ⚠ 这是底线：消得太狠 ⇒ 一张错的卡悄悄进组卷池 ⇒ 比"多一条待办"严重得多。
- *   §3 真库回归：真库 40 张带 teacherConflict 的卡，逐条核对判据输出
- *      （**只读**，不写用户库）。
+ *   §3 从零自造索引与卡面：假阳性、真冲突、索引已裁决、卡面已裁决分叉。
+ *      通过真实派生桥验证每条异议是否出现，并用去掉裁决标记的反例证明防线有效。
  *   §4 改卡不许抹掉已裁决的记录（2026-11-29 第三个缺陷：改卡无条件重置 teacherConflict
  *      ⇒ 卡面写着"✔ 已裁决"、索引却显示未裁决 ⇒ 待办复活）。
  *
- * 数据纪律：§1/§2/§4 全在 %TEMP%\gn-testlib-* 夹具里跑（已登记前缀 ⇒ 退出即清）；
- *   §3 只**读**真库。**不碰用户真库**。
+ * 数据纪律：所有样本均为内存数据或自造的 %TEMP%\gn-testlib-* 夹具；
+ *   已登记前缀 ⇒ 退出即清。不读取或复制用户库。
  * 运行：node tests\neg-ink-conflict-false-positive.cjs   （挂 unitTests）
  */
 'use strict';
@@ -106,74 +106,86 @@ const A = (label, ok, detail) => {
       legacyMiss.length === 0, '旧口径漏 ' + legacyMiss.length + ' 例');
   }
 
-  /* ═══ §3 真库回归（只读）═══ */
-  console.log('\n═══ §3 真库回归：真库 40 张带 teacherConflict 的卡 ═══');
+  /* ═══ §3 真实派生桥读取合成索引与卡面（两种索引 / 两种卡片目录）═══ */
+  console.log('\n═══ §3 合成冲突库：真冲突保留，假阳性与已裁决条目不复活 ═══');
   {
-    const lib = process.env.CTB_REAL_LIB || E.LIB;
-    /* ⚠ 学生目录名**不能硬编码**（隐私红线：真实化名不得进代码仓；repo-hygiene 会判红）。
-       ⇒ 动态取库里第一个有卡的学生。 */
-    let stuName = '';
-    try {
-      for (const d of fs.readdirSync(lib, { withFileTypes: true })) {
-        if (!d.isDirectory() || d.name.startsWith('_') || d.name.startsWith('.')) continue;
-        if (fs.existsSync(path.join(lib, d.name, '_索引.json'))) { stuName = d.name; break; }
-      }
-    } catch (e) { }
-    const idx = stuName ? path.join(lib, stuName, '_索引.json') : '';
-    if (!fs.existsSync(idx)) {
-      A('真库不可达（跳过 §3，不判红）', true, '未找到 ' + idx);
-    } else {
-      const j = JSON.parse(fs.readFileSync(idx, 'utf8').replace(/^\uFEFF/, ''));
-      let total = 0, openOnes = [], openReal = 0;
-      for (const sn of Object.keys(j.subjects || {})) {
-        for (const it of j.subjects[sn].items || []) {
-          if (!it.teacherConflict) continue;
-          total++;
-          if (!it.teacherConflict.resolvedAt) {
-            openOnes.push(it.id);
-            if (isRealInkConflict(it)) openReal++;
-          }
-        }
-      }
-      A('真库带 teacherConflict 的卡 > 0', total > 0, total + ' 张');
-      A('★ 未裁决的 ' + openOnes.length + ' 条里，真冲突数 = 0（这批全是假阳性）',
-        openReal === 0, '真冲突 ' + openReal + ' 条：' + openOnes.filter(id => {
-          const sn = Object.keys(j.subjects).find(s => (j.subjects[s].items || []).some(x => x.id === id));
-          const it = (j.subjects[sn].items || []).find(x => x.id === id);
-          return isRealInkConflict(it);
-        }).join(','));
+    const lib = E.allocTempDir('gn-testlib-');
+    const mk = (id, teacherAnswer, answer, ruled = false) => ({
+      id, dir: id + '-合成卡', teacherAnswer, answer,
+      teacherConflict: { teacher: teacherAnswer, adopted: answer, at: '2026-11-01',
+        ...(ruled ? { resolvedAt: '2026-11-02', resolvedAs: '官方答案' } : {}) },
+    });
+    const falseCards = falsePositives.map(([, teacher, answer], i) => mk('M' + (9100 + i), teacher, answer));
+    const trueCards = trueConflicts.map(([, teacher, answer], i) => mk('M' + (9200 + i), teacher, answer));
+    const resolved = mk('M9300', 'B', 'C', true);
+    const splitNested = mk('M9301', 'B', 'C');
+    const splitFlat = mk('M9302', '12', '13');
+    const noConflict = { ...mk('M9303', 'B', 'C'), teacherConflict: null };
+    const singleOpen = mk('M9400', 'B', 'C');
+    const singleSplit = mk('M9401', 'B', 'C');
+    const singleResolved = mk('M9402', 'B', 'C', true);
+    const idx = path.join(lib, '测试甲', '_索引.json');
+    const idxSingle = path.join(lib, '测试乙', '_索引.json');
+    const write = (file, data) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, typeof data === 'string' ? data : JSON.stringify(data, null, 1), 'utf8');
+    };
+    const multi = { student: '测试甲', subjects: { 数学: { items: [
+      ...falseCards, ...trueCards, resolved, splitNested, splitFlat, noConflict,
+    ] } } };
+    write(idx, multi);
+    write(idxSingle, { student: '测试乙', subject: '数学', items: [singleOpen, singleSplit, singleResolved] });
+    const ruledText = c => '# ' + c.id + '\n\n> 老师红笔：' + c.teacherAnswer + ' ✔ 已裁决（官方答案，2026-11-02）：合成裁决依据\n';
+    const faces = [
+      [splitNested, path.join(lib, '测试甲', '数学', splitNested.dir, '错题记录.md')],
+      [splitFlat, path.join(lib, '测试甲', splitFlat.dir, '错题记录.md')],
+      [singleSplit, path.join(lib, '测试乙', singleSplit.dir, '错题记录.md')],
+    ];
+    for (const [c, face] of faces) write(face, ruledText(c));
+    const tracked = [idx, idxSingle, ...faces.map(([, file]) => file)];
+    const before = tracked.map(file => fs.readFileSync(file));
+    const loaded = JSON.parse(fs.readFileSync(idx, 'utf8')).subjects.数学.items;
+    const tcCount = loaded.filter(c => c.teacherConflict).length;
+    A('合成库带 teacherConflict 的卡实际落盘且非空', tcCount > 0 && tcCount === loaded.length - 1, tcCount + ' 张（多学科索引）');
+    const loadedFalse = loaded.filter(c => falseCards.some(f => f.id === c.id));
+    A('未裁决假阳性均经真实判据确认：真冲突数 = 0',
+      loadedFalse.length === falsePositives.length && loadedFalse.every(c => !isRealInkConflict(c)), loadedFalse.length + ' 张');
+    const loadedTrue = loaded.filter(c => trueCards.some(t => t.id === c.id));
+    A('危险方向前置：落盘真冲突样本仍全部判真',
+      loadedTrue.length === trueConflicts.length && loadedTrue.every(c => isRealInkConflict(c)), loadedTrue.length + ' 张');
 
-      /* 关键回归：**卡面已裁决、索引却没 resolvedAt** 的卡（本次事故的形态）
-         —— 这就是"待办复活"的现场。断言它们**不再被派生**。
-         ⚠ 判据写成**通用**的（不写死具体卡号）：凡卡面红字行有「✔ 已裁决」痕迹、
-           而索引里 teacherConflict 没有 resolvedAt 的卡 ⇒ 一律不该再派生。 */
-      const { deriveConflictTodos } = await import('file:///' + path.join(REPO, 'src', 'tools', '_异议桥.mjs').replace(/\\/g, '/'));
-      const derived = deriveConflictTodos(lib);
-      /* 找出「卡面已裁决但索引无 resolvedAt」的卡（分叉现场） */
-      const split = [];
-      for (const sn of Object.keys(j.subjects || {})) {
-        for (const it of j.subjects[sn].items || []) {
-          if (!it.teacherConflict || it.teacherConflict.resolvedAt) continue;
-          const dirs = [];
-          if (sn) dirs.push(path.join(lib, stuName, sn, String(it.dir || ''), '错题记录.md'));
-          dirs.push(path.join(lib, stuName, String(it.dir || ''), '错题记录.md'));
-          for (const md of dirs) {
-            let txt = '';
-            try { txt = fs.readFileSync(md, 'utf8'); } catch { continue; }
-            if (/✔\s*已裁决/.test(txt)) { split.push(it.id); break; }
-          }
-        }
-      }
-      const revived = derived.filter(d => split.indexOf(d.cardId) >= 0);
-      A('★ 卡面已裁决、索引无 resolvedAt 的卡（' + split.length + ' 张）不再复活成待办（卡面 ✔ 已裁决 兜底生效）',
-        revived.length === 0, '分叉卡 ' + split.join(',') + '；复活 ' + revived.map(d => d.cardId).join(','));
-
-      /* 判据 ③ 的"描述性红字"必须让这些条目**根本不被派生**（新判据下的假阳性）——
-         但派生桥是读**卡上的 teacherConflict**，不是重算判据 ⇒ 它们仍会派生，
-         除非卡面已裁决。所以本断言只针对"已裁决"这一条，不混两件事。 */
-      A('派生条目总数 ≤ 未裁决冲突数（不凭空多派）',
-        derived.length <= openOnes.length + 1, '派生 ' + derived.length + ' / 未裁决 ' + openOnes.length);
+    const { deriveConflictTodos } = await import('file:///' + path.join(REPO, 'src', 'tools', '_异议桥.mjs').replace(/\\/g, '/'));
+    const derived = deriveConflictTodos(lib);
+    const expected = [...trueCards.map(c => c.id), singleOpen.id].sort();
+    const ids = rows => rows.map(d => d.cardId).sort();
+    A('派生条目准确等于未裁决真冲突集合（不凭空多派、不漏派）',
+      JSON.stringify(ids(derived)) === JSON.stringify(expected), ids(derived).join(','));
+    for (const c of [...trueCards, singleOpen]) {
+      A('真冲突确实生成一条待办 · ' + c.id, derived.filter(d => d.cardId === c.id).length === 1);
     }
+    A('假阳性不再被派生成待办', !derived.some(d => falseCards.some(c => c.id === d.cardId)));
+    A('索引已裁决的卡不再生成待办', !derived.some(d => [resolved.id, singleResolved.id].includes(d.cardId)));
+    A('卡面已裁决、索引无 resolvedAt 的分叉卡不复活', faces.length > 0 && faces.every(([c]) => !derived.some(d => d.cardId === c.id)), faces.map(([c]) => c.id).join(','));
+    A('没有 teacherConflict 对象的卡不凭空生成待办', !derived.some(d => d.cardId === noConflict.id));
+    A('多学科和单学科索引均保留学生与学科', derived.length > 0 && derived.every(d => d.subject === '数学' && d.student === (d.cardId === singleOpen.id ? '测试乙' : '测试甲')));
+    A('所有派生待办均使用系统裁决契约', derived.length > 0 && derived.every(d => d.derived === true && d.kind === '红字异议' && d.askWho === '系统' && /^XC-/.test(d.id)));
+    A('派生桥读取后索引和卡面逐字节未变', tracked.every((file, i) => fs.readFileSync(file).equals(before[i])));
+    A('重复派生的待办标识稳定', JSON.stringify(deriveConflictTodos(lib)) === JSON.stringify(derived));
+
+    // 阴性自证：同一张真冲突卡只移除卡面裁决痕迹，待办必须重新出现。
+    const [split, face] = faces[0];
+    write(face, '# ' + split.id + '\n\n> 老师红笔：B\n');
+    const revived = deriveConflictTodos(lib);
+    A('阴性自证：去掉卡面裁决标记后，该真冲突必须重新派生',
+      revived.length === derived.length + 1 && revived.filter(d => d.cardId === split.id).length === 1);
+    write(face, ruledText(split));
+    A('恢复卡面裁决标记后，派生集合回到原样', JSON.stringify(deriveConflictTodos(lib)) === JSON.stringify(derived));
+
+    multi.subjects.数学.items.find(c => c.id === trueCards[0].id).teacherConflict.resolvedAt = '2026-11-03';
+    write(idx, multi);
+    const afterRuling = deriveConflictTodos(lib);
+    A('真冲突新增索引裁决后立即从派生集合消失',
+      afterRuling.length === derived.length - 1 && !afterRuling.some(d => d.cardId === trueCards[0].id));
   }
 
   /* ═══ §4 改卡不许抹掉已裁决的记录 ═══ */

@@ -160,7 +160,7 @@ function scenario(modUrl) {
     const t = plantLegacyTxn(legacyBase, root, live.pid);
     const r = runChild(pathToFileURL(SRC).href, { CTB_LEGACY_TXN_BASE: legacyBase, CTB_TXN_DIR: txnDir, CTB_LOCK_TOKEN: '' },
       `const rel = m.acquireLibLock(${JSON.stringify(root)}, { label: 't', timeoutMs: 5000 }); rel(); console.log(JSON.stringify({ ok: 1 }));`);
-    A('取锁本身成功（活进程的旧事务不阻塞新锁）', !r.err, r.err || '');
+    A('旧工具仍有未完成事务时拒绝新写，避免两套锁并写', /旧位置事务尚未恢复，拒绝新写入/.test(r.err || ''), r.err || '');
     A('活进程的旧事务不回滚（目标仍是 NEW）', fs.readFileSync(t.target, 'utf8') === 'NEW');
     A('活进程的旧日志不删', fs.existsSync(path.join(t.dir, 'journal.json')));
     live.kill();

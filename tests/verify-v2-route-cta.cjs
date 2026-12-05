@@ -85,6 +85,13 @@ class Cdp {
   })()`);
   console.log('（已快照 localStorage ' + Object.keys(JSON.parse(LS_SNAP)).length + ' 键；跑前已把题库筛选复位到中性，跑完还原）');
 
+  await c.evalJs(`CTB.model.student('全部');CTB.shell.route('dash')`);
+  const mainAction = await c.evalJs(`(function(){var b=document.querySelector('.today-actions>.btn.primary');return b?b.dataset.a:''})()`);
+  A('首页主行动与当前到期/题库状态一致', mainAction === await c.evalJs(`(function(){var M=CTB.model;if(!M.students().length)return 'newStu';if(!M.cardsOf().length)return 'ingest';return M.reviewPool().due.length?'revDue':'revPick'})()`), mainAction);
+  await c.evalJs(`document.getElementById('btnPalette').click()`);
+  A('顶部原生搜索按钮打开可输入的命令面板', await c.evalJs(`!document.getElementById('paletteWrap').hidden&&!!document.getElementById('paletteInput')`));
+  await c.evalJs(`CTB.shell.closePalette();CTB.shell.route('dash')`);
+
   for (const view of VIEWS) {
     /* 用侧栏进入视图（它的正确性已由 verify-shell-visual 覆盖） */
     await c.evalJs(`(function(){var b=[].slice.call(document.querySelectorAll('.nav-item[data-r]')).filter(function(e){return e.dataset.r===${JSON.stringify(view)}})[0]; if(b)b.click(); return 1})()`);

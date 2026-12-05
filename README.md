@@ -16,8 +16,8 @@
    解压到任意目录 —— **绿色免安装**，不需要管理员权限。
 2. **双击 `拾光小册.exe`**：第一次打开会建好程序目录与数据目录（与程序同级）。
    **不联网、不注册、不登录**。
-3. **看首页**：左边是栏目（今日 / 题库 / 复习 / 组卷 / 待确认 / 统计），右边是内容。
-   空库时首页会提示你先建一个学生。
+3. **看首页**：左边按学习、管理分组，右边给出当前最合适的下一步。
+   无学生时先建学生，有学生但没题时先录题，有到期题时开始今日复习。
 4. **录第一道错题**：按 [录题四步](#录题四步界面上怎么走) 走一遍
    （拍照 → 交给**你自己的 AI** 按配方整理 → 程序校验 → 入库）。
 5. **要出卷**：进「组卷」，选范围 → 预览 → 打印。
@@ -27,6 +27,10 @@
 > 只想先用起来的家长：上面五步就够了。标着「**给开发者**」的章节可以整段跳过。
 
 ## 界面
+
+题库的搜索、学科和状态一直可见；难度、错因、阶段、核验状态和考点收在“更多筛选”，条件生效时自动展开并提示数量。
+复习准备页可直接开始，题数与重做等选项放在“调整练习选项”。切换学生后，待办和首页学习反馈随当前范围更新；无学生归属的系统项会标为全局项。
+窄窗口自动收起导航文字、调整顶栏和卡片布局，深浅主题均可使用键盘操作。
 
 ![今日总览](docs/images/面板-首页-浅色.png)
 
@@ -483,7 +487,7 @@ node src\tools\_变式.mjs 检索 --for <卡ID> [--student <学生>] [--limit 2]
 | 档 | 命令 | 需要什么 | 干净克隆能跑吗 |
 |---|---|---|---|
 | **零依赖自检** | `node tests\run.mjs fixture` | 只要 Node ≥18 | **能**，数秒内 exit 0（本机实测约 6 s；数字随机器变，别当硬指标） |
-| 全量单元+界面 | `node tests\run.mjs quick` | 已构建的 `src\app\拾光小册.exe` + 一个题库 | 不能，要先补齐 |
+| 全量单元+界面 | `node tests\run.mjs quick` | 已构建的 `src\app\拾光小册.exe` + Edge | 不能，要先构建壳 |
 | 发版前 | `node tests\run.mjs full` | quick + 重编 + 带调试口重启 | 不能，要先补齐 |
 
 **三步补齐**：
@@ -499,8 +503,7 @@ node tests\run.mjs fixture
 powershell -File scripts\fetch-deps.ps1      # 首次需要联网拉 WebView2 包；离线见脚本头注释
 powershell -File src\shell\build.ps1
 
-# 3) 指向一个题库（开发机直接跑就用同级 ..\错题本；否则设环境变量）
-$env:CTB_TEST_LIB = 'D:\你的题库目录'
+# 3) 使用仓库合成数据（默认自动物化，子进程复用同一临时库）
 node tests\run.mjs quick
 ```
 
@@ -509,9 +512,9 @@ node tests\run.mjs quick
 > `pre-push` 拦对 `main` 的强制推送），`install-hooks.ps1` 做的事是设 `git config core.hooksPath .githooks`
 > ——**不往 `.git/hooks/` 拷贝任何文件**（幂等，重复跑无副作用）。
 
-> 没有题库也能跑一部分：仓库自带合成库 `fixtures\库-最小\`，
-> 当检测不到真库时会自动用它（`tests\_测试环境.cjs` 的第三个候选）。
-> 合成库只够跑源码级断言，**包含真实影像的门禁（配图门禁 / 原卷台账门禁）会 SKIP 并写明原因**。
+> 自动回归默认只用仓库合成库 `fixtures\库-形状\`：题图、证据图与整页图在临时目录现场生成。
+> 需要额外场景时，用 `CTB_TEST_LIB` 显式指定临时合成库。测试不会自动读取运行区的用户题库；
+> `full` 在合成库上真实执行桌面桥与组卷、批改、撤批写入闭环。
 
 ## 版本号规则（日期制）
 
@@ -532,9 +535,9 @@ node tests\run.mjs quick
 1. 改 `VERSION.json` 的 `version`
 2. `CHANGELOG.md` 顶部加条目，**必须含两行**：`**变更分类**：…` 与 `**升级影响**：…`（门禁会逐版校验）
 3. 跑门禁：`node tests\run.mjs full` + `node tools\lint.mjs`（`quick` 是底线，`full` 才覆盖重编与打印链路）
-4. `powershell -File scripts\build-release.ps1`
-5. `powershell -File scripts\deploy.ps1 -Zip <刚出的包>`（部署到运行区，本机实测一遍）
-6. `git tag -a v<版本> -m "<版本> release point"` + 推 GitHub Release（附 zip + `.sha256`）
+4. 提交源码，再运行 `powershell -File scripts\build-release.ps1`（要求工作树干净）
+5. `powershell -File scripts\deploy.ps1 -Zip <刚出的包>`，随后执行 `verify-deploy.mjs` 并启动运行区实机验收
+6. 走 release 分支与 PR，CI 通过后 squash 合入 main，在合并提交上打 tag，再发布 GitHub Release（附 zip + `.sha256`）；具体命令见 [发布链路](docs/发布链路.md)
 
 **这六步是一条链，不许停在中间**（2026-11-16 起）：**升版本号 = 发布**。
 没有"内部构建"这种中间态了——上一版曾允许 `-Internal` 打出"不打 tag、不发 Release 的内部包"，

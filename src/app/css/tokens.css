@@ -24,6 +24,7 @@
   --brand-2:#5b6be0;
   --brand-soft:#e8ebfa;
   --brand-ink:#2c3aa0;
+  --action:#4353c9; --action-text:#fff;
   /* 语义色：基色（--ok/--warn/--bad/--info）用于**填充/描边/边条**——面积大，不受 4.5:1 约束；
      `-ink` 后缀专供「浅色语义底上的**文字**」。2026-10-11 逐个实算对比度：
        原 --warn:#c07f10 在 --warn-soft:#faf0da 上只有 2.9:1（琥珀底深字，正是用户点名的右栏提示配色）
@@ -60,7 +61,7 @@
   --shadow-s:0 1px 2px rgba(40,35,20,.06), 0 2px 8px -4px rgba(40,35,20,.10);
   --shadow-m:0 2px 4px rgba(40,35,20,.06), 0 12px 32px -14px rgba(40,35,20,.22);
   --shadow-l:0 4px 12px rgba(40,35,20,.10), 0 28px 64px -20px rgba(40,35,20,.30);
-  --top-h:54px; --side-w:216px; --drawer-w:600px;
+  --top-h:64px; --side-w:208px; --drawer-w:600px;
   --font-ui:'Microsoft YaHei UI','Segoe UI Variable Text','Segoe UI','PingFang SC','Hiragino Sans GB','Source Han Sans SC','Noto Sans CJK SC',system-ui,-apple-system,sans-serif;
   --font-num:'Consolas','JetBrains Mono','Segoe UI',var(--font-ui);
   --ease:cubic-bezier(.2,.7,.3,1);
@@ -81,6 +82,7 @@ html[data-theme="dark"]{
   --brand-2:#8f9bf5;
   --brand-soft:#232a4a;
   --brand-ink:#c3cbff;
+  --action:#b6c0ff; --action-text:#171e36;
   --ok:#42c08d; --ok-soft:#16302a;   --ok-ink:#42c08d;     /* 深色底上基色已 5.6:1，-ink 与基色同值 */
   --warn:#dfae58; --warn-soft:#33290f; --warn-ink:#dfae58; /* 7.0:1 */
   --bad:#f2788c; --bad-soft:#3a1c24;  --bad-ink:#f2788c;   /* 6.2:1 */

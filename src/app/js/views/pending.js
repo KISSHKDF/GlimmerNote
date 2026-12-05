@@ -6,30 +6,37 @@
   let askFilter = '全部', kindFilter = '全部', showDone = false;
   let viewList = [];      // 当前筛选+排序后的展示列表（灯箱画廊与列表同序）
 
+  const isGlobal = p => !String(p.student || '').trim() && (p.askWho === '系统' || p.kind === '系统维护');
+  function scopeItems(items) {
+    return M.pendingInScope(items);
+  }
+
   /* ★ 2026-11-05：顶栏也要报欠账 —— 只看「未办结 N 条」会让人以为一切正常，
      而真相是「回了但没人执行」的条目堆在另一个看不见的抽屉里。 */
   V.sub = () => {
-    const n = M.pendingOpen().length;
-    const owes = (M.pendingDone ? M.pendingDone() : []).filter(p => p.status !== '已作废' && p.closed !== true).length;
-    return '未办结 ' + n + ' 条' + (owes ? '（欠账 ' + owes + ' 条待执行）' : '') + (showDone ? '（含已办结展示）' : '');
+    const n = scopeItems(M.pendingOpen()).length;
+    const owes = owesList().length;
+    return '范围：' + M.student() + ' · 未办结 ' + n + ' 条' + (owes ? '（欠账 ' + owes + ' 条待执行）' : '') + (showDone ? '（含已办结展示）' : '');
   };
 
   V.render = function (el) {
-    const open = M.pendingOpen();
-    const byAsk = M.pendingByAsk();
+    const open = scopeItems(M.pendingOpen());
+    const byAsk = Object.fromEntries(M.ASK_ORDER.map(a => [a, open.filter(p => p.askWho === a)]));
     const sp = (M.state && M.state.pending) || {};
-    const noQref = new Set(sp.noQref || []), noBox = new Set(sp.noBox || []);
+    const scopeIds = new Set(open.concat(scopeItems(M.pendingDone())).map(p => p.id));
+    const noQref = new Set((sp.noQref || []).filter(id => scopeIds.has(id))), noBox = new Set((sp.noBox || []).filter(id => scopeIds.has(id)));
+    const dupId = (sp.dupId || []).filter(d => scopeIds.has(d.id));
     const items = items4view(open);
 
     el.innerHTML =
       '<div class="askbar">' + M.ASK_ORDER.map(a =>
-        '<div class="askstat' + (askFilter === a ? ' on' : '') + (byAsk[a].length >= 5 ? ' stuck' : '') + '" data-ask="' + a + '">' +
-        '<b class="num">' + M.ASK_IC[a] + ' ' + byAsk[a].length + '</b><i>问' + a + ' · ' + U.esc(M.ASK_HINT[a]) + '</i></div>').join('') +
-      '<div class="askstat' + (askFilter === '全部' ? ' on' : '') + '" data-ask="全部"><b class="num">Σ ' + open.length + '</b><i>全部 · 积压≥5 的区域标红</i></div>' +
+        '<button type="button" class="askstat' + (askFilter === a ? ' on' : '') + (byAsk[a].length >= 5 ? ' stuck' : '') + '" style="text-align:left;font:inherit;color:inherit" aria-pressed="' + (askFilter === a) + '" data-ask="' + a + '">' +
+        '<b class="num">' + M.ASK_IC[a] + ' ' + byAsk[a].length + '</b><i>问' + a + ' · ' + U.esc(M.ASK_HINT[a]) + '</i></button>').join('') +
+      '<button type="button" class="askstat' + (askFilter === '全部' ? ' on' : '') + '" style="text-align:left;font:inherit;color:inherit" aria-pressed="' + (askFilter === '全部') + '" data-ask="全部"><b class="num">Σ ' + open.length + '</b><i>全部 · 积压≥5 的区域标红</i></button>' +
       '</div>' +
 
       '<div class="row" style="margin-bottom:12px">' +
-      '<div class="chips" id="pdKinds">' + ['全部'].concat(M.KINDS).map(k => '<span class="chip' + (k === kindFilter ? ' on' : '') + '" data-v="' + U.esc(k) + '">' + U.esc(k) + '</span>').join('') + '</div>' +
+      '<div class="chips" id="pdKinds">' + ['全部'].concat(M.KINDS).map(k => '<button type="button" class="chip' + (k === kindFilter ? ' on' : '') + '" aria-pressed="' + (k === kindFilter) + '" data-v="' + U.esc(k) + '">' + U.esc(k) + '</button>').join('') + '</div>' +
       '<span class="tb-sp"></span>' +
       '<label class="opt-item small"><input type="checkbox" id="pdDone"' + (showDone ? ' checked' : '') + '> 显示已办结</label>' +
       '<button class="btn sm" id="pdExport">📤 导出办结包</button>' +
@@ -43,7 +50,7 @@
       owesBanner() +
       /* 2026-10-21：编号重号必须在工作台显式报红。重号时「确认办结」会打到另一条（多为已作废那条），
          表现是"点了没反应/办完还在"，而界面还给绿灯——这条横幅就是让那种静默失效无处藏。 */
-      ((sp.dupId && sp.dupId.length) ? '<div class="pp-note bad" style="margin-bottom:12px">⛔ 台账编号重号 ' + sp.dupId.map(d => U.esc(d.id) + '×' + d.count).join('、') + '：同一编号有多条，办结可能落到另一条上（办完不消失）。请让 agent 给拆出来的新条目重新取号。</div>' : '') +
+      (dupId.length ? '<div class="pp-note bad" style="margin-bottom:12px">⛔ 台账编号重号 ' + dupId.map(d => U.esc(d.id) + '×' + d.count).join('、') + '：同一编号有多条，办结可能落到另一条上（办完不消失）。请让 agent 给拆出来的新条目重新取号。</div>' : '') +
       '<div id="pdList"></div>';
 
     el.querySelectorAll('[data-ask]').forEach(a => a.onclick = () => { askFilter = a.dataset.ask; S.render(); });
@@ -84,7 +91,8 @@
          现在：未办结在前、已办结在后按 resolvedAt 倒序，两段各自稳定。
          ★ 2026-11-05：已办结条目改从 `M.pendingDone()` 取（状态包的 `doneItems`）——
          此前它们压根不在 `items` 里，「显示已办结」勾了也是空的（用户报障「没人看、没人懂」）。 */
-      const done = M.pendingDone().slice().sort((a, b) => String(b.resolvedAt || '').localeCompare(String(a.resolvedAt || ''))).slice(0, 40);
+      const done = scopeItems(M.pendingDone()).filter(p => kindFilter === '全部' || p.kind === kindFilter)
+        .sort((a, b) => String(b.resolvedAt || '').localeCompare(String(a.resolvedAt || ''))).slice(0, 40);
       const staleness = x => U.diffDays(x.raisedAt || '2026-01-01', U.today());
       const openSorted = items.slice().sort((a, b) => (staleness(b) || 0) - (staleness(a) || 0));
       const doneSorted = done.slice().sort((a, b) => String(b.resolvedAt || '').localeCompare(String(a.resolvedAt || '')));
@@ -108,11 +116,11 @@
        （buildGallery 的 `!p.derived`）⇒ 点它的图只会弹一句 toast，灯箱打不开。
        ⇒ 标记出来，别的消费方（测试、将来的脚本）就能按同一口径判断"这条能不能进灯箱"。 */
     return '<div class="pd-item' + (owes ? ' owes' : '') + '" id="pd-' + U.esc(p.id) + '"' +
-      (p.derived ? ' data-derived="1"' : '') + '>' +
+      (p.derived ? ' data-derived="1"' : '') + (isGlobal(p) ? ' data-global="1"' : '') + '>' +
       '<div class="pd-top"><span class="tag ' + (done ? 'gray' : stale == null || stale >= 3 ? 'bad' : 'warn') + '">' + U.esc(p.id) + '</span>' +
       '<span class="tag gray">' + U.esc(p.kind || '') + '</span>' +
       '<span class="tag info">' + (M.ASK_IC[p.askWho] || '') + ' 问' + U.esc(p.askWho || '') + '</span>' +
-      '<span class="small num muted">' + U.esc(p.student || '') + (p.subject ? '·' + U.esc(p.subject) : '') + (p.cardId ? ' · ' + U.esc(p.cardId) : '') + '</span>' +
+      '<span class="small num muted">' + U.esc(isGlobal(p) ? '全局系统项' : (p.student || '未分配学生')) + (p.subject ? '·' + U.esc(p.subject) : '') + (p.cardId ? ' · ' + U.esc(p.cardId) : '') + '</span>' +
       '<span class="small muted">' + U.esc(p.raisedAt || '') + ' · 挂起 ' + U.daysText(stale) + '</span>' + redBar +
       (p.qRef ? '<span class="tag ok">' + U.esc(p.qRef) + '</span>' : '') +
       (done ? '<span class="tag ' + (p.status === '已确认' ? 'ok' : '') + '" style="margin-left:auto">' + U.esc(p.status) + '</span>' : '') +
@@ -161,7 +169,7 @@
      判据：已办结（status≠未确认）但 `closed !== true`（判定或处置缺一）⇒ 欠账。
      数据源：状态包的 `doneItems`（`门禁 --json` 新增）。 */
   function owesList() {
-    return M.pendingDone().filter(p => p.status !== '已作废' && p.closed !== true);
+    return scopeItems(M.pendingDone()).filter(p => p.status !== '已作废' && p.closed !== true);
   }
   function owesBanner() {
     const list = owesList();
@@ -512,7 +520,7 @@
     /* evidenceOk === false（文件不在/路径非法）不进灯箱——进去只会是一块空白，
        而灯箱本来就该是「看图办结」的地方。列表里那些条目会显示红块和补图命令。
        ★ 2026-11-14（异议桥）：派生条目也不进 —— 灯箱的办结按钮写 T 台账，对派生条目必失败。 */
-    return viewList.filter(p => !p.derived && p.evidence && p.evidenceOk !== false && (!p.status || p.status === '未确认'));
+    return scopeItems(viewList).filter(p => !p.derived && p.evidence && p.evidenceOk !== false && (!p.status || p.status === '未确认'));
   }
   function gItem(p) {
     /* 2026-10-15 用户指正：待办灯箱此前 orig=证据图自身 ⇒ 「⇄/🗂」开到的还是裁图，永远到不了整页。
@@ -563,7 +571,7 @@
       orig: hasOrig ? orig : p.evidence,
       origBox: hasOrig ? origBox : null,
       origBy: hasOrig ? origBy : '待办证据图',
-      title: '待办 ' + p.id + ' · ' + (p.student || '') + (p.subject ? '·' + p.subject : '') + ' · ' + (p.source || ''),
+      title: '待办 ' + p.id + ' · ' + (isGlobal(p) ? '全局系统项' : (p.student || '未分配学生')) + (p.subject ? '·' + p.subject : '') + ' · ' + (p.source || ''),
       chips: '<span class="tag warn">' + U.esc(p.id) + '</span><span class="tag gray">' + U.esc(p.kind || '') + '</span>' +
         '<span class="tag info">' + (M.ASK_IC[p.askWho] || '') + ' 问' + U.esc(p.askWho || '') + '</span>' +
         (p.qRef ? '<span class="tag ok">📍 ' + U.esc(p.qRef) + '</span>' : '') + bNormNote,
@@ -770,7 +778,7 @@
     S.drawer({
       title: '＋ 记一条新待办（进 _待确认.json 唯一真源）',
       body: '<div class="stack" style="gap:11px">' +
-        '<div class="opt-item">学生 <select id="paKid">' + kids.map(k => '<option>' + U.esc(k) + '</option>').join('') + '</select>' +
+        '<div class="opt-item">学生 <select id="paKid">' + kids.map(k => '<option' + (k === M.student() ? ' selected' : '') + '>' + U.esc(k) + '</option>').join('') + '</select>' +
         '　学科 <input type="text" id="paSubj" style="width:110px" placeholder="数学"></div>' +
         '<div class="opt-item">关联卡号 <input type="text" id="paCard" style="width:120px" placeholder="P0012">　类型 <select id="paKind">' + M.KINDS.map(k => '<option>' + k + '</option>').join('') + '</select>' +
         '　问谁 <select id="paAsk">' + M.ASK_ORDER.map(k => '<option>' + k + '</option>').join('') + '</select></div>' +

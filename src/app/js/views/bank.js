@@ -5,6 +5,7 @@
 
   const DEFAULT = { q: '', subject: '全部', diff: '全部', layer: '全部', stage: '全部', state: '全部', blind: '全部', code: '', kp: '', hasImg: false, sort: 'new' };
   let f = Object.assign({}, DEFAULT, U.lsGet('ctb2.filters', {}));
+  let mdRequest = 0;
   const save = () => U.lsSet('ctb2.filters', f);
 
   V.sub = () => { const n = filtered().length; return '筛选出 ' + n + ' 题'; };
@@ -74,6 +75,7 @@
     const all = M.cardsOf();
     const subjects = ['全部'].concat([...new Set(all.map(x => x.subject))]);
     const fn = filtered().length;
+    const advancedN = ['diff', 'layer', 'stage', 'blind'].filter(k => f[k] !== '全部').length + (f.kp ? 1 : 0) + (f.code ? 1 : 0);
     /* ★ 2026-10-26 重做筛选台（用户截图原话「这个界面好丑啊，就不能改漂亮点嘛」）。
        旧结构的毛病：四行胶囊各自把第一个"全部"当标签用 ⇒ 每行起点不齐、错因和状态挤一行、
        盲解和"只有图"挤一行；搜索框/下拉/按钮三种控件高矮不一。
@@ -90,18 +92,19 @@
       '<button class="btn sm ghost bk-reset" id="bkReset">重置筛选</button></div>' +
       '<div class="bk-frows">' +
       row('学科', chipRow('subject', subjects, f.subject)) +
+      row('状态', chipRow('state', ['全部', '未复习', '到期', '复习中', '待批改', '已掌握', '已归档'], f.state)) +
+      '<details class="advanced-options"' + (advancedN ? ' open' : '') + '><summary>更多筛选' + (advancedN ? ' · 已启用 ' + advancedN + ' 项' : ' · 难度、错因与考点') + '</summary><div class="stack" style="gap:8px">' +
       row('难度', chipRow('diff', ['全部'].concat(M.DIFFS), f.diff)) +
       row('错因', '<div class="chips">' +
         '<span class="chip' + (f.layer === '全部' ? ' on' : '') + '" role="button" tabindex="0" data-k="layer" data-v="全部">全部</span>' +
         ['K', 'L', 'S'].map(k => '<span class="chip' + (f.layer === k ? ' on' : '') + '" role="button" tabindex="0" data-k="layer" data-v="' + k + '" title="' + M.LAYER[k].name + '"><span class="chip-dot" style="background:' + M.LAYER[k].color + '"></span>' + k + ' ' + M.LAYER[k].name + '</span>').join('') + '</div>') +
-      row('状态', chipRow('state', ['全部', '未复习', '到期', '复习中', '待批改', '已掌握', '已归档'], f.state)) +
       /* ★ 2026-11-13（批次 4 / 错因阶段维）：'未填' 是显式选项 —— 点它就是要一份"还没定阶段的清单"。
          title 里写清这一维与 K/L/S 正交，免得用户以为它是错因层的别名。 */
       row('阶段', chipRow('stage', ['全部', '审题', '转化', '求解', '书写', '未填'], f.stage,
         v => v === '未填' ? '未填' : v === '全部' ? '全部' : v)) +
       row('盲解', chipRow('blind', ['全部', 'ok', 'no'], f.blind, v => v === 'ok' ? '已通过' : v === 'no' ? '未过 / 存疑' : '全部')) +
       row('考点', kpSelect(all)) +
-      '</div></div>' +
+      '</div></details></div></div>' +
       stateGapNote() +
       '<div class="row bk-bar"><span class="small muted" id="bkCount">' + countHtml(fn) + '</span>' +
       '<span class="small muted">· 点击行看详情；勾选进组卷篮</span>' +
@@ -301,6 +304,7 @@
     if (f.subject !== '全部') active.push('学科 ' + U.esc(f.subject));
     if (f.diff !== '全部') active.push('难度 ' + U.esc(f.diff));
     if (f.layer !== '全部') active.push('错因层 ' + U.esc(f.layer));
+    if (f.stage !== '全部') active.push('阶段 ' + U.esc(f.stage));
     if (f.state !== '全部') active.push('状态 ' + U.esc(f.state));
     if (f.blind !== '全部') active.push('盲解 ' + (f.blind === 'ok' ? '已通过' : '未过/存疑'));
     if (f.kp) active.push('考点 ' + U.esc(f.kp));       // 2026-11-09：新筛选项必须同步空态清单（F-RB-3 空态不得说谎）
@@ -334,9 +338,9 @@
   function openCard(x) {
     if (!x) return;
     const c = x.card;
-    const pendingRel = M.pendingOpen().filter(p => p.cardId === c.id);
+    const pendingRel = M.pendingOpen().filter(p => p.cardId === c.id && p.student === x.kid);
     const figKey = x.kid + '|' + c.id, fig = (M.state.figState || {})[figKey], blindFresh = (M.state.blindFresh || {})[figKey];
-    S.drawer({
+    const owner = S.drawer({
       title: c.id + ' · ' + (c.type || '题目'),
       chips: '<span class="' + layerCls(c.causeLayer) + '">' + U.esc((c.causeLayer || '') + (c.causeCode || '')) + '</span>' +
         '<span class="tag sj" style="background:' + U.sjColor(x.subject) + '">' + U.esc(x.kid + '·' + x.subject) + '</span>',
@@ -402,7 +406,7 @@
         }, M.origOf(c));
         d.querySelectorAll('[data-open]').forEach(t => t.onclick = () => S.lightbox([lbItem(t.dataset.open, c.id + ' 原卷')]));
         const bImg = d.querySelector('#dvImg'); if (bImg) bImg.onclick = () => S.lightbox([lbItem(c.img || c.stem, c.id + ' 原卷大图')]);
-        const bMd = d.querySelector('#dvMd'); if (bMd) bMd.onclick = () => showMd(c);
+        const bMd = d.querySelector('#dvMd'); if (bMd) bMd.onclick = () => showMd(c, owner);
         const bB = d.querySelector('#dvBasket'); if (bB) bB.onclick = () => { M.basketToggle(x); S.closeDrawer(); S.render(); };
         const bR = d.querySelector('#dvReview'); if (bR) bR.onclick = () => { M.startSession([x]); S.closeDrawer(); S.route('review'); };
         d.querySelectorAll('[data-pend]').forEach(p => p.onclick = () => { S.closeDrawer(); S.route('pending', { anchor: 'pd-' + p.dataset.pend }); });
@@ -410,10 +414,12 @@
     });
   }
   function kv(k, v) { return '<dt>' + k + '</dt><dd>' + v + '</dd>'; }
-  function showMd(c) {
+  function showMd(c, owner) {
+    const request = ++mdRequest;
     H.readFile(M.relPathTmp(c.md)).then(r => {
+      if (request !== mdRequest || !S.drawerIsCurrent(owner)) return;
       S.drawer({ title: c.id + ' · 错题记录', body: '<div class="mdv">' + CTB.md(r.text || '') + '</div>' });
-    }).catch(e => S.toast('读取失败：' + e.message, 'bad'));
+    }).catch(e => { if (request === mdRequest && S.drawerIsCurrent(owner)) S.toast('读取失败：' + e.message, 'bad'); });
   }
   M.relPathTmp = rel => H.relPath(rel);   /* 与 host.relPath 同一实现，这里只是取用别名 */
 })();

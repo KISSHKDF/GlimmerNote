@@ -180,6 +180,7 @@ function cardsOf(idx, idxDir, subjectName) {
     const o = Object.assign({}, c);
     delete o.dir;
     o.id = c.id;
+    o.cardDir = enc(cardDirRel);
     o.img = fs.existsSync(imgAbs) ? enc(path.join(cardDirRel, '原卷截图.jpg')) : null;
     o.md = fs.existsSync(mdAbs) ? enc(path.join(cardDirRel, '错题记录.md')) : null;
     o.stem = fs.existsSync(stemAbs) ? enc(path.join(cardDirRel, '题干.jpg')) : null;

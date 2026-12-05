@@ -2,16 +2,11 @@
 /**
  * 多问整题的答案覆盖回归（2026-11-26 建）—— 「答案册只答了错的那一问」的永久护栏。
  *
- * 用户原话（点卡到具体编号）：
- *   「拾光小册，某学生，m0063，问了两个问题，但是给家长用的答案只是回答了第二问，
- *     为什么不把第一问的答案也加上？」
- *
- * 实测根因（不是渲染 bug，是**录题口径**的缺口）：
+ * 历史根因（录题口径的缺口）：
  *   录题配方只规定「**收哪一问**」（只收错的那一问），没规定「**答案要答哪一问**」
  *   ⇒ `answer` 只登记了错的那一问的答案；
  *   而印刷版题干里 (1)(2) 两问都在（卷面让孩子做两问）⇒ 家长拿答案册**判不了另一问**。
- *   M0063 实测（用本仓自己的渲染代码复现）：题干 `(1)求…月平均增长率；(2)…降价多少元`，
- *   答案册印出来只有「答案：降价8元」。
+ *   本用例从零构造两问算术题，不再依赖用户卡号或用户库的整改状态。
  *
  * 断言分四段：
  *   M. 判据本身（单元）：被问/被引用/选择/合卡/只印一问 —— 逐条钉死边界；
@@ -20,15 +15,18 @@
  *   L. 接线：门禁 `judge` 里必须真的调这个判据（源码级断言，防"判据写了但没接"）；
  *   R. 渲染：答案册里必须能看见逐问标注（用真渲染代码跑，验证纸面效果）。
  *
- * 全部只读：不写库、不起壳。退出码 0=全绿。
+ * 只读仓库源码；写盘仅限自建临时合成库，不起壳。退出码 0=全绿。
  */
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { spawnSync } = require('child_process');
+/* 固定使用仓库合成库的物化/清扫工具，直接单跑也不探测用户库。 */
+process.env.CTB_TEST_LIB = require('./_合成库.cjs').fixtureLibDir();
 const E = require('./_测试环境.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
-const LIB = E.LIB;
+const LIB = E.allocTempDir();
 let fails = 0, total = 0;
 const A = (n, ok, d) => { total++; console.log(`${ok ? '[OK]  ' : '[FAIL]'} ${n}${d !== undefined ? '  → ' + String(d).slice(0, 220) : ''}`); if (!ok) fails++; };
 
@@ -74,9 +72,27 @@ function allCards() {
 }
 const stemOf = x => { const p = path.join(x.dirAbs, '题干.html'); return fs.existsSync(p) ? fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '') : ''; };
 
+function runGate(args) {
+  const r = spawnSync(process.execPath, [E.tool('_作答门禁.mjs'), ...args], {
+    cwd: ROOT, encoding: 'utf8', timeout: 30000, windowsHide: true,
+    env: { ...process.env, CTB_DATA: LIB, CTB_TEST_LIB: LIB },
+  });
+  if (r.error || r.status === null) throw r.error || new Error('作答门禁未正常退出');
+  return { code: r.status, out: String(r.stdout || ''), err: String(r.stderr || '') };
+}
+
 function runAll() {
+  const student = '合成学生';
+  const card = { id: 'T9101', dir: 'T9101-两问算术', question: '(1)求5+7；(2)求3×6。', answer: '(1) 12；(2) 18', type: '解答题', source: '合成算术卷 · 第1题' };
+  const base = path.join(LIB, '八年级-合成学生');
+  const dir = path.join(base, '数学', card.dir);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(base, '_索引.json'), JSON.stringify({ student, subjects: { 数学: { items: [card] } } }) + '\n', 'utf8');
+  fs.writeFileSync(path.join(dir, '题干.html'), '<div class="stem"><p class="stem-lead">(1)求5+7；(2)求3×6。</p></div>\n', 'utf8');
+  const declared = runGate(['补登', '--card', student + '|' + card.id, '--mode', 'zone', '--scope', 'full']);
+  if (declared.code !== 0) throw new Error(declared.out + declared.err);
   const cards = allCards();
-  console.log(`库根 ${LIB}：${cards.length} 张卡\n`);
+  console.log(`自建合成库 ${LIB}：${cards.length} 张卡\n`);
 
   /* ================= M. 判据本身（单元） ================= */
   {
@@ -116,20 +132,13 @@ function runAll() {
       r7.multi === true && r7.missing.length === 1 && r7.missing[0] === 2,
       `问 ${r7.asked.join(',')} / 缺 ${r7.missingText}`);
 
-    /* M8 用户点名的 M0063：必须被这条判据**覆盖**（能被解析成多问整题），
-       且整改后**不再报缺口**（它已于 2026-11-26 补齐为逐问标注）。
-       ⚠ 断言的是"能被覆盖 + 现在是齐的"，不是"现在还缺"。 */
-    const m63 = cards.find(x => x.item.id === 'M0063' && x.item.question && /徽章/.test(String(x.item.question)));
-    if (m63) {
-      const r = K.multiPartCoverage(m63.item, { stemHtml: stemOf(m63) });
-      A('M8 用户点名的 M0063（徽章题）能被覆盖，且已整改为逐问标注',
-        r.multi === true && r.missing.length === 0,
-        `问 ${r.asked.join(',')} / 缺 ${r.missingText || '无'}`);
-    } else {
-      A('M8 用户点名的 M0063（徽章题）能被覆盖，且已整改为逐问标注', false, '真库里没找到 M0063（徽章题）');
-    }
+    const sample = cards.find(x => x.item.id === card.id);
+    const coverage = sample && K.multiPartCoverage(sample.item, { stemHtml: stemOf(sample) });
+    A('M8 从合成索引和题干读出的两问整题能被覆盖，且逐问答案齐全',
+      !!coverage && coverage.multi === true && coverage.asked.join(',') === '1,2' && coverage.missing.length === 0,
+      coverage ? `问 ${coverage.asked.join(',')} / 缺 ${coverage.missingText || '无'}` : '合成卡未被读出');
 
-    /* M9 真库回归：多问整题卡的**主答案必须逐问标注**（整改后 0 缺口） */
+    /* M9 库级正例必须实际检查到多问卡，不能以空库的 0 缺口假绿。 */
     const flagged = [];
     for (const x of cards) {
       const stem = stemOf(x);
@@ -137,16 +146,13 @@ function runAll() {
       const r = K.multiPartCoverage(x.item, { stemHtml: stem });
       if (r.multi && r.missing.length) flagged.push({ x, r });
     }
-    A('M9 真库：多问整题的主答案已全部逐问标注（0 缺口）', flagged.length === 0,
+    A('M9 合成库：多问整题的主答案已全部逐问标注（0 缺口）', cards.length === 1 && !!coverage && coverage.multi && flagged.length === 0,
       `${flagged.length} 张命中：${flagged.map(f => f.x.key).join(' ')}`);
   }
 
   /* ================= N. 阴性自证（门禁必须真的会红） ================= */
   {
-    /* N1：造一张「只答第二问」的卡，接线后的 judge 必须报红。
-       ⚠ 做法：把 `_作答门禁.mjs` 的 judge 抽出来跑？它依赖太多私有函数 ⇒ 改用**行为等价**的路径：
-         直接跑真门禁的判定入口（`门禁 --json`）不方便塞假卡 ⇒ 这里退一步：
-         用同一判据 + 同一调用形状验证「缺口 ⇒ problems 非空」。 */
+    /* 判据边界仍保留，另在临时库上真跑门禁证明接线会阻断。 */
     const fakeStem = '<div class="stem"><p class="stem-lead">(1)求月平均增长率；(2)求降价多少元。</p></div>';
     const fakeCard = { id: 'T-MP', answer: '(2) 降价8元', answerMode: 'zone', answerScope: 'full' };
     const rr = K.multiPartCoverage(fakeCard, { stemHtml: fakeStem });
@@ -155,6 +161,22 @@ function runAll() {
     const fixed = { ...fakeCard, answer: '(1) 月平均增长率25%；(2) 降价8元' };
     const rf = K.multiPartCoverage(fixed, { stemHtml: fakeStem });
     A('N2 阴性对照：补齐第一问 ⇒ 通过', rf.missing.length === 0, `缺 ${rf.missingText}`);
+
+    const changed = runGate(['补登', '--card', student + '|' + card.id, '--answer', '(2) 18']);
+    if (changed.code !== 0) throw new Error(changed.out + changed.err);
+    const badGate = runGate(['门禁', '--json']);
+    const badJson = JSON.parse(badGate.out);
+    A('N3 真门禁：只答第二问 ⇒ exit 1，且明确阻断缺失的第一问',
+      badGate.code === 1 && badJson.ok === false && badJson.stats.total === 1 && badJson.stats.block === 1 &&
+      badJson.cards[student + '|' + card.id].ok === false && badJson.problems.some(p => p.includes(card.id) && /第\s*1\s*问/.test(p)),
+      `exit=${badGate.code} ${badJson.problems.join('；')}`);
+    const repaired = runGate(['补登', '--card', student + '|' + card.id, '--answer', card.answer]);
+    if (repaired.code !== 0) throw new Error(repaired.out + repaired.err);
+    const goodGate = runGate(['门禁', '--json']);
+    const goodJson = JSON.parse(goodGate.out);
+    A('N4 真门禁：同卡补齐第一问 ⇒ exit 0，实际检查1张卡且0阻断',
+      goodGate.code === 0 && goodJson.ok === true && goodJson.stats.total === 1 && goodJson.stats.block === 0 && goodJson.cards[student + '|' + card.id].ok === true,
+      `exit=${goodGate.code} ${JSON.stringify(goodJson.stats)}`);
   }
 
   /* ================= L. 接线（判据必须真的接进门禁） ================= */
@@ -191,12 +213,15 @@ function runAll() {
       const traceLines = new Function('U', 'return (' + mT[0].replace(/^function traceLines/, 'function') + ')')(U);
       const ansHtml = new Function('U', 'M', 'H', 'shHead', 'traceLines', 'return (' + m[0].replace(/^function ansHtml/, 'function') + ')')(
         U, M, CTB.host, (t) => '<div class="sh-h"></div>', traceLines);
-      const card = { id: 'M0063', answer: '(1) 月平均增长率25%；(2) 降价8元', answerMode: 'zone' };
-      const html = ansHtml('卷', [{ kid: '学生甲', card }]);
+      const renderedCard = allCards()[0].item;
+      const html = ansHtml('合成算术卷', [{ kid: student, card: renderedCard }]);
       const plain = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
       A('R1 答案册印出逐问标注（家长看得见哪句答哪一问）',
-        plain.includes('(1)') && plain.includes('(2)') && plain.includes('月平均增长率25%') && plain.includes('降价8元'),
+        plain.includes('(1) 12') && plain.includes('(2) 18') && plain.includes(card.id),
         plain.slice(0, 200));
+      const broken = ansHtml('合成算术卷', [{ kid: student, card: { ...renderedCard, answer: '(2) 18' } }]);
+      A('R2 纸面阴性：同卡删去第一问答案后，答案册确实缺第一问标注',
+        broken.includes('(2) 18') && !broken.includes('(1) 12') && html.includes('(1) 12'));
     }
   }
 

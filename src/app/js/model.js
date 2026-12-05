@@ -310,9 +310,9 @@
     const m = {}; for (const x of cards) for (const kp of ((x.card && x.card.kpoints) || [])) { if (kp == null || kp === '') continue; m[kp] = (m[kp] || 0) + 1; }   // F-17：null 不入榜
     return U.sortEntries(m).filter(e => !minN || e[1] >= minN);
   };
-  M.heatValues = function () {
+  M.heatValues = function (cards = M.cards) {
     const v = {};
-    for (const x of M.cards) {
+    for (const x of cards) {
       if (x.card.sourceDate) v[x.card.sourceDate] = (v[x.card.sourceDate] || 0) + 1;      // 入册日
       for (const r of (x.card.reviews || [])) if (r && r.date) v[r.date] = (v[r.date] || 0) + 1; // 复习日（r 判空：脏数据可能混入 null 元素，2026-10-16 实测启动即崩）
     }
@@ -328,6 +328,10 @@
   M.pendingDone = () => (M.state && M.state.pending && M.state.pending.doneItems) || [];
   M.pendingAll = () => M.pendingItems().concat(M.pendingDone());
   M.pendingOpen = () => M.pendingItems().filter(i => i.status !== '已确认' && i.status !== '已作废');
+  M.pendingInScope = function (items = M.pendingOpen()) {
+    const student = M.student();
+    return (items || []).filter(p => student === '全部' || p.student === student || (!String(p.student || '').trim() && (p.askWho === '系统' || p.kind === '系统维护')));
+  };
   M.pendingByAsk = function () {
     const g = {}; for (const a of M.ASK_ORDER) g[a] = [];
     for (const it of M.pendingOpen()) (g[it.askWho] = g[it.askWho] || []).push(it);
@@ -437,12 +441,13 @@
     if (!s) { U.lsDel(M.SESSION_KEY); return; }
     U.lsSet(M.SESSION_KEY, {
       startedAt: s.startedAt,
+      quick: s.quick === true,
       idx: s.idx,
       results: s.results,
       gradeLog: s.gradeLog || [],           // ★ 2026-12-01：判定事件栈（撤销的真相源）
       skipped: s.skipped || {},
       committed: s.committed || {},
-      refs: (s.queue || []).map(r => ({ kid: r.kid, subject: r.subject, id: r.card.id, key: r.key || (r.kid + '|' + r.subject + '|' + r.card.id) })),
+      refs: (s.queue || []).map(r => ({ kid: r.kid, subject: r.subject, id: r.card.id, key: r.key || (r.kid + '|' + r.subject + '|' + r.card.id), _rq: r._rq || 0 })),
     });
   };
   /** 启动恢复：把上次没落完的会话接回来。返回 {restored, dropped}（供 UI 提示）。 */
@@ -451,14 +456,18 @@
     if (!saved || !Array.isArray(saved.refs) || !saved.refs.length) return { restored: false, dropped: 0 };
     const queue = [];
     let dropped = 0;
-    for (const ref of saved.refs) {
-      const x = M.cardsOf().find(c => c.kid === ref.kid && c.subject === ref.subject && c.card.id === ref.id);
-      if (x) queue.push(x); else dropped++;
+    const positions = [];
+    for (const [i, ref] of saved.refs.entries()) {
+      positions[i] = queue.length;
+      const x = M.cards.find(c => c.kid === ref.kid && c.subject === ref.subject && c.card.id === ref.id);
+      if (x) queue.push(ref._rq ? Object.assign({}, x, { _rq: ref._rq }) : x); else dropped++;
     }
+    positions[saved.refs.length] = queue.length;
     if (!queue.length) { U.lsDel(M.SESSION_KEY); return { restored: false, dropped }; }
     M.session = {
       queue,
-      idx: Math.min(Number(saved.idx) || 0, queue.length),
+      idx: positions[U.clamp(Number(saved.idx) || 0, 0, saved.refs.length)],
+      quick: saved.quick === true,
       results: saved.results || {},
       gradeLog: Array.isArray(saved.gradeLog) ? saved.gradeLog : [],
       skipped: saved.skipped || {},
@@ -483,17 +492,24 @@
     }
     /* 被剔除的卡（已撤/已改号）其判定一并清掉 —— 判定跟着卡走，卡没了判定留着
        会在结算屏变成"幽灵条目"（落库时对不上号）。 */
-    if (dropped) {
-      const alive = new Set(queue.map(r => r.kid + '|' + r.subject + '|' + r.card.id));
-      for (const k of Object.keys(M.session.results)) if (!alive.has(k)) delete M.session.results[k];
+    const alive = new Set(queue.map(r => r.kid + '|' + r.subject + '|' + r.card.id));
+    const aliveRefs = new Set(queue.map(r => r.key));
+    const committedKeys = new Set();
+    for (const group of Object.values(M.session.committed)) {
+      group.list = (Array.isArray(group.list) ? group.list : []).filter(r => alive.has(r.kid + '|' + r.subject + '|' + r.id));
+      group.list.forEach(r => committedKeys.add(r.kid + '|' + r.subject + '|' + r.id));
     }
+    M.session.gradeLog = M.session.gradeLog.filter(ev => ev && (ev.kind === 'skip' ? aliveRefs.has(ev.key) : alive.has(ev.key) && !committedKeys.has(ev.key)));
+    if (dropped) M.session.gradeLog.forEach(ev => { ev.idxBefore = positions[U.clamp(Number(ev.idxBefore) || 0, 0, saved.refs.length)]; });
+    M.session.results = rebuildResults(M.session);
+    for (const key of Object.keys(M.session.skipped)) if (!aliveRefs.has(key)) delete M.session.skipped[key];
     M.session.idx = Math.min(M.session.idx, M.session.queue.length);
     sessionSave();
     return { restored: true, dropped };
   };
-  M.startSession = function (queue) {
+  M.startSession = function (queue, opts) {
     if (!queue.length) return null;
-    M.session = { queue, idx: 0, results: {}, gradeLog: [], committed: {}, startedAt: new Date().toISOString() };
+    M.session = { queue: queue.slice(), idx: 0, quick: !!(opts && opts.quick), results: {}, gradeLog: [], committed: {}, startedAt: new Date().toISOString() };
     sessionSave();
     return M.session;
   };
@@ -518,6 +534,7 @@
   const rebuildResults = (s) => {
     const r = {};
     for (const ev of (s.gradeLog || [])) {
+      if (ev.kind === 'skip' || !ev.id || !ev.kid || !ev.subject || !['对', '半对', '错'].includes(ev.res)) continue;
       r[ev.key] = { id: ev.id, kid: ev.kid, subject: ev.subject, res: ev.res, date: ev.date };
       if (ev.by) r[ev.key].by = ev.by;
       if (ev.note) r[ev.key].note = ev.note;
@@ -527,6 +544,7 @@
   };
   M.sessionGrade = function (res, extra) {
     const s = M.session; if (!s || !s.queue[s.idx]) return;
+    if (!['对', '半对', '错'].includes(res)) throw new Error('判分只能是对、半对或错');
     const ref = s.queue[s.idx];
     const k = ref.kid + '|' + ref.subject + '|' + ref.card.id;
     const ex = extra || {};
@@ -604,6 +622,7 @@
     const match = r => full.has(r.kid + '|' + r.id);
     let n = 0;
     for (const k of Object.keys(s.results)) { if (match(s.results[k])) { delete s.results[k]; n++; } }
+    s.gradeLog = (s.gradeLog || []).filter(ev => !match(ev) && !full.has(ev.key));
     for (const gk of Object.keys(s.committed || {})) {
       const c = s.committed[gk];
       if (!c || !Array.isArray(c.list)) continue;
@@ -668,6 +687,7 @@
     const force = !!(opts && opts.force);
     const s = M.session;
     if (!s) return [];
+    if (s.quick) throw new Error('随机速测不写入复习记录');
     s.committed = s.committed || {};
     const groups = M.sessionGroups();
     const stamp = U.today();
@@ -682,7 +702,6 @@
          批次已建但无可批内容：撤掉登记（不让它在下一次重试里阴魂不散），
          该批次可在组卷工作台按批次号「撤批」处理。 */
       if (!list.length) { delete s.committed[key]; continue; }
-      const resStr = list.map(x => x.id + '=' + x.res).join(',');
       if (!paperId) {
         const ids = list.map(x => x.id).join(',');
         const paperTitle = '屏幕复习·' + kid + subject + '·' + stamp;
@@ -696,21 +715,38 @@
         /* 立刻登记批次号 + 摘出本组判定：此后任一步失败都不会再组第二张卷 */
         s.committed[key] = { paperId: paperId, list: list.slice() };
         for (const x of list) delete s.results[x.kid + '|' + x.subject + '|' + x.id];
+        const held = new Set(list.map(x => x.kid + '|' + x.subject + '|' + x.id));
+        s.gradeLog = (s.gradeLog || []).filter(ev => !held.has(ev.key));
         sessionSave();                            // ★ F-01：摘组即持久化，崩溃后恢复"已建批、待补批改"
       }
-      const noteParts = list.filter(x => x.note).map(x => x.id + '：' + x.note);
-      const noteStr = ('屏幕复习·' + kid + subject + ' ' + stamp + (noteParts.length ? ' ｜转折点笔记 ' + noteParts.join('；') : '')).slice(0, 400);
+      /* 每条判定的日期与判分者来自作答时的事件；跨日恢复或切模式不改历史。 */
+      const grading = new Map();
+      for (const r of list) {
+        const date = r.date || stamp, by = r.by || gradByKid();
+        const bucket = date + '|' + by;
+        if (!grading.has(bucket)) grading.set(bucket, { date, by, rows: [] });
+        grading.get(bucket).rows.push(r);
+      }
+      for (const { date, by, rows } of grading.values()) {
+      const resStr = rows.map(x => x.id + '=' + x.res).join(',');
+      const noteParts = rows.filter(x => x.note).map(x => x.id + '：' + x.note);
+      const noteStr = ('屏幕复习·' + kid + subject + ' ' + date + (noteParts.length ? ' ｜转折点笔记 ' + noteParts.join('；') : '')).slice(0, 400);
       /* ★ 2026-11-14（口述确认闭环）：判分时填了转折点的卡 = 孩子口述了错因。
          编号清单随批改下发，工具侧（_标记复习 批改）据此把这几张卡的 causeConfirmed 置 true。 */
-      const causeConfirmedIds = list.filter(x => x.causeConfirmedByNote).map(x => x.id).join(',');
-      const r2 = await CTB.host.mark('批改', { paper: paperId, results: resStr, date: stamp, note: noteStr,
+      const causeConfirmedIds = rows.filter(x => x.causeConfirmedByNote).map(x => x.id).join(',');
+      const r2 = await CTB.host.mark('批改', { paper: paperId, results: resStr, date, note: noteStr,
         ...(causeConfirmedIds ? { causeConfirmed: causeConfirmedIds } : {}),
         /* ★ 2026-11-13（批次 4 / UX-10「谁判的」）：孩子模式下判分的是孩子自己（自评），否则是家长判。
            **不让人手选**：这个派生本来就准（"孩子模式"的定义就是让孩子自己判），
            多一个选择器只会多一处忘填/填错。记下来的用处是**数据自证**——
            家长能看出哪些记录是自评、自评的正确率是否异常偏高（与 UX-11 同源的那点心思）。 */
-        by: gradByKid() });
+        by });
       if (!r2 || r2.code !== 0) throw new Error('批改失败（批次 ' + paperId + ' 已建，重试只会补批改、不会重复组卷）：' + ((r2 && (r2.err || r2.out) || '').slice(-400)));
+      const written = new Set(rows.map(r => r.kid + '|' + r.subject + '|' + r.id));
+      s.gradeLog = (s.gradeLog || []).filter(ev => !written.has(ev.key));
+      s.committed[key].list = s.committed[key].list.filter(r => !written.has(r.kid + '|' + r.subject + '|' + r.id));
+      sessionSave();
+      }
       out.push(paperId + '（' + list.length + ' 题）');
       delete s.committed[key];                    // 本组全链路完成
       sessionSave();
@@ -750,6 +786,7 @@
   M.cardDirOf = function (x) {
     const card = M.cardOf(x);           // 形状统一（2026-10-25 D-063）：喂包装对象不再静默返回空串
     if (!card) return '';
+    if (card.cardDir) return U.decPath(card.cardDir);
     for (const f of M.CARD_DIR_SRC) {
       const dec = U.decPath(card[f]);
       const i = dec.lastIndexOf('/');

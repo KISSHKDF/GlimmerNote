@@ -14,19 +14,17 @@
  *      `.rd-above` 把点改到字上方。
  *   R. 渲染链路：真前端净化后 class 不被吞（否则样式再对也没用）；盲解清稿把标记变成"字+组合点"，
  *      老写法 `class="rd"` 与新写法 `class="rd rd-above"` 都必须保留这个语义。
- *   L. 真库：题面要求「加点」的卡必须有标记；标记必须一字一个。
+ *   L. 合成样本：明确构造语文点下与数学点上两类卡，题面要求「加点」必须有标记。
  *   D. 阴性自证：没有样式 / 样式被藏 / 题面要加点却没标记 / 两个字一个标记 —— 判定函数必须报红
  *      （否则门禁永远绿 = 假门禁，同 L-175）。
  *
- * 全部只读：不写库、不起壳。退出码 0=全绿。
+ * 全部样本在内存中构造，不读用户库、不起壳。退出码 0=全绿。
  */
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const E = require('./_测试环境.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
-const LIB = E.LIB;
 let fails = 0, total = 0;   /* ★ 2026-11-13：total 供 `断言=N` 对账用 */
 const A = (n, ok, d) => { total++; console.log(`${ok ? '[OK]  ' : '[FAIL]'} ${n}${d !== undefined ? '  → ' + String(d).slice(0, 200) : ''}`); if (!ok) fails++; };
 
@@ -43,40 +41,31 @@ function loadV2() {
 const CTB = loadV2();
 const M = CTB.model;
 
-/* ---------- 装载 ESM 侧：门禁判据 + 盲解清稿 ---------- */
-let GATE = null, BLIND = null;
-const asUrl = p => 'file:///' + p.replace(/\\/g, '/').replace(/^\/+/, '');
-(async () => {
-  GATE = await import(asUrl(path.join(ROOT, 'src', 'tools', '_着重号门禁.mjs')));
-  BLIND = await import(asUrl(path.join(ROOT, 'src', 'tools', '_盲解复核.mjs')));
-})().then(runAll).catch(e => { console.error('✖ 装载 ESM 模块失败：', e.message); process.exit(1); });
-
-function indexFiles(dir, acc = []) {
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (!e.isDirectory()) { if (e.name === '_索引.json') acc.push(path.join(dir, e.name)); continue; }
-    if (e.name.startsWith('_') || e.name.startsWith('.')) continue;
-    if (/(作业|假期)/.test(e.name)) continue;
-    indexFiles(path.join(dir, e.name), acc);
-  }
-  return acc;
+/* CLI 模块在 import 时会解析库根并执行动作；只装载其中无副作用的真实函数正文。
+ * 锚点缺失或重复就失败，不复刻判据，也不给模块访问环境中的 CTB_DATA。 */
+function sourceBetween(file, start, end) {
+  const text = fs.readFileSync(path.join(ROOT, 'src', 'tools', file), 'utf8');
+  const at = text.indexOf(start), to = text.indexOf(end, at + start.length);
+  if (at < 0 || to < 0 || text.indexOf(start, at + start.length) >= 0) throw new Error(file + ' 的纯函数边界失效');
+  return text.slice(at, to).replace(/^export /gm, '');
 }
-function allCards() {
-  const out = [];
-  for (const f of indexFiles(LIB)) {
-    const j = JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, ''));
-    const base = path.dirname(f);
-    const push = (it, subject, dirAbs) => out.push({ item: it, subject, dirAbs, key: (j.student || '?') + '|' + it.id });
-    if (Array.isArray(j.items)) for (const it of j.items) push(it, j.subject || '', path.join(base, it.dir || it.id));
-    if (j.subjects) for (const [n, v] of Object.entries(j.subjects)) for (const it of (v.items || [])) push(it, n, path.join(base, n, it.dir || it.id));
-  }
-  return out;
-}
-const stemOf = x => { const p = path.join(x.dirAbs, '题干.html'); return fs.existsSync(p) ? fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '') : ''; };
+const logic = {};
+vm.runInNewContext(
+  sourceBetween('_着重号门禁.mjs', 'export const DOT_WORDS', '/* ---------- CLI ---------- */') +
+  '\nthis.GATE = { judgeCard, judgeCss };\n' +
+  sourceBetween('_盲解复核.mjs', 'export function stemToText(html)', 'function stemOf(x)') +
+  '\nthis.BLIND = { stemToText };', logic, { filename: '真实着重号与清稿函数', timeout: 10000 });
+const { GATE, BLIND } = logic;
+const SAMPLES = [
+  { key: '合成|点下', subject: '语文', question: '读出加点字的读音。',
+    stem: '<div class="stem"><p>读出加点字的读音：<span class="rd">春</span><span class="rd">风</span>。</p></div>' },
+  { key: '合成|点上', subject: '数学', question: '把循环小数写成分数。',
+    stem: '<div class="stem"><p>把循环小数 0.<span class="rd rd-above">3</span><span class="rd rd-above">6</span> 写成分数。</p></div>' },
+];
 
 function runAll() {
   const css = fs.readFileSync(path.join(ROOT, 'src', 'app', 'css', 'app.css'), 'utf8');
-  const cards = allCards();
-  console.log(`库根 ${LIB}：${cards.length} 张卡\n`);
+  console.log(`内存合成样本：${SAMPLES.length} 张卡（点下/点上各一张）\n`);
 
   /* ================= S. 样式 ================= */
   {
@@ -105,25 +94,31 @@ function runAll() {
     /* 老数据逐字等价：改正则前后同一张卡必须得到同一段清稿 */
     const oldStyle = '<p>A.<span class="rd">制</span></p>';
     A('R4 放宽正则对老数据逐字等价（同输入同输出）',
-      BLIND.stemToText(oldStyle) === BLIND.stemToText(oldStyle.replace('<span class="rd">', '<span class="rd">')), '一致');
+      BLIND.stemToText(oldStyle) === 'A.制\u0307', '与固定清稿逐字相同');
+    const safeAbove = M.stemHtmlSafe({ id: 'T-ABOVE', stemHtml: htmlAbove, answerMode: 'none', type: '计算题' });
+    A('R5 前端净化保留循环节的 rd-above 修饰类',
+      GATE.judgeCard({ stem: safeAbove }).marks.filter(m => m.above).length === 2, safeAbove);
   }
 
-  /* ================= L. 真库 ================= */
+  /* ================= L. 合成正例 ================= */
   {
-    const rows = cards.map(x => Object.assign({ key: x.key, subject: x.subject },
-      GATE.judgeCard({ stem: stemOf(x), question: x.item.question, status: x.item.status })));
+    /* 每个样本先经过真实前端净化，再交给生产门禁，覆盖标记在渲染链路里被吞的回归。 */
+    const rows = SAMPLES.map(x => Object.assign({ key: x.key, subject: x.subject },
+      GATE.judgeCard({ stem: M.stemHtmlSafe({ id: x.key, stemHtml: x.stem, answerMode: 'none', type: '填空题' }), question: x.question })));
     const withMarks = rows.filter(r => r.marks.length);
     const saysDot = rows.filter(r => r.saysDot);
     const bad = rows.filter(r => !r.ok && !r.archived);
-    A('L0 库里有题面要求加点的卡（否则本段等于没测）', saysDot.length >= 1, `${saysDot.length} 张：${saysDot.map(r => r.key).join(' ')}`);
+    A('L0 合成样本有题面要求加点的卡（否则本段等于没测）', saysDot.length >= 1, `${saysDot.length} 张：${saysDot.map(r => r.key).join(' ')}`);
     A('L1 题面要求加点的卡都有标记', saysDot.every(r => r.marks.filter(m => !m.inSvg).length > 0), saysDot.filter(r => !r.marks.filter(m => !m.inSvg).length).map(r => r.key).join(' ') || '全齐');
     A('L2 标记一律一字一个（多字等于没标）', rows.every(r => !r.problems.some(p => p.code === 'dot-multi')), bad.map(r => r.key).join(' ') || '全绿');
-    A('L3 真库门禁绿（含样式）', bad.length === 0 && GATE.judgeCss(css).ok, bad.length ? bad.map(r => `${r.key}:${r.problems.map(p => p.code).join(',')}`).join(' ') : '全绿');
+    A('L3 合成正例门禁绿（含真实样式）', bad.length === 0 && GATE.judgeCss(css).ok, bad.length ? bad.map(r => `${r.key}:${r.problems.map(p => p.code).join(',')}`).join(' ') : '全绿');
     /* 语文着重号必须点在字下；数学循环节点在字上 —— 两类都要有实例（说明没混用） */
     const below = withMarks.filter(r => r.marks.some(m => !m.above));
     const above = withMarks.filter(r => r.marks.some(m => m.above));
     A('L4 着重号（点在下）与循环节（点在上）都有实例', below.length > 0 && above.length > 0,
       `点在下 ${below.length} 张：${below.map(r => r.key).join(' ')} ｜ 点在上 ${above.length} 张：${above.map(r => r.key).join(' ')}`);
+    A('L5 语文样本全部点下，数学样本全部点上且各有两个标记', rows.every(r =>
+      r.marks.length === 2 && r.marks.every(m => m.above === (r.subject === '数学'))));
   }
 
   /* ================= D. 阴性自证 ================= */
@@ -145,8 +140,25 @@ function runAll() {
 
     const g6 = GATE.judgeCard({ stem: '<p>加点字</p><svg viewBox="0 0 10 10"><span class="rd">制</span></svg>' });
     A('D6 标记写进 svg 里 → 报红', !g6.ok && g6.problems.some(p => p.code === 'dot-in-svg'), g6.problems.map(p => p.code).join(',') || '未报红');
+
+    const stripped = SAMPLES[0].stem.replace(/<span class="rd">([^<]*)<\/span>/g, '$1');
+    const g7 = GATE.judgeCard({ stem: stripped, question: SAMPLES[0].question });
+    A('D7 从同一合成正例去掉标记 → dot-missing', !g7.ok && g7.problems.some(p => p.code === 'dot-missing'));
+    const wrongSide = GATE.judgeCard({ stem: SAMPLES[1].stem.replace(/ rd-above/g, '') });
+    A('D8 循环节丢失点上修饰类 → 明确警告位置错用', wrongSide.warns.some(w => w.includes('循环节')) && wrongSide.marks.every(m => !m.above));
+    for (const [name, body] of [
+      ['content:none', "content:none;width:1em;height:1em;background:currentColor"],
+      ['宽度为0', "content:'';width:0;height:1em;background:currentColor"],
+      ['高度为0', "content:'';width:1em;height:0;background:currentColor"],
+      ['缺绘制形态', "content:'';width:1em;height:1em"],
+    ]) {
+      const broken = GATE.judgeCss('.rd{position:relative}.rd::after{' + body + '}.other{background:red;border-radius:50%}');
+      A('D9 ' + name + ' 不能借别处背景或圆角假绿', !broken.ok && broken.problems.some(p => p.code === 'style-invisible'));
+    }
   }
 
   console.log(`\nRESULT=${fails ? 'FAIL(' + fails + ')' : 'PASS'}` + '  断言=' + total + '  失败=' + fails);
   process.exit(fails ? 1 : 0);
 }
+
+runAll();

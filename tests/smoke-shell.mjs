@@ -120,7 +120,7 @@ const evalJs = async (c, expr) => {
   console.log('═══ 壳冒烟：' + exe);
 
   A('exe 存在', fs.existsSync(exe), exe);
-  if (!fs.existsSync(exe)) process.exit(1);
+  if (!fs.existsSync(exe)) { console.log('RESULT=FAIL 断言=' + total + ' 失败=' + fails); process.exit(1); }
 
   // 同目录必须齐 3 个运行库（exe 的运行时同伴，缺一个就起不来）
   const dir = path.dirname(exe);
@@ -133,20 +133,14 @@ const evalJs = async (c, expr) => {
      改前这里是无条件 `taskkill /F /IM`（按镜像名全杀）—— 见上面 killOwnShell 的说明。
      ★ 2026-11-28 补：若占端口的是「**测试自己起的开发壳**」（`launch-dev.cjs` 登记在册），
        本用例需要**独占**一个壳 ⇒ 只关**那一个**（按 pid 杀，不按镜像名 ⇒ 不碰用户的程序）。 */
+  /* 无调试口的已登记壳同样占单实例互斥体，不能拿端口是否开放决定要不要认领。 */
+  const { claimExclusiveShell } = createRequire(import.meta.url)('./_开发壳登记.cjs');
+  const exclusive = claimExclusiveShell();
+  console.log('  · 独占壳：' + exclusive.note);
+  if (exclusive.closed) await sleep(800);
   const busy = await portInUse();
-  if (busy) {
-    console.log('  ⓘ CDP 端口 ' + PORT + ' 已被占用（可能有别的壳/开发实例在跑）');
-    try {
-      const { createRequire } = await import('module');
-      const req = createRequire(import.meta.url);
-      const { claimExclusiveShell } = req('./_开发壳登记.cjs');
-      const r = claimExclusiveShell();
-      console.log('  · 独占壳：' + r.note);
-      if (r.closed) await sleep(800);
-    } catch (e) {
-      console.log('  · 独占壳：跳过（登记模块不可用：' + String((e && e.message) || e).slice(0, 100) + '）');
-    }
-  }
+  A('调试口没有被未登记的其他实例占用', !busy, busy ? '拒绝关联其他实例' : '本例可独占启动');
+  if (busy) { console.log('RESULT=FAIL 断言=' + total + ' 失败=' + fails); process.exit(1); }
   await sleep(1500);
 
   const env = Object.assign({}, process.env, {
@@ -163,7 +157,7 @@ const evalJs = async (c, expr) => {
 
   const up = await waitPort(45000);
   A('CDP 端口就绪（壳窗口与 WebView2 都起来了）', up, up ? `127.0.0.1:${PORT}` : '45s 内未就绪');
-  if (!up) { if (!KEEP) killOwnShell(); console.log('\nRESULT=FAIL'); process.exit(1); }
+  if (!up) { if (!KEEP) killOwnShell(); console.log('\nRESULT=FAIL 断言=' + total + ' 失败=' + fails); process.exit(1); }
 
   console.log('=== ② 连 CDP，看页面到底渲染了什么 ===');
   /* ★ 2026-11-13：改前 `list.find(t => t.type === 'page')` —— WebView2 起来瞬间列表里
@@ -172,7 +166,7 @@ const evalJs = async (c, expr) => {
   const { page, waitedMs } = await E.waitAppPageTarget(`http://127.0.0.1:${PORT}`, { timeoutMs: 60000 });
   A('拿到 app page target（只认 index.html，不许退化成 about:blank）', !!page,
     page ? page.url.slice(0, 120) + '（等了 ' + waitedMs + 'ms）' : '60s 内没有 app 页面');
-  if (!page) { if (!KEEP) killOwnShell(); console.log('\nRESULT=FAIL'); process.exit(1); }
+  if (!page) { if (!KEEP) killOwnShell(); console.log('\nRESULT=FAIL 断言=' + total + ' 失败=' + fails); process.exit(1); }
 
   const c = await connect(page.webSocketDebuggerUrl);
   await c.send('Runtime.enable');
@@ -257,7 +251,8 @@ const evalJs = async (c, expr) => {
   console.log('\nRESULT=' + (fails ? 'FAIL(' + fails + ')' : 'PASS') + '  断言=' + total + '  失败=' + fails);
   process.exit(fails ? 1 : 0);
 })().catch(e => {
-  console.log('EXC ' + (e && e.stack || e));
+  A('冒烟用例完整执行', false, e && e.stack || e);
   if (!KEEP) killOwnShell();
+  console.log('RESULT=FAIL 断言=' + total + ' 失败=' + fails);
   process.exit(3);
 });
