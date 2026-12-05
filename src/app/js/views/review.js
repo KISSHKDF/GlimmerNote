@@ -53,7 +53,7 @@ let longOpen = false, maskOpen = false;
      卡数进键 = 数据重读后卡集变了自动重洗（重洗可见，不是静默错配）。 */
   let randomCache = null;   // { key, list }
 
-  V.sub = () => M.session ? ('进行中 ' + Math.min(M.session.idx + 1, M.session.queue.length) + '/' + M.session.queue.length) : '练 → 判 → 建议日（工具爬档）';
+  V.sub = () => M.session ? ('进行中 ' + Math.min(M.session.idx + 1, M.session.queue.length) + '/' + M.session.queue.length) : '选好范围，先答题再对答案';
 
   V.render = function (el) {
     const key = M.session && !M.sessionDone() && M.session.queue[M.session.idx] ? M.session.queue[M.session.idx].key : null;
@@ -88,6 +88,7 @@ let longOpen = false, maskOpen = false;
     if (src !== 'basket' && pools[src][1].length === 0 && pools.due[1].length === 0 && pools.all[1].length) src = 'all';   // 到期池空着不拦人：自动切未复习
     const subjects = ['全部', ...new Set(M.cardsOf().map(x => x.subject))];
     let sj = U.lsGet('ctb2.rvSj', '全部');
+    if (!subjects.includes(sj)) { sj = '全部'; U.lsSet('ctb2.rvSj', sj); }
     let cap = U.lsGet('ctb2.rvCap', 15);
 
     /* 正常退出/准入警示要与当前学科筛选同范围；否则题源列表已按学科缩小，说明却仍报全学科数字。 */
@@ -105,7 +106,7 @@ let longOpen = false, maskOpen = false;
     }
     function poolList() {
       if (src === 'random') {
-        const key = M.student() + '|' + sj + '|' + cards.length;
+        const key = M.student() + '|' + sj + '|' + JSON.stringify(cards.map(x => [x.key, x.card]));
         if (!randomCache || randomCache.key !== key) {
           const base = sj === '全部' ? cards : cards.filter(x => x.subject === sj);
           randomCache = { key, list: shuffle(base) };
@@ -154,9 +155,9 @@ let longOpen = false, maskOpen = false;
         Object.entries(pools).map(([k, v]) => '<button data-v="' + k + '"' + (k === src ? ' class="on"' : '') + '>' + v[0] + '<span class="cnt">' + v[1].length + '</span></button>').join('') + '</div></div>' +
         '<div><div class="small muted rv-lbl">学科</div><div class="chips" id="rvSj">' +
         subjects.map(s => '<span class="chip' + (s === sj ? ' on' : '') + '" role="button" tabindex="0" data-v="' + U.esc(s) + '">' + U.esc(s) + '</span>').join('') + '</div></div>' +
-        '<div class="opt-row"><div class="opt-item">本次上限 <input type="number" id="rvCap" min="1" max="60" value="' + cap + '" class="rv-cap"> 题</div>' +
+         '<details class="advanced-options"><summary>调整练习选项</summary><div class="opt-row"><div class="opt-item">本次上限 <input type="number" id="rvCap" min="1" max="60" value="' + cap + '" class="rv-cap"> 题</div>' +
         '<label class="opt-item"><input type="checkbox" id="rvIle" checked> 学科交错（同科不连排）</label>' +
-        '<label class="opt-item"><input type="checkbox" id="rvRq"' + (requeueWrong ? ' checked' : '') + '> 判错的题队尾再做一遍</label></div>' +
+         '<label class="opt-item"><input type="checkbox" id="rvRq"' + (requeueWrong ? ' checked' : '') + '> 判错的题队尾再做一遍</label></div></details>' +
         (H.mode !== 'shell' ? '<div class="pp-note">⚠ 当前是' + ({ server: '浏览器（服务端通道）', offline: '离线' }[H.mode] || '未知') + '模式：可以模拟练习，但判分<b>无法写回台账</b>。要用 <b>拾光小册.exe</b> 桌面壳打开才有落库。</div>' : '') +
         '</div></div>' +
         '<div class="card">' + (q.length ?
@@ -195,9 +196,8 @@ let longOpen = false, maskOpen = false;
         const ile = U.$id('rvIle').checked;
         let list = q;
         if (ile) list = interleave(list);
-        M.startSession(list);
+        M.startSession(list, { quick: src === 'random' });
         /* ★ 2026-11-09 随机速测：场级标记——结算屏据此走"不落库"分叉（不写台账、不弹"判定丢失"）。 */
-        if (src === 'random' && M.session) M.session.quick = true;
         S.render();
       };
       const pEl = U.$id('rvPaper'); if (pEl) pEl.onclick = () => S.route('paper');   // 空态分支可能不带它
@@ -497,7 +497,7 @@ let longOpen = false, maskOpen = false;
       if (!skippedRefs.length) return;
       /* 速测场的"只练跳过的"必须继承速测身份，否则新场会静默变成可落库的正常场。 */
       const wasQuick = !!s.quick;
-      leaveSession(() => { M.startSession(skippedRefs); if (wasQuick && M.session) M.session.quick = true; });
+      leaveSession(() => { M.startSession(skippedRefs, { quick: wasQuick }); });
     });
   }
 

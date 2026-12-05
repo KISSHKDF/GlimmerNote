@@ -19,121 +19,119 @@
  *   而第 2 天正落在 7 天窗口内 ⇒ **到期题一律被自己的门禁挡住**（全库实测 24/24 全拦、可练到期题 = 0）。
  *   修法：nextDue ≤ 组卷日（已到期）⇒ 放行。本文件 ⑧ 段用真跑工具 + 变异自证守这条。
  *
- * 手法：真跑工具（不是读正则猜行为），跑在 makeTempLib 的**副本**上，真库一个字节不碰。
+ * 手法：从零合成3题，真实登记双路盲解/作答契约，再真实组卷建立历史；只在独立临时库上真跑。
  * 每条判据都"改前必红"：把门禁删掉/把抓篮子的判断去掉/把到期放行去掉，对应断言立刻为假。
  */
 'use strict';
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
-const { execFileSync } = require('child_process');
-const E = require('./_测试环境.cjs');
-
-/* ★ 2026-11-13：素材必须**先过准入三态**（盲解已通过 **且** 答案有**红笔之外**的可靠第二来源）。
-   改前只按"未到期"挑卡 ⇒ 真库里有卡缺第二来源，组卷被**答案来源门禁**拦（exit 2）
-   ⇒ 前置断言与后段连锁红。它自己的注释早就写明了这个陷阱：「否则后面'被拦'可能只是别的门禁在拦」。
-   实测真库准入：可组卷 **547/656**（两位学生分别是 309/381 与 238/275）。过滤后素材充足。
-   ⚠ **动作名是 `准入`，不是 `状态`**：我第一版写成 `状态 --json`，而 `状态` 根本不认 `--json`
-   （它只打印逐题状态列表）⇒ 我一度误判成"工具不输出 JSON、是个产品缺陷"（**已在 CHANGELOG 里更正**）。
-   `准入` 才是准入判定的**唯一实现**（见 `_标记复习.mjs` 的 case 注释），`--json` 出
-   `{"ok":true,"can":547,"total":656,"admit":{"学生|编号":{ok,why}}}` —— 单行、纯 JSON、可直接 parse。 */
-const ADMIT = (() => {
-  try {
-    const r = execFileSync(process.execPath, [E.tool('_标记复习.mjs'), '准入', '--json'],
-      { encoding: 'utf8', maxBuffer: 64e6, env: Object.assign({}, process.env, { CTB_DATA: E.LIB }) });
-    return (JSON.parse(String(r).trim()).admit) || {};
-  } catch (e) {
-    console.log('  ⚠ 取准入清单失败（' + String(e.message).slice(0, 80) + '）——本次不过滤素材');
-    return {};
-  }
-})();
-const isAdmissible = (student, id) => { const k = student + '|' + id; return ADMIT[k] === undefined ? true : !!ADMIT[k].ok; };
+const { spawnSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
+const TOOLS = path.join(ROOT, 'src', 'tools');
+const TOOL = path.join(TOOLS, '_标记复习.mjs');
+const TOOL_SRC = fs.readFileSync(TOOL, 'utf8');
+const OWNED = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-paper-repeat-'));
+const TEMPLATE = path.join(OWNED, 'seed');
+const seed = { student: '合成学生', subject: '数学', date: '2099-01-01' };
+const ids = ['M9001', 'M9002', 'M9003'];
 let pass = 0, fail = 0;
 const A = (label, ok, extra = '') => {
   if (ok) { pass++; console.log('  [OK]  ' + label + (extra ? '  → ' + extra : '')); }
   else { fail++; console.log('  [FAIL] ' + label + (extra ? '  → ' + extra : '')); }
 };
 
-/* 只读真库取素材（绝不写）：拿一个真实批次的题号与日期 */
-const realLedger = JSON.parse(fs.readFileSync(path.join(E.LIB, '_组卷台账.json'), 'utf8'));
-const batches = realLedger.batches || [];
-
 /* 工具侧默认窗口（days）；改工具默认值必须同步改这里（断言会红，正是我们要的） */
 const REPEAT_WINDOW_DAYS = 7;
-const TOOL_SRC = fs.readFileSync(path.join(ROOT, 'src', 'tools', '_标记复习.mjs'), 'utf8');
-if (!new RegExp("num\\(opt\\['no-repeat-days'\\]\\) \\|\\| " + REPEAT_WINDOW_DAYS).test(TOOL_SRC)) {
-  console.log('✖ 工具侧默认防重复窗口改了（不是 ' + REPEAT_WINDOW_DAYS + ' 天）⇒ 本测试的判据要同步改，先看 _标记复习.mjs');
-  process.exit(1);
-}
-
-/* ⚠ 2026-10-25：门禁加了「已到期放行」（nextDue ≤ 组卷日 ⇒ 不拦）。
-   ②③④⑤ 要测的是"没到期时的拦截"，所以素材必须挑**组卷日当天还没到期**的题；
-   真库里恰好有已到期的（那正是修这条门禁的起因），混进来会让 ② 变成永远绿。
-   口径与工具 dueOn 同判：nextDue 有值且 ≤ 组卷日。
-
-   ★ 2026-11-02 R22：**素材挑法改了**。原来是"挑题数最多的批次"，而 2026-11-02 的真库里
-   题数最多的批次（P20261101-01，60 题）**60 题全部已到期** ⇒ `ids` 恒为 0、
-   这条门禁在真库上恒红（0 素材），而且它是**数据漂移**不是代码缺陷 —— 在整改前的
-   pristine HEAD（1ccd1d35）上跑同样红（已实测）。现在改成"挑未到期题最多的批次"，
-   测试意图一字不变：依然只测"未到期时必须拦"。 */
-const dueCache = {};
-/* ★ 2026-11-07（修 BUG：索引结构迁移后未同步）：真实库的索引是 **subjects 分组结构**
-   （`{subjects:{数学:{items:[…]},…}}`），旧写法只读扁平的 `j.items` ⇒ 一张卡都改不到
-   （实测 setNextDue 改到 0/6，前置失败后整段断言连锁红）。现在两种结构都认。 */
 function eachIndexItem(j, fn) {
   if (Array.isArray(j.items)) for (const it of j.items) fn(it);
   if (j.subjects) for (const v of Object.values(j.subjects)) for (const it of (v.items || [])) fn(it);
 }
-function loadNextDue(student) {
-  if (dueCache[student]) return dueCache[student];
-  const out = {};
-  for (const rel of E.findIndexes(E.LIB)) {
-    let j; try { j = JSON.parse(fs.readFileSync(path.join(E.LIB, rel), 'utf8').replace(/^\uFEFF/, '')); } catch { continue; }
-    if (j.student !== student) continue;
-    eachIndexItem(j, it => { out[it.id] = it.nextDue || ''; });
-  }
-  dueCache[student] = out;
-  return out;
+const indexAt = lib => path.join(lib, seed.student, seed.subject, '_索引.json');
+function runTool(lib, name, args, toolDir = TOOLS) {
+  const r = spawnSync(process.execPath, [path.join(toolDir, name), ...args], {
+    cwd: lib, encoding: 'utf8', timeout: 20000, maxBuffer: 16e6,
+    env: { ...process.env, CTB_DATA: lib, CTB_TEST_LIB: lib },
+  });
+  return { code: r.status == null ? -1 : r.status, out: String(r.stdout || ''), err: String(r.stderr || r.error || '') };
 }
-const isDueOn = (due, id, date) => { const nd = due[id]; return !!(nd && String(nd) <= String(date)); };
-const undDueIds = (b) => { const due = loadNextDue(b.student); return (b.items || []).filter(id => !isDueOn(due, id, b.date) && isAdmissible(b.student, id)); };
-const ranked = batches.map(b => ({ b, ids: undDueIds(b) })).sort((x, y) => y.ids.length - x.ids.length);
-const seed = ranked.length ? ranked[0].b : null;
-if (!seed) { console.log('✖ 真台账里没有批次，无法取素材'); process.exit(1); }
-const ids = ranked[0].ids;
-if (ids.length < 3) {
-  console.log('✖ 素材不足：真台账 ' + batches.length + ' 个批次里，未到期题最多的也只有 ' + ids.length +
-    ' 题（' + seed.paperId + '，' + seed.date + '，共 ' + (seed.items || []).length + ' 题）');
-  console.log('  口径：nextDue 有值且 ≤ 组卷日的题算"已到期"，不能用来测"未到期拦截"。');
-  console.log('  处置：要么先复习/推进一次复习队列让库里出现未到期的题，要么改这里的素材来源（别把断言阈值调低）。');
-  process.exit(1);
+function mustTool(lib, name, args) {
+  const r = runTool(lib, name, args);
+  if (r.code !== 0) throw new Error(name + ' ' + args[0] + ' exit=' + r.code + '\n' + r.out + r.err);
+  return r;
 }
-
-/* 副本库：必须带卡片文件（题干.html/错题记录.md），否则"盲解指纹新鲜度"门禁会先一步拦住，
-   就测不到防重复门禁了 —— 这是踩过的坑。 */
-const tmp = E.makeTempLib(null, { copyCardFiles: true });
-const run = (args) => E.runToolSync('_标记复习.mjs', args, { data: tmp });
+let copies = 0;
+function makeTempLib() {
+  const lib = path.join(OWNED, 'lib-' + (++copies));
+  fs.cpSync(TEMPLATE, lib, { recursive: true });
+  return lib;
+}
+function mutationTools(name, source) {
+  const dir = path.join(OWNED, name);
+  /* 整棵工具树包含动态调用的三道门禁与相对依赖；绝不覆写源码树。 */
+  fs.cpSync(TOOLS, dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, '_标记复习.mjs'), source, 'utf8');
+  return dir;
+}
+let tmp;
+const run = (args) => runTool(tmp, '_标记复习.mjs', args);
 const ledgerAt = () => JSON.parse(fs.readFileSync(path.join(tmp, '_组卷台账.json'), 'utf8'));
 
 /** 把副本库里指定卡的 nextDue 改成 date（模拟"建议复习日已到/未到"）。返回改到的卡数 */
 function setNextDue(libDir, student, idList, date) {
   let n = 0;
-  for (const rel of E.findIndexes(libDir)) {
-    const p = path.join(libDir, rel);
-    let j; try { j = JSON.parse(fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '')); } catch { continue; }
-    if (j.student !== student) continue;
-    let changed = false;
-    eachIndexItem(j, it => { if (idList.includes(it.id)) { it.nextDue = date; changed = true; n++; } });
-    if (changed) fs.writeFileSync(p, JSON.stringify(j, null, 2), 'utf8');
-  }
+  const p = indexAt(libDir);
+  const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+  if (j.student !== student) throw new Error('合成索引学生不匹配');
+  eachIndexItem(j, it => { if (idList.includes(it.id)) { it.nextDue = date; n++; } });
+  if (n) fs.writeFileSync(p, JSON.stringify(j, null, 2), 'utf8');
   return n;
+}
+
+try {
+console.log('独立合成临时根 =', OWNED);
+{
+  const defaultWindowMatches = new RegExp("num\\(opt\\['no-repeat-days'\\]\\) \\|\\| " + REPEAT_WINDOW_DAYS).test(TOOL_SRC);
+  A('默认防重复窗口仍为7天', defaultWindowMatches);
+  if (!defaultWindowMatches) throw new Error('工具默认窗口变化，需同步复核判据');
+  const base = path.dirname(indexAt(TEMPLATE));
+  fs.mkdirSync(base, { recursive: true });
+  const items = ids.map((id, i) => {
+    const question = '计算 ' + (i + 1) + ' + 1。';
+    const dir = path.join(base, id);
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, '题干.html'), '<div class="stem"><p>' + question + '</p></div>\n', 'utf8');
+    fs.writeFileSync(path.join(dir, '错题记录.md'), '**原题**：' + question + '\n\n## 正确答案\n' + (i + 2) + '\n', 'utf8');
+    return { id, dir: id, question, answer: String(i + 2), status: '在册', nextDue: '2099-12-31', reviews: [], errorCount: 1 };
+  });
+  const json = (p, j) => fs.writeFileSync(p, JSON.stringify(j, null, 2) + '\n', 'utf8');
+  json(indexAt(TEMPLATE), { student: seed.student, subject: seed.subject, grade: '九年级', items });
+  json(path.join(TEMPLATE, '_组卷台账.json'), { batches: [], paperSeq: {} });
+  A('从零合成至少3张未到期卡，历史初始为空', items.length >= 3 && items.every(it => it.nextDue > seed.date));
+  const decl = path.join(OWNED, 'answers.json');
+  json(decl, ids.map(id => ({ card: seed.student + '|' + id, mode: 'zone', slots: [] })));
+  mustTool(TEMPLATE, '_作答门禁.mjs', ['批量', '--file', decl]);
+  for (const lane of ['1', '2']) mustTool(TEMPLATE, '_盲解复核.mjs', ['批量', '--student', seed.student,
+    '--lane', lane, '--results', ids.map(id => id + '=一致').join(','), '--solver', '防重复合成路' + lane]);
+  const registered = JSON.parse(fs.readFileSync(indexAt(TEMPLATE), 'utf8')).items;
+  const lanes = JSON.parse(fs.readFileSync(path.join(TEMPLATE, '_盲解双路.json'), 'utf8')).lanes;
+  A('3题真实双路登记v3指纹、答案来源与作答契约', registered.length === ids.length && registered.every(it => {
+    const l = lanes[seed.student + '|' + it.id];
+    return it.blindStatus === '已通过' && it.blindFingerprintVer === 3 && /^独立判卷/.test(it.answerSource || '') &&
+      it.answerMode === 'zone' && l.lane1.fp === it.blindFingerprint && l.lane2.fp === it.blindFingerprint;
+  }));
+  const initial = mustTool(TEMPLATE, '_标记复习.mjs', ['组卷', '--student', seed.student, '--subject', seed.subject,
+    '--ids', ids.join(','), '--date', seed.date]);
+  const history = JSON.parse(fs.readFileSync(path.join(TEMPLATE, '_组卷台账.json'), 'utf8')).batches;
+  A('真实首次组卷建立包含3题的历史，未用force绕过', /已入账 P\d{8}-\d{2}/.test(initial.out) &&
+    history.length === 1 && JSON.stringify(history[0].items) === JSON.stringify(ids), initial.out.split('\n')[0]);
+  tmp = makeTempLib();
 }
 
 console.log('═══ ① 前置：副本库本身能组卷（否则后面"被拦"可能只是别的门禁在拦）═══');
 {
-  /* ⚠ 必须显式关掉本门禁来验证"这条路本来是通的"：副本库抄的是真台账，
-     真台账里这批题**就是**最近印过的 ⇒ 默认参数下必然被本门禁拦，那就证不出"别处没问题"。 */
+  /* 显式关掉本门禁验证其它门禁能通过；历史来自上面的真实首次组卷。 */
   const r0 = run(['组卷', '--student', seed.student, '--subject', seed.subject, '--ids', ids.join(','), '--date', seed.date, '--no-repeat-days', '0']);
   A('前置：同一批题在**本门禁关闭**时能入账（判据不是恒假）',
     r0.code === 0, 'exit=' + r0.code + ' ' + String(r0.err || '').slice(0, 160));
@@ -209,7 +207,7 @@ console.log('\n═══ ⑥ 界面侧自愈：入账后必须把题从选题篮
 
 console.log('\n═══ ⑦ 变异自证：门禁逻辑本身被掏空时，②的判据必须变红 ═══');
 {
-  /* 直接对工具源码做变异：把 REPEAT_DAYS 改成 0（等于常关门禁），再用同一批题跑一次副本，
+  /* 只对临时工具树做变异：把 REPEAT_DAYS 改成 0（等于常关门禁），再用同一批题跑一次副本，
      断言"应当不再被拦" —— 这证明 ② 的拦截确实来自这道门禁，而不是别的门禁顺手拦下的。 */
   const toolPath = path.join(ROOT, 'src', 'tools', '_标记复习.mjs');
   const orig = fs.readFileSync(toolPath, 'utf8');
@@ -218,30 +216,16 @@ console.log('\n═══ ⑦ 变异自证：门禁逻辑本身被掏空时，②
     "const REPEAT_DAYS = 0;");
   A('前置：变异点存在且唯一（改得到才谈得上自证）', mutSrc !== orig && !/num\(opt\['no-repeat-days'\]\) \|\| 7/.test(mutSrc));
 
-  const tmp2 = E.makeTempLib(null, { copyCardFiles: true });
-  fs.copyFileSync(path.join(tmp, '_组卷台账.json'), path.join(tmp2, '_组卷台账.json'));
-  /* 先把该生批次重置成"当天印过"的状态（⑤ 把它推到 8 天前了） */
-  const led2 = JSON.parse(fs.readFileSync(path.join(tmp2, '_组卷台账.json'), 'utf8'));
-  led2.batches = led2.batches.map(b => Object.assign({}, b, { date: seed.date }));
-  fs.writeFileSync(path.join(tmp2, '_组卷台账.json'), JSON.stringify(led2, null, 2), 'utf8');
-
-  /* 临时把变异源码落盘 → 跑 → 立刻还原（失败也要还原，见 finally） */
-  const bak = path.join(ROOT, 'src', 'tools', '_标记复习.mjs.mutbak');
-  try {
-    fs.writeFileSync(bak, orig, 'utf8');
-    fs.writeFileSync(toolPath, mutSrc, 'utf8');
-    const r = E.runToolSync('_标记复习.mjs',
-      ['组卷', '--student', seed.student, '--subject', seed.subject, '--ids', ids.join(','), '--date', seed.date],
-      { data: tmp2 });
+  const tmp2 = makeTempLib();
+  const mutDir = mutationTools('mut-repeat', mutSrc);
+  {
+    const r = runTool(tmp2, '_标记复习.mjs',
+      ['组卷', '--student', seed.student, '--subject', seed.subject, '--ids', ids.join(','), '--date', seed.date], mutDir);
     A('★ 自证 · 门禁被掏空（REPEAT_DAYS=0）后同一批题**不再被拦** ⇒ ②的拦截确由本门禁产生',
-      r.code !== 2 || !/防重复组卷拦截/.test(r.err || ''),
+      r.code === 0 && /已入账 P\d{8}-\d{2}/.test(r.out || '') && !/防重复组卷拦截/.test(r.err || ''),
       'exit=' + r.code + ' ' + String(r.err || '').split('\n')[0].slice(0, 80));
-  } finally {
-    try { fs.writeFileSync(toolPath, orig, 'utf8'); } catch { }
-    try { fs.unlinkSync(bak); } catch { }
-    try { fs.rmSync(tmp2, { recursive: true, force: true }); } catch { }
   }
-  A('变异源码已还原（不留半截改造）', fs.readFileSync(toolPath, 'utf8') === orig);
+  A('变异只写临时树，仓库工具源码未变', fs.readFileSync(toolPath, 'utf8') === orig);
 }
 
 /* ════════════════════════════════════════════════════════════════════
@@ -253,8 +237,8 @@ console.log('\n═══ ⑦ 变异自证：门禁逻辑本身被掏空时，②
    ════════════════════════════════════════════════════════════════════ */
 console.log('\n═══ ⑧ 已到期放行：到期题不再被「防重复印卷」挡住 ═══');
 {
-  const tmp3 = E.makeTempLib(null, { copyCardFiles: true });
-  const run3 = (args) => E.runToolSync('_标记复习.mjs', args, { data: tmp3 });
+  const tmp3 = makeTempLib();
+  const run3 = (args) => runTool(tmp3, '_标记复习.mjs', args);
   const sub = ids.slice(0, Math.min(6, ids.length));
   const argsOf = (idList) => ['组卷', '--student', seed.student, '--subject', seed.subject, '--ids', idList.join(','), '--date', seed.date];
 
@@ -275,8 +259,8 @@ console.log('\n═══ ⑧ 已到期放行：到期题不再被「防重复印
   A('★ 放行后确实建了批次（不是"没拦也没做"）', /已入账 P\d{8}-\d{2}/.test(rB.out || ''));
 
   /* 混合：只让第一题到期，其余仍未到期 ⇒ 仍要拦，且只拦没到期的那部分 */
-  const tmp4 = E.makeTempLib(null, { copyCardFiles: true });
-  const run4 = (args) => E.runToolSync('_标记复习.mjs', args, { data: tmp4 });
+  const tmp4 = makeTempLib();
+  const run4 = (args) => runTool(tmp4, '_标记复习.mjs', args);
   setNextDue(tmp4, seed.student, [sub[0]], seed.date);
   const rC = run4(argsOf(sub));
   A('★ 混批（1 张到期 + 其余未到期）→ 仍拦，判据不是"有一张到期就全放"',
@@ -291,21 +275,16 @@ console.log('\n═══ ⑧ 已到期放行：到期题不再被「防重复印
   const mutSrc = orig.replace(MUT_OLD, 'const rep = hit;');
   A('⑧前置：变异点存在且唯一（改得到才谈得上自证）', mutSrc !== orig && mutSrc.indexOf(MUT_OLD) < 0);
 
-  const tmp5 = E.makeTempLib(null, { copyCardFiles: true });
+  const tmp5 = makeTempLib();
   setNextDue(tmp5, seed.student, sub, seed.date);
-  try {
-    fs.writeFileSync(toolPath, mutSrc, 'utf8');
-    const r = E.runToolSync('_标记复习.mjs', argsOf(sub), { data: tmp5 });
+  const mutDir = mutationTools('mut-due', mutSrc);
+  {
+    const r = runTool(tmp5, '_标记复习.mjs', argsOf(sub), mutDir);
     A('★ 自证 · 掏空"到期放行"后已到期的题**又被拦** ⇒ 放行确由新判据产生',
-      !(r.code === 0 && /到期放行/.test(r.out || '')),
+      r.code === 2 && /防重复组卷拦截/.test(r.err || ''),
       'exit=' + r.code + ' ' + String(r.err || '').split('\n')[0].slice(0, 80));
-  } finally {
-    try { fs.writeFileSync(toolPath, orig, 'utf8'); } catch { }
-    try { fs.rmSync(tmp3, { recursive: true, force: true }); } catch { }
-    try { fs.rmSync(tmp4, { recursive: true, force: true }); } catch { }
-    try { fs.rmSync(tmp5, { recursive: true, force: true }); } catch { }
   }
-  A('变异源码已还原（⑧ 不留半截改造）', fs.readFileSync(toolPath, 'utf8') === orig);
+  A('到期变异只写临时树，仓库工具源码未变', fs.readFileSync(toolPath, 'utf8') === orig);
 }
 
 /* ════════════════════════════════════════════════════════════════════
@@ -338,6 +317,17 @@ console.log('\n═══ ⑨ 复习流落库弹窗：理由分类 / 整场保护
   A('自证 · 去掉"到期不算重复"的过滤后判据立刻为假',
     mutPP !== pp && mutPP.indexOf('!isDueCard(x)') < 0);
 }
+} catch (e) {
+  A('完整执行防重复组卷回归', false, e.stack || String(e));
+} finally {
+  /* 只删本次mkdtemp返回的绝对根，所有副本/变异工具均在此根下。 */
+  if (path.dirname(OWNED) !== path.resolve(os.tmpdir()) || !path.basename(OWNED).startsWith('gn-paper-repeat-')) {
+    throw new Error('临时根不符合清理边界：' + OWNED);
+  }
+  fs.rmSync(OWNED, { recursive: true, force: true });
+  A('finally清理全部临时合成库与变异工具树', !fs.existsSync(OWNED));
+  A('全部回归结束后仓库工具源码逐字节未变', fs.readFileSync(TOOL, 'utf8') === TOOL_SRC);
+}
 
 console.log('\nRESULT=' + (fail === 0 ? 'PASS' : 'FAIL') + '  断言=' + (pass + fail) + ' 通过=' + pass + ' 失败=' + fail);
-process.exit(fail === 0 ? 0 : 1);
+process.exitCode = fail === 0 ? 0 : 1;

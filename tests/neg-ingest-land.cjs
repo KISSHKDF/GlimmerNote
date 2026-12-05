@@ -517,11 +517,12 @@ const mkLandPage = (reply, over) => {
         否则正则会一路吃到下一个同缩进的 `}`，把信封那一段也吃掉 ——
         那样"变异体放行了"就变成了"变异体根本走不到那一步"，自证是假的。 */
   {
-    const mutant = absolutize(LAND.replace(/if \(!task\.confirmedAt\) \{[\s\S]*?\n  \}/, 'if (false) { }'));
+    const unlocked = LAND.replace(/if \(!task\.confirmedAt\) \{[\s\S]*?\n  \}/, 'if (false) { }');
+    const mutant = absolutize(unlocked.replace("if (!freshTask.task.confirmedAt) throw new Error('取锁后任务确认已失效，拒绝入库');", '/* 阴性：锁内确认复核也被摘掉 */'));
     const changed = mutant !== LAND;
     A('F1 变异锚点命中（"没确认"的前置检查被摘掉）', changed);
-    A('F1 变异体**只**动了那一处（信封那段还在）',
-      /envelope/.test(mutant) && /if \(false\) \{ \}/.test(mutant));
+    A('F1 变异体只移除确认的两层复核（信封那段还在）',
+      /envelope/.test(mutant) && /if \(false\) \{ \}/.test(mutant) && !mutant.includes('if (!freshTask.task.confirmedAt)'));
     const L = freshLib('f1');
     w(L, path.join('_录题', TID2 + '.json'), mkTask(false));
     const cf = path.join(L, 'cards.json');

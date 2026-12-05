@@ -180,5 +180,41 @@ console.log('\n═══ §5 派生 kind 在两侧 KINDS 里 ═══');
     (mTool[1].includes('红字异议') ? '工具侧✓' : '工具侧✖') + '/' + (mModel[1].includes('红字异议') ? '界面侧✓' : '界面侧✖'));
 }
 
-console.log('\nRESULT=' + (fail === 0 ? 'PASS' : 'FAIL') + ' 断言=' + (pass + fail) + (fail ? ' 失败=' + fail : ''));
-process.exit(fail === 0 ? 0 : 1);
+/* 学科级索引与库根索引必须跟全量生成器同范围，卡图/卡面从索引所在目录解析。 */
+(async () => {
+  const { pathToFileURL } = require('url');
+  const nested = conflictCard('M9002', '2026-12-06');
+  const nestedDir = mkStudent(BASE, path.join('丙', '数学'), { student: '丙', subject: '数学', items: [nested] });
+  const faceDir = path.join(nestedDir, nested.dir);
+  fs.mkdirSync(faceDir, { recursive: true });
+  fs.writeFileSync(path.join(faceDir, '原卷截图.jpg'), Buffer.from([255, 216, 255, 217]));
+  const rootCard = conflictCard('M9003', '2026-12-06');
+  fs.writeFileSync(path.join(BASE, '_索引.json'), JSON.stringify({ student: '丁', subject: '数学', items: [rootCard] }));
+  mkStudent(BASE, path.join('丙', '数学', '深层'), { student: '越界', subject: '数学', items: [conflictCard('M9998')] });
+  mkStudent(BASE, path.join('_保留区', '数学'), { student: '隐藏', subject: '数学', items: [conflictCard('M9999')] });
+  const bridgeFile = path.join(REPO, 'src', 'tools', '_异议桥.mjs');
+  const { deriveConflictTodos } = await import(pathToFileURL(bridgeFile).href);
+  const direct = deriveConflictTodos(BASE);
+  const actual = direct.find(x => x.student === '丙' && x.cardId === nested.id);
+  A('学科级索引的真冲突进入派生待办', !!actual && actual.subject === '数学');
+  A('学科级索引证据图相对路径正确且存在', actual?.evidence === '丙/数学/' + nested.dir + '/原卷截图.jpg' && actual.evidenceOk === true);
+  A('库根索引的真冲突同样在场', direct.some(x => x.student === '丁' && x.cardId === rootCard.id));
+  A('保留目录与超过两层的索引不进入派生范围', !direct.some(x => ['M9998', 'M9999'].includes(x.cardId)));
+  const gen = runGen();
+  A('全量生成器真实输出学科级冲突', gen.code === 0 && derived(gen.out).some(x => x.cardId === nested.id));
+  const refresh = runRefreshPending();
+  A('pending增量刷新真实输出同一学科级冲突', refresh.code === 0 && derived(refresh.out).some(x => x.cardId === nested.id && x.id === actual?.id));
+  const src = rd(bridgeFile);
+  const oldDepth = src.replace('indexFiles(base, [], MAX_DEPTH_2)', 'indexFiles(base, [], 1)')
+    .replace(/from '\.\/([^']+)'/g, (_, file) => 'from ' + JSON.stringify(pathToFileURL(path.join(REPO, 'src', 'tools', file)).href));
+  const mutant = await import('data:text/javascript;base64,' + Buffer.from(oldDepth).toString('base64'));
+  A('真实旧深度变异会漏掉同一学科级冲突（阴性自证）', !mutant.deriveConflictTodos(BASE).some(x => x.cardId === nested.id));
+  fs.writeFileSync(path.join(faceDir, '错题记录.md'), '# 合成卡\n\n✔ 已裁决（合成测试）\n');
+  A('学科级卡面已有裁决留痕则不复活', !deriveConflictTodos(BASE).some(x => x.cardId === nested.id));
+  console.log('\nRESULT=' + (fail === 0 ? 'PASS' : 'FAIL') + ' 断言=' + (pass + fail) + (fail ? ' 失败=' + fail : ''));
+  process.exit(fail === 0 ? 0 : 1);
+})().catch(e => {
+  A('三种索引布局回归完整执行', false, e.message);
+  console.log('RESULT=FAIL 断言=' + (pass + fail) + ' 失败=' + fail);
+  process.exit(1);
+});

@@ -7,24 +7,18 @@
  *   现在拆开：
  *     REPO = 仓库根（程序侧，只读）
  *     TOOLS = REPO\src\tools（业务 .mjs 都在这儿）
- *     LIB  = 库根（用户数据，测试的**数据源**）
+ *     LIB  = 测试库根（默认仓库合成夹具的临时物化产物）
  *
  * LIB 优先级：
  *   ① 环境变量 CTB_TEST_LIB（显式指定）
- *   ② 运行区的库 = <运行区>\数据。运行区根按**与四个发布脚本同一份契约**解析：
- *        $env:GLIMMERNOTE_PROD → 兜底 <仓库上一级>\GlimmerNote（唯一实现 scripts\_运行区.ps1）
- *      ★ 2026-11-01（运行区搬出仓库同级目录之后修的真缺陷）：原先这里把
- *        "运行区与仓库同级"写死成相对路径，运行区一搬就找不到真库 ⇒ **静默落到合成库**
- *        ⇒ `quick` 常态红（restore-drill 的"真源可恢复"在合成库上无备份无 git，天然不满足），
- *        而且回归门禁**不再对着真库跑**。个人绝对路径不进 tracked 文件（公开仓），
- *        机器差异只放环境变量。
- *   ③ 仓库的同级目录 ..\错题本（迁移前的旧冻结区，观察期兜底）
- *   ④/⑤ 仓库自带合成库 fixtures\库-形状 / 库-最小（新克隆、无真库的机器上的兜底）
+ *   ② 仓库自带合成库 fixtures\库-形状 / 库-最小。
+ *   GLIMMERNOTE_PROD 只供部署一致性核对，不参与默认选库；测试不得自动探测用户库。
+ *   物化后同步 CTB_TEST_LIB，子进程复用同一库，不再重新物化出另一份。
  *   都没有就响亮失败——**绝不**静默指向一个空目录然后让测试"全绿"。
  *   选中的是哪一个记在 LIB_SOURCE，并由门禁入口 tests\run.mjs 打印出来（落到合成库必须可见）。
  *
  * ⚠ 铁律：真库只读。任何会写盘的测试必须先 assertWritableLib()，
- *   它会在 LIB 指向真库时**直接抛错**，逼你把测试跑在副本上（见 makeTempLib）。
+ *   它会在显式指定冻结区时**直接抛错**；自动回归一律使用合成数据。
  */
 'use strict';
 const fs = require('fs');
@@ -43,34 +37,24 @@ function resolveLib() {
     if (!isDir(p)) throw new Error('[测试环境] CTB_TEST_LIB 指向的目录不存在：' + p);
     /* ★ 2026-10-25：显式指向 fixtures 合成库时也要物化（与候选分支同一条规则）——
        否则"显式指定"反而绕开影像生成，门禁在合成库上永远缺图（实测踩过）。 */
-    if (p.startsWith(path.join(REPO, 'fixtures'))) {
+    const rel = path.relative(path.join(REPO, 'fixtures'), p);
+    if (rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel))) {
       const { materialize } = require('./_合成库.cjs');
       LIB_SOURCE = 'CTB_TEST_LIB → fixtures';
       LIB_MATERIALIZED_HERE = true;
-      return materialize();
+      const m = materialize();
+      process.env.CTB_TEST_LIB = m;
+      return m;
     }
     LIB_SOURCE = 'CTB_TEST_LIB';
     return p;
   }
-  /* ★ 2026-10-24 审计修复（F-06 / DEFECT-REGISTRY D-051）：
-   * 原先只有下面两个候选，都是**本机才有**的目录（..\错题本、..\GlimmerNote\数据）。
-   * 于是新克隆（换机 / 换人 / CI）跑 `node tests\run.mjs quick` 必然
-   * throw「找不到库」⇒ F-06「新克隆能跑测试」永久 FAIL。
-   * 现在加第三个候选：**仓库自带的合成库 fixtures\库-最小**。
-   * 优先级放在真库之后，所以开发机上行为不变（仍优先用真实数据做回归），
-   * 而在没有真库的机器上自动落到合成库。
-   * ★ 2026-10-24 迁移：真库已迁至运行区 GlimmerNote\数据（对账全绿），候选序对调；
-   *   旧冻结区（已改名 错题本-冻结-20261024）保留为观察期兜底候选，目录不在则自然跳过。 */
-  const envProd = String(process.env.GLIMMERNOTE_PROD || '').trim();
+  /* 默认只选仓库合成数据，机器上是否有运行区不影响回归输入。 */
   const cands = [
-    path.resolve(envProd || path.resolve(REPO, '..', 'GlimmerNote'), '数据'),  // 运行区库（真库所在）
-    path.resolve(REPO, '..', '错题本'),                    // 旧冻结区（观察期兜底）
     path.join(REPO, 'fixtures', '库-形状'),                 // ★ 仓库自带合成形状库（新克隆默认；影像运行时物化）
     path.join(REPO, 'fixtures', '库-最小'),                 // 合成最小库（形状库缺失时的兜底）
   ];
   const sources = [
-    envProd ? 'GLIMMERNOTE_PROD 指向的运行区' : '仓库上一级\\GlimmerNote（兜底）',
-    '旧冻结区 ..\\错题本',
     'fixtures 合成库（库-形状）',
     'fixtures 合成库（库-最小）',
   ];
@@ -92,7 +76,7 @@ function resolveLib() {
       if (c.startsWith(path.join(REPO, 'fixtures'))) {
         const { materialize } = require('./_合成库.cjs');
         const m = materialize();
-        if (process.env.CTB_TEST_LIB) process.env.CTB_TEST_LIB = m;
+        process.env.CTB_TEST_LIB = m;
         LIB_SOURCE = sources[ci];
         LIB_MATERIALIZED_HERE = true;
         return m;
@@ -101,15 +85,11 @@ function resolveLib() {
       return c;
     }
   }
-  throw new Error('[测试环境] 找不到库。四种办法任选其一：' +
-    '\n  ① 什么都不做 —— 仓库自带的 fixtures\\库-最小 应当被自动选中（若报这个错说明它缺文件）' +
-    '\n  ② 设 CTB_TEST_LIB 指向一个库目录（含 _索引.json / 学生目录）' +
-    '\n  ③ 设 GLIMMERNOTE_PROD 指向运行区根（库 = <它>\\数据）' +
-    '\n  ④ 在本仓同级放一个 错题本\\ 或 GlimmerNote\\数据\\ 目录' +
+  throw new Error('[测试环境] 找不到合成库。请恢复仓库 fixtures，或显式设置 CTB_TEST_LIB 指向临时合成库。' +
     '\n  试过：' + cands.join(' 、 '));
 }
 
-/* 库是从哪来的（CTB_TEST_LIB / GLIMMERNOTE_PROD 运行区 / 旧冻结区 / fixtures 合成库）。
+/* 库是从哪来的（显式 CTB_TEST_LIB / fixtures 合成库）。
    门禁入口 tests\run.mjs 会把它打印出来 —— 落到合成库必须**可见**，不许静默降级。 */
 let LIB_SOURCE = '未判定';
 /* ★ 2026-11-02 批次0尾项：库是不是**本进程亲自物化**出来的临时库（见下方临时夹具切除表）。
@@ -410,6 +390,18 @@ const TMP_PREFIXES = [
      把"必须登记"从纪律变成门禁。`gn-not-registered-` 是 neg-proc-hygiene ②h 的
      阴性对照专用前缀（证明"没登记就不碰"），**故意**不登记。 */
   'gn-tmp-',          // allocTempDir() 缺省前缀（本文件）
+  'gn-fig-declared-', // 合成图声明门禁
+  'gn-figure-proof-', // 图形指纹真实CLI对照
+  'gn-open-subjective-', // 合成主观题门禁
+  'gn-extra-sections-', // 合成卡面保全
+  'gn-split-matrix-', // 双布局拆卡回归
+  'gn-env-isolation-', // 父子库同源回归
+  'gn-synth-state-', // 合成库真实工具准备的事务状态
+  'gn-stem-backfill-', // 补题干真实CLI回归
+  'gn-ingest-integrity-', // 录题完整性故障注入
+  'ctb-txn-recovery-', // 事务恢复阻断故障注入
+  'gn-layout-profile-', // 双主题浏览器布局验收
+  'gn-paper-repeat-', // 独立防重复组卷合成库
   'ctb-dupid-',       // neg-dupid*.cjs 判重夹具
   'ctb-neg-openfile-',
   'ctb-neg-reswl-',

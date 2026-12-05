@@ -406,12 +406,8 @@ export function acquireLibLock(root, { label = '', timeoutMs = 120000, pollMs = 
   /** 取到锁之后的统一收尾：把 token 交给子孙进程 + 回滚上次未完成事务 + 返回 release */
   function onAcquired() {
     process.env[TXN_ENV] = myToken;
-    const migrated = migrateLegacyState(root);
-    if (migrated) console.error('[写锁] ' + migrated);
-    const healed = recoverTransactions(root);
-    if (healed) console.error('[写锁] ⚠ ' + healed);
     let released = false;
-    return function release() {
+    function release() {
       if (released) return;
       released = true;
       try {
@@ -419,7 +415,15 @@ export function acquireLibLock(root, { label = '', timeoutMs = 120000, pollMs = 
         if (cur && cur.token === myToken) fs.unlinkSync(lockPath);
       } catch { }
       try { delete process.env[TXN_ENV]; } catch { }
-    };
+    }
+    try {
+      const migrated = migrateLegacyState(root);
+      if (migrated) console.error('[写锁] ' + migrated);
+      const healed = recoverTransactions(root);
+      if (healed) console.error('[写锁] ⚠ ' + healed);
+      if (fs.existsSync(path.join(dir, JOURNAL_FILE))) throw new Error('遗留事务尚未恢复，拒绝新写入；事务日志与快照已保留，请先解除文件占用后重试');
+      return release;
+    } catch (e) { release(); throw e; }
   }
 
   /* ══════════════════════════════════════════════════════════════════════════
@@ -522,6 +526,7 @@ export function acquireLibLock(root, { label = '', timeoutMs = 120000, pollMs = 
 export function openTransaction(root, { label = '' } = {}) {
   const dir = stateDirOf(root);
   const journalPath = path.join(dir, JOURNAL_FILE);
+  if (fs.existsSync(journalPath)) throw new Error('[事务] 已有未结束的事务日志，拒绝覆盖：' + journalPath);
   const txId = Date.now().toString(36) + '-' + process.pid;
   const snapDir = path.join(dir, 'txn-' + txId);
   const journal = { txId, label: label || '', pid: process.pid, startedAt: new Date().toISOString(), dir: snapDir, entries: [] };
@@ -566,8 +571,9 @@ export function openTransaction(root, { label = '' } = {}) {
     writeBytes(file, buf) { snapshot(file); return writeBytesAtomic(file, buf); },
     commit() {
       if (done) return;
+      /* 删除 journal 是提交点；失败时保留快照且抛错，调用方仍可整体回滚。 */
+      fs.unlinkSync(journalPath);
       done = true;
-      try { fs.unlinkSync(journalPath); } catch { }
       try { fs.rmSync(snapDir, { recursive: true, force: true }); } catch { }
     },
     rollback() {
@@ -584,7 +590,11 @@ export function openTransaction(root, { label = '' } = {}) {
         console.error('[事务] ⚠ 回滚未完成（' + r.failed.length + ' 个文件恢复失败），已**保留**事务日志与留档以便下次重试：' + r.failed.join('；'));
         return r;
       }
-      try { fs.unlinkSync(journalPath); } catch { }
+      try { fs.unlinkSync(journalPath); } catch (e) {
+        r.failed.push(journalPath + '：无法清理事务日志：' + e.message);
+        console.error('[事务] ⚠ 回滚日志未能清理，已保留快照：' + e.message);
+        return r;
+      }
       try { fs.rmSync(snapDir, { recursive: true, force: true }); } catch { }
       return r;
     },
@@ -639,9 +649,8 @@ function recoverTransactionsIn(dir, root) {
   const journalPath = path.join(dir, JOURNAL_FILE);
   if (!fs.existsSync(journalPath)) return '';
   const j = readLockJsonSafe(journalPath);
-  if (!j) {
-    try { fs.unlinkSync(journalPath); } catch { }
-    return '发现一个读不出来的事务日志，已丢弃（无法自动回滚，请人工核对该库最近的真源改动）';
+  if (!j || !Array.isArray(j.entries) || typeof j.dir !== 'string' || !path.isAbsolute(j.dir) || !j.entries.every(validJournalEntry)) {
+    return '发现读不出来或形状异常的事务日志，已保留日志与快照，无法自动回滚；请先核对该库最近的真源改动';
   }
   if (Number(j.pid) === process.pid) return '';       // 同一进程内的上一次事务（理论上不会留）
   const r = rollbackJournal(j);
@@ -652,11 +661,20 @@ function recoverTransactionsIn(dir, root) {
       '已恢复 ' + r.restored + ' 个文件、删除 ' + r.removed + ' 个新建文件，但 ' + r.failed.length + ' 个失败：' + r.failed.join('；') +
       '。事务日志与留档已保留（下次取锁会重试）——请先关掉占用这些文件的程序，再重跑一次。';
   }
-  try { fs.unlinkSync(journalPath); } catch { }
+  try { fs.unlinkSync(journalPath); } catch (e) {
+    return '上次事务文件已恢复，但日志清理未完成，快照已保留：' + e.message;
+  }
   try { fs.rmSync(j.dir, { recursive: true, force: true }); } catch { }
   return '发现上次未完成的写事务（' + (j.label || '未标注') + ' · ' + j.startedAt + '），已回滚：' +
     '恢复 ' + r.restored + ' 个文件、删除 ' + r.removed + ' 个新建文件' +
     '。这是"要么全成要么全退"在起作用：那次操作没有生效，请重做一次。';
+}
+
+function validJournalEntry(e) {
+  const absolute = p => typeof p === 'string' && !!p.trim() && path.isAbsolute(p);
+  if (!e || typeof e !== 'object' || Array.isArray(e)) return false;
+  if (Object.prototype.hasOwnProperty.call(e, 'dir')) return absolute(e.dir) && !Object.prototype.hasOwnProperty.call(e, 'file') && !Object.prototype.hasOwnProperty.call(e, 'snap');
+  return absolute(e.file) && Object.prototype.hasOwnProperty.call(e, 'snap') && (e.snap === null || absolute(e.snap));
 }
 
 /* ★ 2026-11-05（复核 P0-1 / P0-2 / P2-5）：旧布局迁移，**只在已持新锁时**由 onAcquired() 调用。
@@ -684,6 +702,7 @@ function migrateLegacyState(root) {
     if (!fs.existsSync(legacyDir)) { if (fs.existsSync(legacyBase)) removeEmptyLegacyParents(legacyBase); continue; }
     const m = migrateOneLegacyDir(root, legacyBase, legacyDir);
     if (m) msgs.push(m);
+    if (fs.existsSync(path.join(legacyDir, JOURNAL_FILE))) throw new Error('旧位置事务尚未恢复，拒绝新写入；旧日志与快照已保留：' + m);
   }
   return msgs.join('；');
 }
@@ -727,13 +746,14 @@ function readLockJsonSafe(p) {
  */
 export function withLibWrite(root, label, fn, { timeoutMs } = {}) {
   const release = acquireLibLock(root, { label, timeoutMs });
-  const tx = openTransaction(root, { label });
+  let tx = null;
   try {
+    tx = openTransaction(root, { label });
     const out = fn(tx, release);
     tx.commit();
     return out;
   } catch (e) {
-    const r = tx.rollback();
+    const r = tx && tx.rollback();
     if (r && (r.restored || r.removed)) {
       console.error('[事务] 写失败，已整体回滚（恢复 ' + r.restored + '、删除 ' + r.removed + '）：' + (e && e.message));
     }

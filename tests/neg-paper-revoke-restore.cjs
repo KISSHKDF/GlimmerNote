@@ -6,7 +6,7 @@
  *   当撤销了某张试卷，该试卷上的题目应该恢复成未组卷状态」。
  *
  * 界面入口（台账「↩ 撤销试卷」→ H.mark('撤批')）的护栏在 neg-paper-count-and-ledger-filter.mjs ⑨。
- * 本文件守**工具侧**两件事（真跑 _标记复习.mjs，跑在 makeTempLib 副本上，真库一个字节不碰）：
+ * 本文件守**工具侧**两件事（真跑 _标记复习.mjs，从零合成临时库，不读取/复制外部库）：
  *   ① 撤批＝**整卷退回**：批次行移除 + 该卷判分记录全部回滚，复习态逐字段回到组卷前
  *      ——「恢复未组卷」不是一句文案，是可验证的文件状态（未批改/已批改两种阶段都验）；
  *   ② 撤批删行后批次号**不复用**：ledger.paperSeq 水印记住"当天用到几号"（行删了号不还），
@@ -16,7 +16,15 @@
  */
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
+const { spawnSync } = require('child_process');
+/* 先钉死空临时库再加载环境底座，父进程指定的库也不参与取样。 */
+const OWNED = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-testlib-' + process.pid + '-'));
+process.env.CTB_TEST_LIB = OWNED;
+process.env.CTB_DATA = OWNED;
 const E = require('./_测试环境.cjs');
+E.registerTempDir(OWNED);
+E.assertWritableLib('撤销试卷合成回归');
 
 let pass = 0, fail = 0;
 const A = (label, ok, extra = '') => {
@@ -30,20 +38,61 @@ const noOf = pid => { const m = /-(\d{2})$/.exec(String(pid || '')); return m ? 
 const TOOL = path.join(__dirname, '..', 'src', 'tools', '_标记复习.mjs');
 const TOOL_SRC = fs.readFileSync(TOOL, 'utf8');
 
-/* ---------- 素材（只读真库，绝不写） ---------- */
-const realLedger = JSON.parse(fs.readFileSync(path.join(E.LIB, '_组卷台账.json'), 'utf8'));
-const seed = (realLedger.batches || []).slice().sort((a, b) => (b.items || []).length - (a.items || []).length)[0];
-if (!seed) { console.log('✖ 真台账里没有批次，无法取素材'); process.exit(1); }
+/* 六张同学生同学科合成卡，供两组互不重叠的三题卷使用。 */
+const seed = { student: '合成学生', subject: '数学', items: Array.from({ length: 6 }, (_, i) => 'M' + (9001 + i)) };
 
-/* 组卷/批改统一用远期日期：与真台账既有批次隔开（编号从 01 起算、防重复窗口自动越过旧批次） */
+/* 实验日期与合成历史记录隔开：当天从 01 起算，仍走真实防重复门禁。 */
 const F = '2099-01-01';
 const SEQ = 'P' + F.replace(/-/g, '');
 const wmOf = t => { const led = ledgerAt(t); return num((led.paperSeq || {})[SEQ]); };
 
-/* ---------- 副本库工具 ---------- */
+/* ---------- 合成库工具 ---------- */
 const tmps = [];
-const mkTmp = () => { const t = E.makeTempLib(null, { copyCardFiles: true }); tmps.push(t); return t; };
 const run = (t, args) => E.runToolSync('_标记复习.mjs', args, { data: t });
+function mustTool(t, tool, args) {
+  const r = E.runToolSync(tool, args, { data: t });
+  if (r.code !== 0) throw new Error(tool + ' ' + args[0] + ' exit=' + r.code + '\n' + r.out + r.err);
+  return r;
+}
+function mkTmp() {
+  const t = path.join(OWNED, 'lib-' + (tmps.length + 1));
+  tmps.push(t);
+  const base = path.join(t, '九年级-' + seed.student, seed.subject);
+  fs.mkdirSync(base, { recursive: true });
+  const json = (p, o) => fs.writeFileSync(p, JSON.stringify(o, null, 2) + '\n', 'utf8');
+  const items = seed.items.map((id, i) => {
+    const question = '计算 ' + (i + 1) + ' + 1。';
+    const dir = path.join(base, id);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '题干.html'), '<div class="stem"><p>' + question + '</p></div>\n', 'utf8');
+    return { id, dir: id, question, answer: String(i + 2), status: '在册', errorCount: 1, reviews: [], blindStatus: '未盲解' };
+  });
+  const idxPath = path.join(base, '_索引.json');
+  json(idxPath, { student: seed.student, grade: '九年级', subject: seed.subject, items });
+  json(path.join(t, '_组卷台账.json'), { batches: [], paperSeq: {} });
+  json(path.join(t, '_待确认.json'), { items: [] });
+  json(path.join(t, '_配图台账.json'), { cards: Object.fromEntries(seed.items.map(id => [seed.student + '|' + id, { need: false, kind: 'none' }])) });
+  /* 测试登记合成算式的一致结论；指纹、双路合成态、答案来源均由真实工具写入。 */
+  for (const lane of ['1', '2']) mustTool(t, '_盲解复核.mjs', ['批量', '--student', seed.student,
+    '--lane', lane, '--results', seed.items.map(id => id + '=一致').join(','), '--solver', '合成回归路' + lane]);
+  const blind = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
+  const lanes = JSON.parse(fs.readFileSync(path.join(t, '_盲解双路.json'), 'utf8')).lanes;
+  A('合成库 ' + tmps.length + '：6 卡双路真指纹与答案来源均由工具生成', blind.items.length === 6 && blind.items.every(it => {
+    const rec = lanes[seed.student + '|' + it.id];
+    return it.blindStatus === '已通过' && !!it.blindFingerprint && /^独立判卷/.test(it.answerSource || '') &&
+      rec.lane1.fp === it.blindFingerprint && rec.lane2.fp === it.blindFingerprint;
+  }));
+  /* 先真实组卷、批改一次，让撤批必须保全非空历史，逐条等式不能靠空数组过关。 */
+  const before = mustTool(t, '_标记复习.mjs', ['组卷', '--student', seed.student, '--subject', seed.subject,
+    '--ids', seed.items.join(','), '--date', '2098-12-01']);
+  const historyId = paperIdOf(before.out);
+  mustTool(t, '_标记复习.mjs', ['批改', '--paper', historyId, '--date', '2098-12-01',
+    '--results', seed.items.map((id, i) => id + '=' + ['错', '对', '半对'][i % 3]).join(',')]);
+  const prior = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
+  A('合成库 ' + tmps.length + '：6 卡均有真实批改的非空历史，且未掌握', prior.items.every(it =>
+    it.reviews.length === 1 && it.reviews[0].paper === historyId && it.reviewStatus !== '已掌握'));
+  return t;
+}
 const ledgerAt = t => JSON.parse(fs.readFileSync(path.join(t, '_组卷台账.json'), 'utf8'));
 function idxAbsOf(t, student) {
   for (const rel of E.findIndexes(t)) {
@@ -68,22 +117,7 @@ const snapEq = (a, b) => !!a && !!b && DERIVED.every(f => JSON.stringify(a[f]) =
 const snapDiff = (a, b) => DERIVED.filter(f => JSON.stringify((a || {})[f]) !== JSON.stringify((b || {})[f])).join(',');
 const eqj = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-/* 当前用哪个孩子（严格回滚断言需要 ≥3 张「非已掌握」的卡，运行时挑，不写死卡号）。
-   全程跑在 makeTempLib 副本上，与真实待批改批次无关。
-   ★ 2026-11-28 修正一个**过于乐观的假设**（原注释写「在卡挂不挂在别的待批改批次里都成立」，
-     实测**不成立**）：
-     `reviewStatus` 是**派生**字段（`_标记复习.mjs` 的 derive()：卡在任一「待批改」批次里
-     ⇒ reviewStatus = '复习中·待批改'；否则按 reviews 的最后一条判）。
-     而**索引里存的是上一次派生时的值**（不一定与当前台账一致 —— 台账里那个批次后来被批改/撤批了，
-     索引的 reviewStatus 却没跟着重算 ⇒ 是个**陈旧值**）。
-     于是挑到这样的卡时：组卷前 reviewStatus = '复习中·待批改'（陈旧），
-     组卷后 = '复习中·待批改'（真），撤批后 = '已复习·通过'（真重算）
-     ⇒ 逐字段等式里 `reviewStatus` 这一项必然不等 ⇒ 断言假红。
-     实测触发：真库里 M0006/M0007/M0008 的 reviewStatus 停在 '复习中·待批改'，
-     而它们在台账里的批次（P20261025-06 等）早已是「已批改」。
-   ⇒ 修法：挑卡时**排除 reviewStatus 为「复习中·待批改」的卡** ——
-     它们要么陈旧、要么真的挂在别的待批改批次里，两种情况都不适合做"撤批后逐字段回退"的实验对象。
-     （不是放宽断言：放宽就等于放弃这条断言的牙齿。） */
+/* 运行时仍核对可用卡数与派生状态：两组三题需 ≥6 张，不能用在途或已掌握的卡。 */
 let CUR = null;
 /** 某个学生里"当前挂在待批改批次上"的卡号集合（按台账，不是按索引的派生字段）。 */
 function pendingIdsOf(root, student) {
@@ -136,9 +170,9 @@ console.log('═══ ① 前置：素材与环境 ═══');
 {
   tmp1 = mkTmp();
   CUR = pickStudent(tmp1);
-  A('前置：找到"有 ≥3 张可试验卡"的孩子（非已掌握、errorCount≥1，全程跑在副本上与真实在途批次无关）',
-    !!CUR && CUR.n >= 3, CUR ? CUR.student + '：' + CUR.n + ' 张候选' : '无候选');
-  if (!CUR || CUR.n < 3) { console.log('✖ 素材不足，后续断言无意义'); process.exit(1); }
+  A('前置：合成学生有 ≥6 张可试验卡（非已掌握、errorCount≥1，可分成两组三题）',
+    !!CUR && CUR.n >= 6, CUR ? CUR.student + '：' + CUR.n + ' 张候选' : '无候选');
+  if (!CUR || CUR.n < 6) { console.log('✖ 合成素材不足，后续断言无意义'); process.exit(1); }
   IDS = idsOfStudent(tmp1, CUR.student, 3);
   A('前置：实验卡运行时选定（不写死卡号）', IDS.length === 3, IDS.join(','));
 }
@@ -236,23 +270,28 @@ console.log('\n═══ ⑤ 变异自证：掏掉水印后，被撤的号会被
   const idsA = idsOfStudent(t3, CUR.student, 3);
   const idsAll = idsOfStudent(t3, CUR.student, 12);
   const idsB = idsAll.filter(id => !idsA.includes(id)).slice(0, 3);   // 同 ④：同一个学生的库
-  const bak = TOOL + '.mutbak';
-  try {
-    fs.writeFileSync(bak, TOOL_SRC, 'utf8');
-    fs.writeFileSync(TOOL, mutSrc, 'utf8');
-    run(t3, ['组卷', '--student', CUR.student, '--subject', seed.subject, '--ids', idsA.join(','), '--date', F]);   // -01
-    const rB = run(t3, ['组卷', '--student', CUR.student, '--subject', seed.subject, '--ids', idsB.join(','), '--date', F]);  // -02
-    const P_Bm = paperIdOf(rB.out);
-    run(t3, ['撤批', '--paper', P_Bm]);                                 // 撤掉当天最大号（同上 ④ 的操作序列）
-    const rD = run(t3, ['组卷', '--student', CUR.student, '--subject', seed.subject, '--ids', idsB.join(','), '--date', F]);
-    const P_Dm = paperIdOf(rD.out);
-    A('★ 自证 · 掏掉水印后：撤掉 -02 再组卷**复用 -02**（正是 BUG-06 式重号的水路复现）',
-      noOf(P_Bm) === 2 && noOf(P_Dm) === 2, '撤前=' + P_Bm + ' 撤后新卷=' + P_Dm);
-  } finally {
-    try { fs.writeFileSync(TOOL, TOOL_SRC, 'utf8'); } catch { }
-    try { fs.unlinkSync(bak); } catch { }
-  }
-  A('变异源码已还原（不留半截改造）', fs.readFileSync(TOOL, 'utf8') === TOOL_SRC);
+  /* 动态调用的门禁也复制进隔离树；变异绝不覆盖仓库工具，避免污染并行回归。 */
+  const mutDir = path.join(OWNED, 'mut-tools');
+  E.copyToolDeps(['_标记复习.mjs', '_盲解复核.mjs', '_作答门禁.mjs', '_题干门禁.mjs'], mutDir);
+  const mutTool = path.join(mutDir, '_标记复习.mjs');
+  fs.writeFileSync(mutTool, mutSrc, 'utf8');
+  const runMut = args => {
+    const r = spawnSync(process.execPath, [mutTool, ...args], {
+      cwd: mutDir, encoding: 'utf8', timeout: 60000, maxBuffer: 16 * 1024 * 1024,
+      env: Object.assign({}, process.env, { CTB_DATA: t3, CTB_TEST_LIB: t3 }),
+    });
+    return { code: r.status == null ? -1 : r.status, out: String(r.stdout || ''), err: String(r.stderr || r.error || '') };
+  };
+  const rA = runMut(['组卷', '--student', CUR.student, '--subject', seed.subject, '--ids', idsA.join(','), '--date', F]);   // -01
+  const rB = runMut(['组卷', '--student', CUR.student, '--subject', seed.subject, '--ids', idsB.join(','), '--date', F]);  // -02
+  const P_Bm = paperIdOf(rB.out);
+  const rC = runMut(['撤批', '--paper', P_Bm]);                         // 撤掉当天最大号（同上 ④ 的操作序列）
+  const rD = runMut(['组卷', '--student', CUR.student, '--subject', seed.subject, '--ids', idsB.join(','), '--date', F]);
+  const P_Dm = paperIdOf(rD.out);
+  A('★ 自证 · 掏掉水印后：撤掉 -02 再组卷**复用 -02**（正是 BUG-06 式重号的水路复现）',
+    [rA, rB, rC, rD].every(r => r.code === 0) && noOf(P_Bm) === 2 && noOf(P_Dm) === 2,
+    '撤前=' + P_Bm + ' 撤后新卷=' + P_Dm + ' exits=' + [rA, rB, rC, rD].map(r => r.code).join('/'));
+  A('变异仅写隔离树，仓库工具源码逐字节未变', fs.readFileSync(TOOL, 'utf8') === TOOL_SRC);
 }
 
 /* ---------- 收尾：临时副本全删 ---------- */

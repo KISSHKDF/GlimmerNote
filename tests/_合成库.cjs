@@ -16,7 +16,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 
 const REPO = path.resolve(__dirname, '..');
 
@@ -57,7 +57,126 @@ function materialize(opts) {
     }
     if (!n) throw new Error('[_合成库] 影像清单是空的，物化不出图（生成器与清单漂移？）');
   }
+  refreshSynthetic(dir);
   return dir;
+}
+
+/* 占位指纹不是可组卷数据。仅在临时合成库中通过真实工具登记回执并重建状态，
+   这些已知合成题的预置结果只用于机制回归，不代表真实题目已完成独立盲解。 */
+function refreshSynthetic(dir, migrate = false) {
+  const students = new Map();
+  (function walk(d) {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) { if (!/^[_.]/.test(e.name)) walk(p); continue; }
+      if (e.name !== '_索引.json') continue;
+      const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (!j.student) continue;
+      const rows = Array.isArray(j.items) ? j.items : Object.values(j.subjects || {}).flatMap(s => s.items || []);
+      if (!students.has(j.student)) students.set(j.student, []);
+      students.get(j.student).push(...rows.map(c => c.id));
+    }
+  })(dir);
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-synth-state-'));
+  const env = { ...process.env, CTB_DATA: dir, CTB_TEST_LIB: dir, CTB_LOCK_TOKEN: '',
+    CTB_TXN_DIR: stateDir, CTB_LEGACY_TXN_BASE: path.join(stateDir, 'legacy') };
+  const tool = (name, args) => {
+    const r = spawnSync(process.execPath, [path.join(REPO, 'src', 'tools', name), ...args], {
+      cwd: REPO, env, encoding: 'utf8', timeout: 30000, maxBuffer: 32 * 1024 * 1024,
+    });
+    if (r.error || r.status !== 0) throw r.error || new Error('合成库准备失败：' + name + '\n' + r.stdout + r.stderr);
+  };
+  try {
+    if (migrate) tool('_标记复习.mjs', ['迁移']);
+    for (const [student, ids] of students) for (const lane of ['1', '2']) {
+      tool('_盲解复核.mjs', ['批量', '--student', student, '--lane', lane, '--layer', 'fig',
+        '--date', '2026-10-25', '--solver', '合成回归路' + lane, '--results', ids.map(id => id + '=一致').join(',')]);
+    }
+    tool('生成状态.mjs', ['--data', dir, '--quiet']);
+  } catch (e) {
+    if (path.resolve(dir).startsWith(path.join(os.tmpdir(), 'gn-synthlib-'))) fs.rmSync(dir, { recursive: true, force: true });
+    throw e;
+  } finally {
+    if (path.resolve(stateDir).startsWith(path.join(os.tmpdir(), 'gn-synth-state-'))) fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+}
+
+/** 桌面闭环需要完整影像与记录；单元测试仍保留原来的缺文件/灭失形状。
+ * 只在所有单元用例跑完后增强同一份临时库，绝不改仓库夹具或用户库。
+ */
+function prepareDesktopLibrary(root) {
+  const dir = path.resolve(root), temp = fs.realpathSync(os.tmpdir());
+  if (!path.basename(dir).startsWith('gn-synthlib-') || fs.realpathSync(path.dirname(dir)) !== temp || fs.realpathSync(dir) !== dir) {
+    throw new Error('桌面合成前置只允许当前临时目录下的物化库');
+  }
+  const manifestFile = path.join(dir, '_影像清单.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+  if (!manifest.files || !Object.keys(manifest.files).length) throw new Error('缺少合成影像清单');
+  if (manifest.desktopPrepared) return manifest.desktopPrepared;
+  const indexes = [], rows = [];
+  (function walk(base) {
+    for (const e of fs.readdirSync(base, { withFileTypes: true })) {
+      const file = path.join(base, e.name);
+      if (e.isDirectory()) { if (!/^[_.]/.test(e.name)) walk(file); continue; }
+      if (e.name !== '_索引.json') continue;
+      const index = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (!index.student) continue;
+      indexes.push({ file, index });
+      const add = (card, subject, home) => rows.push({ card, subject, student: index.student, home, cardDir: path.join(home, card.dir || card.id) });
+      if (Array.isArray(index.items)) index.items.forEach(c => add(c, index.subject || path.basename(base), base));
+      else for (const [subject, part] of Object.entries(index.subjects || {})) (part.items || []).forEach(c => add(c, subject, path.join(base, subject)));
+    }
+  })(dir);
+  if (!rows.length) throw new Error('桌面合成前置没有卡片对象');
+  const { paperPage } = require('../scripts/png-cjs.cjs');
+  const pageBytes = paperPage(800, 1100), pages = new Map();
+  for (const row of rows) {
+    const page = path.join(row.home, '原卷', '合成桌面回归', 'page.png');
+    if (!pages.has(page)) {
+      fs.mkdirSync(path.dirname(page), { recursive: true });
+      fs.writeFileSync(page, pageBytes); pages.set(page, true);
+    }
+    row.page = page;
+  }
+  // 从同一合成整页真裁一块 JPEG，浏览器同时验证编码、尺寸及红框几何。
+  const first = rows[0], crop = path.join(first.cardDir, '原卷截图.jpg');
+  fs.mkdirSync(first.cardDir, { recursive: true });
+  const quote = s => "'" + s.replace(/'/g, "''") + "'";
+  const ps = [
+    'Add-Type -AssemblyName System.Drawing',
+    '$page=[System.Drawing.Image]::FromFile(' + quote(first.page) + ')',
+    '$bitmap=New-Object System.Drawing.Bitmap(640,220)',
+    '$graphics=[System.Drawing.Graphics]::FromImage($bitmap)',
+    '$graphics.DrawImage($page,[System.Drawing.Rectangle]::new(0,0,640,220),[System.Drawing.Rectangle]::new(80,110,640,220),[System.Drawing.GraphicsUnit]::Pixel)',
+    '$bitmap.Save(' + quote(crop) + ',[System.Drawing.Imaging.ImageFormat]::Jpeg)',
+    '$graphics.Dispose();$bitmap.Dispose();$page.Dispose()',
+  ].join('\n');
+  const jpeg = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 30000 });
+  if (jpeg.error || jpeg.status !== 0) throw jpeg.error || new Error('桌面合成裁图失败：' + jpeg.stderr);
+  const cropBytes = fs.readFileSync(crop);
+  if (cropBytes[0] !== 255 || cropBytes[1] !== 216) throw new Error('桌面合成裁图不是JPEG');
+  const ledgerFile = path.join(dir, '_原卷台账.json');
+  const ledger = JSON.parse(fs.readFileSync(ledgerFile, 'utf8'));
+  for (const row of rows) {
+    fs.mkdirSync(row.cardDir, { recursive: true });
+    fs.writeFileSync(path.join(row.cardDir, '原卷截图.jpg'), cropBytes);
+    fs.writeFileSync(path.join(row.cardDir, '错题记录.md'), '# ' + row.card.id + ' · 合成桌面验收\n\n本记录仅用于界面桥读取、记录面板和相对路径回归，不含真实学生或卷面。\n\n题目：' + (row.card.question || '') + '\n\n答案：' + (row.card.answer || '') + '\n');
+    const key = row.student + '|' + row.card.id;
+    ledger.cards[key] = { ...ledger.cards[key], key, student: row.student, subject: row.subject,
+      cardDir: path.relative(dir, row.cardDir).replace(/\\/g, '/'), source: row.card.source || '合成桌面验收',
+      page: path.relative(dir, row.page).replace(/\\/g, '/'), box: [0.1, 0.1, 0.8, 0.2], import: null, by: '合成桌面验收' };
+    delete ledger.cards[key].lost;
+    row.card.reviews = (row.card.reviews || []).map(r => r.date ? r : { ...r, date: String(r.at || '2026-09-01').slice(0, 10), result: r.pass ? '对' : '错', by: '家长' });
+    // 无历史卡没有可派生的排程；旧形状样本里的示例日期只用于单元边界。
+    if (!row.card.reviews.length) row.card.nextDue = '';
+  }
+  for (const { file, index } of indexes) fs.writeFileSync(file, JSON.stringify(index, null, 1) + '\n');
+  fs.writeFileSync(ledgerFile, JSON.stringify(ledger, null, 1) + '\n');
+  refreshSynthetic(dir, true);
+  const result = { cards: rows.length, pages: pages.size, crops: rows.length, records: rows.length };
+  manifest.desktopPrepared = result;
+  fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 1) + '\n');
+  return result;
 }
 
 /* ───────────── CLI 自检：物化 + 三道数据门禁全绿才 exit 0 ───────────── */
@@ -110,4 +229,4 @@ if (require.main === module) {
   process.exit(bad ? 1 : 0);
 }
 
-module.exports = { materialize, fixtureLibDir };
+module.exports = { materialize, fixtureLibDir, prepareDesktopLibrary };

@@ -52,6 +52,8 @@
      —— 静默带出来的残留选择比空着更危险（用户会以为是自己这次选的）。 */
   st.task = ''; st.verdict = null; st.inbox = null; st.picked = {}; st.batch = '';
   st.typed = {}; st.packs = null;
+  st.student = ''; st.studentScope = null;
+  st.generating = false; st.batchScope = null;
   /* ★ 2026-11-16（批次 B）：本次成功生成的任务清单（[{taskId, rel}]）与工作单派发态。
      与 st.taskId 同一生命周期：只活在内存里；重新生成就换一批（同图同配方也是**两个**任务）。 */
   st.batchTasks = [];
@@ -194,9 +196,14 @@
        学生清单来自状态包 M.students()（与第 4 步入库下拉同一份来源）；库空时禁用并给指路。 */
     function paintStudents() {
       const kids = (typeof M !== 'undefined' && M.students) ? M.students() : [];
+      const scope = M.student();
+      if (st.studentScope !== scope && kids.includes(scope)) st.student = scope;
+      if (!kids.includes(st.student)) st.student = kids.includes(scope) ? scope : (kids[0] || '');
+      st.studentScope = scope;
       kidSel.innerHTML = kids.length
-        ? kids.map(k => '<option value="' + U.esc(k) + '">' + U.esc(k) + '</option>').join('')
+        ? kids.map(k => '<option value="' + U.esc(k) + '"' + (k === st.student ? ' selected' : '') + '>' + U.esc(k) + '</option>').join('')
         : '<option value="">（库里还没有孩子）</option>';
+      kidSel.value = st.student;
       kidSel.disabled = !kids.length;
     }
     paintStudents();
@@ -210,6 +217,7 @@
        主按钮一次走完 生成任务 → 落工作单 → 出派发指令（onGenerate(true) 的 autoPacket 分支）。
        改前是两个按钮、两步点，且两个按钮都因勾选写成单选而走不通。 */
     U.$id('igGen').onclick = () => onGenerate(true);
+    U.$id('igGen').disabled = st.generating;
     U.$id('igCheck').onclick = onCheck;
 
     paintInbox();
@@ -424,8 +432,18 @@
      并把派发指令摆到用户面前 —— 用户的动作到这里就结束了（勾照片 → 选孩子 → 选学科 → 点一下）。
      改前这是两个按钮（先生成任务单、再点生成任务包），多一步纯属程序没接完。 */
   async function onGenerate(autoPacket) {
+    if (st.generating) return;
     const btn = U.$id('igGen'); const box = U.$id('igTaskBox');
     const picked = Object.keys(st.picked).filter(k => st.picked[k]);
+    /* 一次点击的一批任务共用归属；await 期间改下拉只影响下一批。 */
+    const batchScope = Object.freeze({
+      student: (U.$id('igStudent') && U.$id('igStudent').value) || '',
+      subject: st.subject, conflict: st.conflict || 'deny',
+    });
+    const typed = Object.assign({}, st.typed);
+    st.generating = true;
+    btn.disabled = true; btn.textContent = '⏳ 生成中…';
+    try {
     if (!picked.length) {
       box.innerHTML = '<div class="ig-warn">先在「1」里勾一张照片。没有照片也能看提示词，但任务单会缺溯源字段（校验会拒收）。</div>';
     }
@@ -438,7 +456,7 @@
       if (typeof loadPacks === 'function') await loadPacks(false);
       if (!st.packs) st.packs = { ok: false, packs: [], error: '经验包清单还没读到（选卡区尚未初始化）' };
     }
-    const sel = collectCards(st.packs && st.packs.packs, st.typed);
+    const sel = collectCards(st.packs && st.packs.packs, typed);
     if (sel.errors.length) {
       box.innerHTML = '<div class="ig-warn">✖ 选卡有问题，这次先不生成任务单</div>' +
         '<ul class="small muted" style="margin:6px 0 0 18px">' +
@@ -447,7 +465,6 @@
       S.toast('选卡有问题，先按上面的原因改', 'bad', 9000);
       return;
     }
-    btn.disabled = true; btn.textContent = '⏳ 生成中…';
     /* ★ 记住"这一张"到底是哪张（含内容指纹），供「定位这张图」按钮指认。
        指纹来自收件箱列表（每次读列表时已算好），不额外起进程。
        ★ 2026-11-16（批次 B）：多图勾选 ⇒ **逐张生成 N 条任务**（任务记录 image 单值是冻结契约，
@@ -456,20 +473,21 @@
     const shotInfo = picked.length ? (inboxFiles().find(f => f.rel === picked[0]) || null) : null;
     st.shot = (picked.length && shotInfo) ? { rel: shotInfo.rel, sha256: shotInfo.sha256, name: shotInfo.name } : null;
     st.batchTasks = [];
+    st.batchScope = batchScope;
     let boxNote = '';   /* 成功抬头后面补的一句实话（清单读不到之类），没有就不加 */
     try {
       const oneTicket = async (rel) => {
-        const flags = { recipe: AUTO_RECIPE, subject: st.subject };
+        const flags = { recipe: AUTO_RECIPE, subject: batchScope.subject };
         if (rel) { flags.image = rel; }
         /* ★ 2026-11-03（批次 1 收尾）：勾了照片 ⇒ 带 --task 留任务记录（壳侧布尔透传 task=1）。
            没选照片时**不留**——没有原图的任务记录无法对图，只会产一条永远对不上的空壳。 */
         if (rel) { flags.task = '1'; }
         /* ★ 2026-11-16（批次 B / A-3）：学生随单透传（壳侧 STUDENT_SHAPE 门禁后进 --student）。 */
-        const kid = (U.$id('igStudent') && U.$id('igStudent').value) || '';
+        const kid = batchScope.student;
         if (rel && kid) { flags.student = kid; }
         /* ★ 2026-11-03（批次 2）：选卡串 = 逗号分隔（壳侧逐项展开成重复的 --card，契约 §4），
            冲突策略只在**确实带了卡**时一起送 —— 没卡时不送，保证"无 --card 时任务单逐字节不变"（契约 §3.2）。 */
-        if (sel.cards.length) { flags.cards = sel.cards.join(','); flags.cardConflict = st.conflict || 'deny'; }
+        if (sel.cards.length) { flags.cards = sel.cards.join(','); flags.cardConflict = batchScope.conflict; }
         const rr = await H.recipe('组装', flags);
         const ok = !(rr && rr.ok === false) && !(rr && rr.code && rr.code !== 0);
         const text = ok ? String((rr && rr.out) || '') : '';
@@ -497,8 +515,6 @@
       }
     } catch (e) {
       box.innerHTML = '<div class="ig-warn">✖ 生成失败：' + U.esc(String(e && e.message || e)) + '</div>';
-    } finally {
-      btn.disabled = false; btn.textContent = '📦 生成 AGENT 任务包';
     }
     /* 先把任务单摆出来（用户要看得见"生成了什么"），再自动接任务包 ——
        顺序不能反：任务包要引用的 taskId 必须先落盘。 */
@@ -506,6 +522,11 @@
       try { await makeWorkPacket(); } catch (e) {
         S.toast('任务包生成失败：' + String(e && e.message || e), 'bad', 8000);
       }
+    }
+    } finally {
+      st.generating = false;
+      const current = U.$id('igGen');
+      if (current) { current.disabled = false; current.textContent = '📦 生成 AGENT 任务包'; }
     }
   }
 
@@ -604,11 +625,12 @@
     if (!box) { S.toast('页面上找不到任务包容器（#igPacketBox）—— 请刷新页面', 'bad', 8000); return; }
     const ids = (st.batchTasks || []).map(t => t.taskId);
     if (!ids.length) { S.toast('还没有成功的任务——先生成任务单', 'warn', 7000); return; }
-    const kid = (U.$id('igStudent') && U.$id('igStudent').value) || '';
+    const batchScope = st.batchScope;
+    const kid = (batchScope && batchScope.student) || '';
     if (!kid) { S.toast('库里没有孩子——先到「🏠 首页」建一个', 'warn', 7000); return; }
     box.innerHTML = '<div class="small muted">⏳ 正在落工作单…</div>';
     try {
-      const r = await H.worksheetWrite(ids.join(','), kid, st.subject);
+      const r = await H.worksheetWrite(ids.join(','), kid, batchScope.subject);
       const ok = !(r && r.ok === false) && !(r && r.code && r.code !== 0);
       const out = String((r && r.out) || '');
       const pathM = ok ? (out.match(/已写工作单：(.+?)（/) || (function () { try { return [null, (JSON.parse(out) || {}).worksheet]; } catch { return [null, null]; } })()) : null;

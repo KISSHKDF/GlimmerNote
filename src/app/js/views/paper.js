@@ -5,10 +5,11 @@
   const V = CTB.views.paper = {};
   let sheet = null;           // {title, refs:[x], opts}
   let mode = 'compose';       // compose | preview | ledger
+  let composeDraft = null, gradeGeneration = 0;
 
   V.sub = () => mode === 'ledger' ? '台账与回录' : (sheet ? '卷「' + sheet.title + '」' + sheet.refs.length + ' 题' : '篮里 ' + M.basketCount() + ' 题');
 
-  V.onParam = function (p) { if (p && p.reset) { mode = 'compose'; sheet = null; } };
+  V.onParam = function (p) { if (p && p.reset) { mode = 'compose'; sheet = null; composeDraft = null; } };
 
   V.render = function (el) {
     if (mode === 'ledger') return ledgerView(el).catch(e => console.error('[paper] 台账渲染失败：', e));
@@ -22,12 +23,13 @@
     const blocked = basket.filter(x => !M.canGroup(x.card));
     const subjects = [...new Set(M.cardsOf().map(x => x.subject))];
     const kids = [...new Set(basket.map(x => x.kid))];
+    const draft = composeDraft && composeDraft.scope === M.student() ? composeDraft : {};
     const defTitle = (kids.join('、') || M.student()) + '错题重做卷 ' + U.today();   /* 默认卷名跟篮子走，不缓存旧学生 */
     el.innerHTML =
       '<div class="grid g-12">' +
       '<div class="card" style="align-self:start"><div class="card-h"><b>🧾 组卷选项</b></div>' +
       '<div class="stack" style="gap:12px">' +
-      '<div class="opt-item" style="flex-wrap:wrap">卷名 <input type="text" id="ppTitle" style="flex:1;min-width:180px" value="' + U.esc(defTitle) + '"></div>' +
+      '<div class="opt-item" style="flex-wrap:wrap">卷名 <input type="text" id="ppTitle" style="flex:1;min-width:180px" value="' + U.esc(draft.title == null ? defTitle : draft.title) + '"></div>' +
       '<div class="opt-item" style="flex-wrap:wrap"><span style="white-space:nowrap">出题形态</span> <select id="ppForm" style="flex:1"><option value="stem">' + '重排题干（优先印刷版）' + '</option><option value="img">裁净题干图（题干.jpg，缺则自动降级重排题干）</option></select></div>' +
       '<label class="opt-item"><input type="checkbox" id="ppAns" checked> 附带答案册（单独一页，家长批改用）</label>' +
       '<label class="opt-item"><input type="checkbox" id="ppInter" checked> 学科内按难度打乱（防位置记忆；生成预览时洗一次，此后入账/打印/答案册/回录都用这一份顺序）</label>' +
@@ -64,7 +66,11 @@
       '<button class="btn primary" style="font-size:15px;padding:12px 22px" id="pbPrev2"' + (basket.length ? '' : ' disabled') + '>🖨 下一步：生成试卷预览并打印 →</button>' +
       '</div></div>';
 
-    U.$id('ppClear').onclick = () => { M.basketClear(); };
+    U.$id('ppForm').value = draft.form || 'stem';
+    U.$id('ppAns').checked = draft.ans !== false;
+    U.$id('ppInter').checked = draft.inter !== false;
+    const remember = () => { composeDraft = { scope: M.student(), title: U.$id('ppTitle').value, form: U.$id('ppForm').value, ans: U.$id('ppAns').checked, inter: U.$id('ppInter').checked }; };
+    U.$id('ppClear').onclick = () => { remember(); M.basketClear(); sheet = null; S.render(); };
     el.querySelectorAll('[data-auto]').forEach(b => b.onclick = () => {
       const v = b.dataset.auto;
       let list = [];
@@ -73,10 +79,11 @@
       else { const sj = v.slice(3); list = M.cardsOf().filter(x => x.subject === sj && !x.card.reviewCount && M.canGroup(x.card)); }
       const cur = new Set(M.basket()); list.forEach(x => cur.add(x.kid + '|' + x.card.id)); M.basketSet([...cur]);
       S.toast('圈入 ' + list.length + ' 题（现 ' + M.basket().length + '）', 'ok');
+      remember(); S.render();
     });
     U.$id('ppPrev').onclick = goPreview;
     U.$id('pbPrev2').onclick = goPreview;
-    U.$id('pbClear2').onclick = () => { M.basketClear(); };
+    U.$id('pbClear2').onclick = () => { remember(); M.basketClear(); sheet = null; S.render(); };
     U.$id('pbLedger2').onclick = () => { mode = 'ledger'; S.render(); };
     function goPreview() {
       /* 2026-10-16（P20261015-01 事故根因之一）：preview 模式下再次 goPreview 会**重新洗牌**——
@@ -88,6 +95,7 @@
         sheet.refs.every(x => now.some(y => y.kid === x.kid && y.card.id === x.card.id));
       if (sameSet) {
         sheet.title = U.$id('ppTitle').value.trim() || defTitle;
+        sheet.form = U.$id('ppForm').value; sheet.ans = U.$id('ppAns').checked;
         S.toast('卷序沿用已生成的这份（不重洗；要换序请改篮子或清空重选）', 'ok');
         mode = 'preview'; S.render(); return;
       }
@@ -933,7 +941,10 @@
         '</div>';
     }).join('');
   };
-  function gradeDialog(paperId, b) {
+  function gradeDialog(paperId, b, draft) {
+    const generation = ++gradeGeneration;
+    const originRoute = S.currentRoute ? S.currentRoute() : 'paper';
+    let owner, keyHandler = null, confirming = false, submitting = false;
     /* ★ 2026-11-21（合并录入）：b 传**批次数组** = 合并模式（同一次打印拆出的几批一起录）。
        题号按组内各批 items 顺序**连排**（与打印的整张纸一致：台账 items 就是印刷顺序）；
        提交时按题回查所属批次拆开，仍走工具「批改」逐批落库（复习流水不合并，撤批/统计语义不变）。
@@ -957,7 +968,7 @@
     const titleTxt = isGroup
       ? '同卷合并录入 · ' + kid + '（' + batches.map(x => x.subject || '').join('+') + ' · 共 ' + items.length + ' 题）'
       : '回录批改 · ' + paperId + (b ? '（' + b.student + ' · ' + (b.subject || '') + ' · ' + items.length + ' 题）' : '');
-    S.drawer({
+    owner = S.drawer({
       title: titleTxt,
       body: '<div class="small muted" style="margin-bottom:10px">左列方块＝<b>这张卷上印的题号</b>：纸面上第 3 题，就找左边写 3 的那行；' +
         '后面 <span class="num">M0048</span> 是题库内部编号。按题给结果（与 _标记复习.mjs 批改一致：对/半对/错）。' +
@@ -975,13 +986,18 @@
         '<button class="btn ghost" id="lgClear" title="撤掉本次点过的全部选择（已入库的结果不受影响）">清空本次</button>' +
         '<button class="btn" id="lgAllYes" title="把还没判的题全判成「对」——只在确实都对时用">剩余全判对</button>' +
         '<button class="btn" id="lgCancel">取消</button><button class="btn primary" id="lgSubmit">提交批改</button>',
+      onClose: () => {
+        if (keyHandler) document.removeEventListener('keydown', keyHandler);
+        if (!confirming && gradeGeneration === generation) gradeGeneration++;
+      },
       onMount: d => {
-        const picked = {};
+        const picked = Object.assign({}, (draft && draft.picked) || {});
+        const current = () => gradeGeneration === generation && (!S.drawerIsCurrent || S.drawerIsCurrent(owner));
         const upd = () => { const el = U.$id('lgDone'); if (el) el.textContent = String(Object.keys(picked).length); };
         const rows = Array.prototype.slice.call(d.querySelectorAll('.lg-gline'));
         /* 判一题（点选与键盘共用**同一个**入口 —— 两条路各写一份必然漂，本仓 L-286 族） */
         const pick = (row, v) => {
-          if (!row) return;
+          if (!row || submitting) return;
           const seg = row.querySelector('.seg[data-res]'); if (!seg) return;
           seg.querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.v === v));
           picked[seg.dataset.res] = v;
@@ -989,8 +1005,10 @@
           upd();
         };
         d.querySelectorAll('.seg[data-res]').forEach(seg => {
-          seg.querySelectorAll('button').forEach(btn => btn.onclick = () => pick(btn.closest('.lg-gline'), btn.dataset.v));
+          seg.querySelectorAll('button').forEach(btn => btn.onclick = () => { if (current()) pick(btn.closest('.lg-gline'), btn.dataset.v); });
         });
+        for (const row of rows) { const id = row.querySelector('.seg[data-res]').dataset.res; if (picked[id]) pick(row, picked[id]); }
+        if (draft && U.$id('lgNote')) U.$id('lgNote').value = draft.note || '';
 
         /* ★ 2026-11-12（批次 3 / UX-14）：当前行（键盘焦点）——原来是"30 题点 30 次"。
            从第一道**还没录**的题开始（续录：批次分几次判完时，省得在 30 行里找）。 */
@@ -1002,12 +1020,13 @@
           rows.forEach((r, k) => r.classList.toggle('cur', k === curI));
           try { rows[curI].scrollIntoView({ block: 'nearest' }); } catch (_) { }
         };
-        setCur(curI);
+        setCur(draft && Number.isInteger(draft.curI) ? draft.curI : curI);
 
         const KEY2V = { 1: '对', 2: '半对', 3: '错' };
         const keyFn = e => {
           /* 抽屉已被关掉 ⇒ 自行解绑（shell 的 closeDrawer 只管删节点，不会通知这里） */
-          if (!document.body.contains(d)) { document.removeEventListener('keydown', keyFn); return; }
+          if (!current() || !document.body.contains(d)) { document.removeEventListener('keydown', keyFn); return; }
+          if (submitting) return;
           const tag = (e.target && e.target.tagName) || '';
           if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;   // 备注框里打字不许被判分吞掉
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setCur(curI + (e.key === 'ArrowDown' ? 1 : -1)); return; }
@@ -1015,21 +1034,29 @@
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); const b = U.$id('lgSubmit'); if (b) b.click(); return; }
         };
         document.addEventListener('keydown', keyFn);
+        keyHandler = keyFn;
 
         /* 批量入口：只在"孩子确实都做对了"时用，所以给二次确认（判错会写进复习排程，重判要再来一次） */
         U.$id('lgAllYes').onclick = async () => {
-          const rest = rows.filter(r => !picked[r.querySelector('.seg[data-res]').dataset.res]);
+          if (!current() || submitting) return;
+          const rest = rows.filter(r => { const id = r.querySelector('.seg[data-res]').dataset.res; return !picked[id] && !results[id]; });
           if (!rest.length) return S.toast('没有待判的题了', 'warn');
+          const resume = { picked: Object.assign({}, picked), note: U.$id('lgNote').value || '', curI };
+          const version = S.drawerVersion ? S.drawerVersion() : null;
+          confirming = true;
           const ok = await S.confirm({
             title: '把还没判的 ' + rest.length + ' 题全判成「对」？',
             body: '只在孩子确实都做对了时用。判分会被写进复习排程（判「对」会推后下次复习日），判多了要整批重判。',
             ok: '全判对', danger: true,
           });
-          if (!ok) return;
-          rest.forEach(r => pick(r, '对'));
-          S.toast('已把 ' + rest.length + ' 题判为「对」——记得核对一遍再提交', 'warn', 6000);
+          confirming = false;
+          if (gradeGeneration !== generation || (S.currentRoute && S.currentRoute() !== originRoute) || (version !== null && S.drawerVersion() !== version + 1)) return;
+          if (ok) rest.forEach(r => { resume.picked[r.querySelector('.seg[data-res]').dataset.res] = '对'; });
+          gradeDialog(paperId, b, resume);
+          if (ok) S.toast('已把 ' + rest.length + ' 题判为「对」——记得核对一遍再提交', 'warn', 6000);
         };
         U.$id('lgClear').onclick = () => {
+          if (!current() || submitting) return;
           Object.keys(picked).forEach(k => delete picked[k]);
           rows.forEach(r => {
             r.querySelectorAll('.seg button').forEach(x => x.classList.remove('on'));
@@ -1038,8 +1065,9 @@
           upd();
           setCur(0);
         };
-        U.$id('lgCancel').onclick = S.closeDrawer;
+        U.$id('lgCancel').onclick = () => S.closeDrawer(owner);
         U.$id('lgSubmit').onclick = async () => {
+          if (!current() || submitting) return;
           const pairs = Object.keys(picked).map(id => id + '=' + picked[id]);
           if (!pairs.length) return S.toast('一题都没判', 'warn');
           /* ★ 2026-11-21（合并录入）：单批一次写库；合并模式按题回查所属批次拆成多条「批改」，
@@ -1049,16 +1077,21 @@
               .filter(j => j.pairs.length)
             : [{ paper: paperId, pairs: pairs }];
           const note = U.$id('lgNote').value || '桌面版回录';
+          const button = U.$id('lgSubmit');
+          submitting = true; button.disabled = true; button.textContent = '正在提交…';
           try {
             const outs = [];
             for (const j of jobs) {
               const r = await H.mark('批改', { paper: j.paper, results: j.pairs.join(','), date: U.today(), note: note });
               if (!r || r.code !== 0) throw new Error(j.paper + '：' + ((r && (r.err || r.out)) || '').slice(-300));
+              j.pairs.forEach(p => { const id = p.split('=')[0]; delete picked[id]; });
+              upd();
               outs.push((r.out || '').replace(/\s+/g, ' ').trim().slice(0, 60));
             }
             S.toast('已批改（' + jobs.length + ' 批）：' + outs.join(' ｜ '), 'ok', 8000);
-            S.closeDrawer(); S.render(); S.regenBackground();
+            S.closeDrawer(owner); S.render(); S.regenBackground();
           } catch (e) { S.toast('回录失败：' + e.message, 'bad', 8000); }
+          finally { submitting = false; if (current()) { button.disabled = false; button.textContent = '提交批改'; } }
         };
       },
     });

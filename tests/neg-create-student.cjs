@@ -23,8 +23,10 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const vm = require('vm');
 const { execFileSync } = require('child_process');
-const E = require('./_测试环境.cjs');
+const REPO = path.resolve(__dirname, '..');
+const tool = name => path.join(REPO, 'src', 'tools', name);
 
 let fails = 0, skips = 0, asserts = 0;
 const A = (n, ok, d) => { asserts++; console.log(`${ok ? '[OK]  ' : '[FAIL]'} ${n}${d !== undefined ? '  → ' + d : ''}`); if (!ok) fails++; };
@@ -32,22 +34,23 @@ const S = (n, why) => { skips++; console.log(`[SKIP] ${n}  → ${why}`); };
 
 /* 空库（只有目录，没有任何索引）——这才是"新用户第一次打开"的真实形态 */
 const LIB = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-newstu-'));
-const toolEnv = Object.assign({}, process.env, { CTB_DATA: LIB });
+const toolEnv = Object.assign({}, process.env, { CTB_DATA: LIB, CTB_TEST_LIB: LIB });
 const runTool = (name, args) => {
   try {
-    const out = execFileSync(process.execPath, [E.tool(name), ...args], { encoding: 'utf8', maxBuffer: 32e6, env: toolEnv });
+    const out = execFileSync(process.execPath, [tool(name), ...args], { encoding: 'utf8', maxBuffer: 32e6, env: toolEnv, timeout: 20000 });
     return { code: 0, out: String(out) };
   } catch (e) { return { code: e.status == null ? -1 : e.status, out: String(e.stdout || ''), err: String(e.stderr || '') }; }
 };
 const 建学生 = (args) => runTool('_建学生.mjs', [...args, '--json']);
 
+try {
 console.log('临时空库 =', LIB);
 
 /* ---------- ① 工具层 ---------- */
 console.log('\n══ ① 工具：_建学生.mjs（只收姓名+年级，不问学科）══');
 {
   A('源码里不再有"缺少 --subject"的拒绝分支',
-    !/缺少 --subject/.test(fs.readFileSync(E.tool('_建学生.mjs'), 'utf8')));
+    !/缺少 --subject/.test(fs.readFileSync(tool('_建学生.mjs'), 'utf8')));
 
   const r = 建学生(['--name', '小明']);
   A('只给姓名就能建（年级可留空）', r.code === 0, (r.out || r.err || '').slice(0, 120));
@@ -126,15 +129,53 @@ console.log('\n══ ④ 生成器：只有学生、没有卡也能认出来 �
 /* ---------- ② 界面层 ---------- */
 console.log('\n══ ② 界面：空库有入口，且表单不问学科 ══');
 {
-  /* 为什么不真渲染：dash/shell 依赖 DOM（document/window），无头装载要拖进 jsdom。
-     这里做**源码级**断言；真正"点一下能不能开表单"由 e2e 交互穷举覆盖（它点遍所有 [data-a]）。 */
-  const APP = path.join(E.REPO, 'src', 'app', 'js');
+  /* dash 原源码在 VM 中渲染；只提供空题库所需的模型与最小 DOM，不复制条件表达式。 */
+  const APP = path.join(REPO, 'src', 'app', 'js');
   const dashSrc = fs.readFileSync(path.join(APP, 'views', 'dash.js'), 'utf8');
   const shellSrc = fs.readFileSync(path.join(APP, 'shell.js'), 'utf8');
+  function renderDash(students) {
+    let newStudentCalls = 0;
+    const actions = [];
+    const el = {
+      innerHTML: '',
+      querySelectorAll(selector) {
+        if (selector !== '[data-a]') return [];
+        if (!actions.length) for (const m of this.innerHTML.matchAll(/<button\b[^>]*\bdata-a="([^"]+)"[^>]*>/g)) {
+          actions.push({ dataset: { a: m[1] } });
+        }
+        return actions;
+      },
+    };
+    const CTB = {
+      views: {},
+      util: {
+        lsGet: (_key, fallback) => fallback, $id: () => null,
+        today: () => '2000-01-01', dstr: d => d.toISOString().slice(0, 10),
+        esc: x => String(x), pct: (n, d) => d ? n * 100 / d : 0,
+      },
+      model: {
+        students: () => students, student: () => '全部学生', isAll: () => true,
+        cardsOf: () => [], reviewPool: () => ({ due: [] }),
+        dueBuckets: () => ({ inBook: 0, overdueMax: 0, dueMastered: 0, duePending: 0 }),
+        pendingInScope: () => [], heatValues: () => ({}),
+      },
+      shell: { newStudent: () => { newStudentCalls++; }, route: () => {} },
+      chart: { heatmap: () => '' },
+    };
+    vm.runInNewContext(dashSrc, { CTB }, { filename: 'dash.js', timeout: 3000 });
+    CTB.views.dash.render(el);
+    return { html: el.innerHTML, actions, calls: () => newStudentCalls };
+  }
 
   A('dash 视图有「＋ 新建学生」按钮（data-a="newStu"）', /data-a="newStu"/.test(dashSrc));
-  A('该按钮只在没有学生时出现（条件渲染）',
-    /M\.students\(\)\.length\s*\?\s*''\s*:\s*'<button[^>]*data-a="newStu"/.test(dashSrc));
+  const emptyDash = renderDash([]);
+  const newStudent = emptyDash.actions.find(a => a.dataset.a === 'newStu');
+  A('真实dash：0学生时渲染新建学生入口', !!newStudent && /新建学生/.test(emptyDash.html));
+  const populatedDash = renderDash([{ name: '合成学生' }]);
+  A('真实dash：有学生但无卡时不渲染newStu',
+    !populatedDash.actions.some(a => a.dataset.a === 'newStu') && /data-a="ingest"/.test(populatedDash.html));
+  if (newStudent && typeof newStudent.onclick === 'function') newStudent.onclick({ preventDefault() {} });
+  A('真实dash：点击空库入口调用S.newStudent一次', emptyDash.calls() === 1, 'calls=' + emptyDash.calls());
   A('data-a 分发挂了 newStu → S.newStudent()', /newStu\s*:\s*\(\)\s*=>\s*S\.newStudent\(\)/.test(dashSrc));
   A('顶栏学生分段旁有常驻「＋」（btnNewStu）', /id="btnNewStu"/.test(shellSrc));
   A('顶栏「＋」绑了 S.newStudent', /btnNewStu'\)[^\n]{0,90}S\.newStudent\(\)/.test(shellSrc));
@@ -151,8 +192,8 @@ console.log('\n══ ② 界面：空库有入口，且表单不问学科 ═�
 /* ---------- ③ 接线层 ---------- */
 console.log('\n══ ③ 接线：前端 → 壳 → 工具 ══');
 {
-  const hostSrc = fs.readFileSync(path.join(E.REPO, 'src', 'app', 'js', 'host.js'), 'utf8');
-  const csSrc = fs.readFileSync(path.join(E.REPO, 'src', 'shell', 'CTBShellV2.cs'), 'utf8');
+  const hostSrc = fs.readFileSync(path.join(REPO, 'src', 'app', 'js', 'host.js'), 'utf8');
+  const csSrc = fs.readFileSync(path.join(REPO, 'src', 'shell', 'CTBShellV2.cs'), 'utf8');
   A('host.js 暴露 H.createStudent', /H\.createStudent\s*=\s*(async\s*)?function/.test(hostSrc));
   A("host.js 走 bridge('createStudent')", /bridge\('createStudent'/.test(hostSrc));
   A('壳的 op 分发里有 createStudent', /op\s*==\s*"createStudent"/.test(csSrc));
@@ -160,9 +201,14 @@ console.log('\n══ ③ 接线：前端 → 壳 → 工具 ══');
   /* 从方法开头到重建之间隔着 args 列表 + RunNode + 正则，实测约 1100 字符；窗口给 2000 留余量 */
   A('建完会把新状态包一起返回（否则界面不刷新）',
     /CreateStudent\(string payload\)[\s\S]{0,2000}?(Rebuild\(\)|ReadState\(\))/.test(csSrc));
-  A('工具文件存在', fs.existsSync(E.tool('_建学生.mjs')));
+  A('工具文件存在', fs.existsSync(tool('_建学生.mjs')));
+}
+} catch (e) {
+  A('创建学生回归完整执行', false, e.stack || String(e));
+} finally {
+  fs.rmSync(LIB, { recursive: true, force: true });
+  A('finally已清理本进程临时库', !fs.existsSync(LIB));
 }
 
 console.log(`\nRESULT=${fails ? 'FAIL(' + fails + ')' : 'PASS'} 断言=${asserts} 失败=${fails}` + (skips ? ` 跳过=${skips}` : ''));
-console.log(`临时库（可手工核对）：${LIB}`);
-process.exit(fails ? 1 : 0);
+process.exitCode = fails ? 1 : 0;

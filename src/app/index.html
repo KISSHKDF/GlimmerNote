@@ -25,16 +25,17 @@
     <div class="boot-bar" aria-hidden="true"><i></i></div>
   </div>
 </div>
+<a class="skip-link" href="#view">跳到主要内容</a>
 <div id="app" hidden>
-  <aside id="sidebar"></aside>
+  <aside id="sidebar" aria-label="主导航"></aside>
   <div class="maincol">
     <header id="topbar"></header>
-    <main id="view"></main>
+    <main id="view" tabindex="-1"></main>
     <footer id="statusbar"></footer>
   </div>
   <div id="drawerWrap" class="drawer-wrap" hidden>
     <div class="drawer-mask" id="drawerMask"></div>
-    <section id="drawer" class="drawer"></section>
+    <section id="drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" tabindex="-1"></section>
   </div>
   <div id="paletteWrap" class="palette-wrap" hidden>
     <div class="palette-mask" id="paletteMask"></div>

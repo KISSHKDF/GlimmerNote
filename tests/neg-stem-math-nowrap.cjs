@@ -33,7 +33,7 @@
  *        若按"top 值去重"会把上标误算成另起一行 ⇒ 假阳性。
  *   D. 阴性自证：掏掉 nowrap 规则 ⇒ 必须重新量出折行；
  *      把 .sheet 的打印内边距改回去 ⇒ 必须重新量出「内容区变窄」。
- *   E. 全库体检（对着真库）：所有含表格的卡里，含分数的格子必须 0 折行、0 溢出。
+ *   E. 合成表格矩阵：宽数字表、乘方表和散文格，含分数的格必须 0 折行、0 溢出。
  *
  * C/D/E 需要本机 Edge（WebView2 机器都有；找不到时 [SKIP] 可见，不影响绿）。
  * 用法：node tests/neg-stem-math-nowrap.cjs
@@ -375,22 +375,17 @@ if (res.skipped) {
   }
 }
 
-/* ---------- E. 全库体检（对着真库） ---------- */
-console.log('\n═══ E. 全库体检（真库里所有含表格的卡） ═══');
-let libCards = [];
-try {
-  const st = JSON.parse(rdAbs(path.join(E.LIB, '_状态.json')).replace(/^\uFEFF/, ''));
-  M.applyState(st);
-  libCards = M.cards.filter(x => x.card && x.card.stemHtml && /<table/i.test(String(x.card.stemHtml)));
-} catch (e) {
-  SKIP('E 全库体检', '读不到库状态：' + String(e && e.message || e));
-}
+/* ---------- E. 显式构造宽表：不能把用户库里偶然有表格当作覆盖 ---------- */
+console.log('\n═══ E. 合成表格矩阵 ═══');
+const wideStem = '<div class="stem"><table class="stem-table"><tr><td>(−' + FR + ')<sup>3</sup></td>' +
+  Array.from({ length: 7 }, (_, i) => '<td>' + (1234567 + i) + '</td>').join('') + '</tr></table></div>';
+const libCards = [cardT1, cardT2, mk('T9103', wideStem)];
+A('E0 合成矩阵确有三张含表格与分数的卡', libCards.length === 3 && libCards.every(x => /<table/.test(x.card.stemHtml) && /class="fr"/.test(x.card.stemHtml)));
 if (libCards.length) {
   const body = libCards.map(x =>
     '<div class="q-wrap" data-q="' + x.kid + '|' + x.subject + '|' + x.card.id + '">' + qHtml(x, 0, 'stem') + '</div>'
   ).join('');
-  /* E 段自带阴性自证：同一批真库卡片，用「撤掉修复」的 CSS 再量一遍。
-   * 合成卡证明不了「表格重新溢出」（它内容太窄），真库里的 M0004/C0011 才溢出。 */
+  /* 同一批合成卡用撤掉修复的CSS再量，宽数字表会复现溢出。 */
   const lib = await measureAll({ real: CSS, restore: restore }, body);
   if (lib.skipped) SKIP('E 全库体检', '本机没找到 msedge.exe');
   else if (lib.error) A('E 全库体检可运行', false, lib.error);
@@ -400,21 +395,21 @@ if (libCards.length) {
     else {
       const mathCells = g.cells.filter(x => x.hasFr);
       const brokenAll = mathCells.filter(x => x.lines > 1);
-      A('E1 真库 ' + libCards.length + ' 张含表格的卡：含分数的格 0 折行',
-        brokenAll.length === 0, brokenAll.length ? JSON.stringify(brokenAll) : '共 ' + mathCells.length + ' 个含分数格');
+      A('E1 合成 ' + libCards.length + ' 张含表格的卡：含分数的格 0 折行',
+        mathCells.length === 3 && brokenAll.length === 0, brokenAll.length ? JSON.stringify(brokenAll) : '共 ' + mathCells.length + ' 个含分数格');
       const overAll = g.tables.filter(t => t.over > 0);
-      A('E2 真库：表格 0 溢出纸面', overAll.length === 0, overAll.length ? JSON.stringify(overAll) : '');
+      A('E2 合成宽表：表格 0 溢出纸面', overAll.length === 0, overAll.length ? JSON.stringify(overAll) : '');
       const spillAll = g.cells.filter(x => x.spill > 1);
-      A('E3 真库：0 横向溢出本格', spillAll.length === 0, spillAll.length ? JSON.stringify(spillAll.slice(0, 5)) : '');
+      A('E3 合成宽表：0 横向溢出本格', spillAll.length === 0, spillAll.length ? JSON.stringify(spillAll.slice(0, 5)) : '');
       /* E4 阴性自证（真数据）：撤掉修复 ⇒ 必须重新量出「M0066 那个格折行」+「表格溢出纸面」 */
       const r = lib.out['restore'];
       if (!r || r.error) A('E4 阴性自证可运行', false, (r && r.error) || '无结果');
       else {
         const b4 = r.cells.filter(x => x.hasFr && x.lines > 1);
-        A('E4 撤掉修复 ⇒ 真库里含分数的格必须重新折行（M0066 就是这一格）',
+        A('E4 撤掉修复 ⇒ 同批合成分数格必须重新折行',
           b4.length > 0, b4.length ? JSON.stringify(b4.slice(0, 3)) : '撤掉后仍 0 折行 ⇒ 断言恒真');
         const o4 = r.tables.filter(t => t.over > 0);
-        A('E4b 撤掉修复 ⇒ 真库里必须有表格重新溢出纸面（证明「边距扣两遍」是真因）',
+        A('E4b 撤掉修复 ⇒ 同批合成宽表必须重新溢出纸面（证明「边距扣两遍」是真因）',
           o4.length > 0, o4.length ? JSON.stringify(o4) : '撤掉后仍不溢出 ⇒ 溢出另有他因');
       }
     }

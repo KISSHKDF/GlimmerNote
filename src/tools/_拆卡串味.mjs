@@ -163,9 +163,9 @@ export function readCardsOfLibrary(libRoot) {
           else for (const it of (j.items || [])) rows.push([it, j.subject || '']);
           for (const [it, sn] of rows) {
             const dir = it.dir || it.id;
-            const hp = path.join(abs, sn, dir, '题干.html');
+            const hp = path.join(abs, multi ? sn : '', dir, '题干.html');
             let stemHtml = '';
-            try { stemHtml = fs.readFileSync(hp, 'utf8'); } catch { }
+            try { stemHtml = fs.readFileSync(hp, 'utf8'); } catch { stemHtml = it.question || ''; }
             out.push({ id: it.id, source: it.source, stemHtml, question: it.question });
           }
         }

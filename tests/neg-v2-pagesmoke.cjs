@@ -86,6 +86,9 @@ async function main() {
     if (!booted) await sleep(500);
   }
   A('服务端通道 boot 成功且拿到卡片', booted, await cdp.evalJs(`CTB.model.cards.length`));
+  A('只有HTML题干时也有精确卡目录供相对图寻址', await cdp.evalJs(`(function(){
+    var xs=CTB.model.cards.filter(function(x){return /<img/i.test(x.card.stemHtml||'')&&!x.card.md&&!x.card.img&&!x.card.stem&&!x.card.fig});
+    return xs.length>0&&xs.every(function(x){return !!x.card.cardDir&&CTB.model.cardDirOf(x.card)===CTB.util.decPath(x.card.cardDir)})})()`));
   A('通道=server（浏览器直连测试服务端）', await cdp.evalJs(`CTB.host.mode`) === 'server', await cdp.evalJs(`CTB.host.mode`));
   P('[i] 卡片数 = ' + await cdp.evalJs(`CTB.model.cards.length`));
 

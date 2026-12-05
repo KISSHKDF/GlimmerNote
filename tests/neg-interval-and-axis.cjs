@@ -26,16 +26,21 @@ const run = (a) => execFileSync(process.execPath, [E.tool('_标记复习.mjs'), 
 const src = fs.readFileSync(E.tool('_标记复习.mjs'), 'utf8');
 const m = src.match(/function intervalOf\(res, pass\) \{[\s\S]*?\n\}/);
 A('intervalOf 已含新实现（LADDER_OK）', !!m && /LADDER_OK/.test(m[0]));
+const intervalOf = new Function('return (' + m[0] + ')')();
+for (const [res, streak, days] of [['错', 0, 1], ['半对', 0, 3], ['对', 0, 7], ['对', 1, 7], ['对', 2, 15], ['对', 3, 30], ['对', 4, 60], ['对', 5, 90], ['对', 9, 90]]) {
+  A('真实间隔函数 ' + res + '/' + streak + ' → ' + days + '天', intervalOf(res, streak) === days);
+}
+const mathItems = j => Array.isArray(j.items) && j.subject === '数学' ? j.items : ((j.subjects || {}).数学 || {}).items || [];
 /* 直接跑工具的自检口径：用一条真组卷→批改，看 nextDue 差
    ★ 2026-10-24 B-09：索引路径与学生名动态发现（原写死真实库的 九年级\ 与真实学生名） */
 const idxFiles = E.findIndexes(LIB);
 const mathIdx = idxFiles.map(f => ({ f, j: JSON.parse(fs.readFileSync(lib(f), 'utf8')) }))
-  .find(x => x.j.subjects && x.j.subjects['数学'] && (x.j.subjects['数学'].items || []).length >= 2);
+  .find(x => mathItems(x.j).length >= 2);
 if (!mathIdx) throw new Error('临时库里找不到含 ≥2 张数学卡的索引（findIndexes=' + idxFiles.join(', ') + '）');
 const STU = mathIdx.j.student;
 const idx = mathIdx.j;
 const pool = [];
-for (const [sn, v] of Object.entries(idx.subjects)) for (const it of (v.items || [])) pool.push({ sn, id: it.id, src: it.answerSource || '', blind: it.blindStatus });
+for (const it of mathItems(idx)) pool.push({ sn: '数学', id: it.id, src: it.answerSource || '', blind: it.blindStatus });
 const okCards = pool.filter(x => ['已通过', '已修正'].includes(x.blind) && /^独立判卷|^老师定案|^官方答案/.test(x.src) && x.sn === '数学').slice(0, 2);
 A('找到用于对照的可组卷卡', okCards.length === 2, okCards.map(x => x.id).join(','));
 let paper = null;
@@ -52,7 +57,7 @@ try {
   const date = '2026-10-11';
   run(['批改', '--paper', paper, '--results', `${okCards[0].id}=对,${okCards[1].id}=半对`, '--date', date]);
   const idx2 = JSON.parse(fs.readFileSync(lib(mathIdx.f), 'utf8'));
-  const find = id => { for (const v of Object.values(idx2.subjects)) for (const it of (v.items || [])) if (it.id === id) return it; };
+  const find = id => mathItems(idx2).find(it => it.id === id);
   const a = find(okCards[0].id), b = find(okCards[1].id);
   const days = s => Math.round((new Date(s + 'T00:00:00') - new Date(date + 'T00:00:00')) / 86400000);
   console.log(`   ${a.id} 判「对」 → nextDue ${a.nextDue}（+${days(a.nextDue)} 天）`);

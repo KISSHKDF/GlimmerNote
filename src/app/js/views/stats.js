@@ -62,7 +62,7 @@
 
   V.render = function (el) {
     const cards = M.cardsOf().map(x => ({ ...x, c: x.card }));
-    const inBook = cards.filter(x => x.c.status !== '已归档');
+    const inBook = cards.filter(x => M.dueInfo(x.c).code !== 'arch');
 
     /* 错因三层（F-15：LAYER 取值保护——非 K/L/S 的 causeLayer 不再让整页抛 TypeError） */
     const layerCnt = { K: 0, L: 0, S: 0 };
@@ -123,7 +123,7 @@
 
     /* 双孩子对比（仅「全部」范围） */
     const cmp = M.isAll() ? M.students().map(k => {
-      const cs = cards.filter(x => x.kid === k && x.c.status !== '已归档');
+      const cs = inBook.filter(x => x.kid === k);
       const mm = cs.filter(x => M.mastered(x.c)).length;
       return { k, n: cs.length, m: mm, p: U.pct(mm, cs.length) };
     }) : [];

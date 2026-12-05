@@ -57,9 +57,8 @@ class Cdp {
 
 const out = [];
 const P = s => { out.push(s); console.log(s); };
-let failures = 0, assertions = 0, skipped = 0;
+let failures = 0, assertions = 0;
 const A = (name, ok, detail) => { assertions++; P((ok ? '[OK]  ' : '[FAIL]') + name + (detail !== undefined ? '  → ' + String(detail).slice(0, 220) : '')); if (!ok) failures++; };
-const S = (name, why) => { skipped++; P('[SKIP]' + name + '  → ' + why); };
 
 (async () => {
   let home = null;
@@ -85,6 +84,20 @@ const S = (name, why) => { skipped++; P('[SKIP]' + name + '  → ' + why); };
   if (!booted) { console.log('RESULT=FAIL  断言=' + assertions + '  失败=' + (failures + 1)); process.exit(2); }
 
   /* 切到待办页（路由是 hash 路由） */
+  const pendingSnapshot = await cdp.evalJs(`JSON.stringify(CTB.model.state.pending)`);
+  const seeded = await cdp.evalJs(`(() => {
+    const m=CTB.model, x=m.cardsOf()[0];
+    if(!x) return false;
+    const st=m.state, previous=st.pending||{};
+    const common={student:x.kid,subject:x.subject,cardId:x.card.id,status:'未确认',askWho:'系统',raisedAt:'2026-12-06',evidence:'',evidenceOk:false};
+    /* 只替换页面内存中的待办，不执行任何写桥；验证后还原，磁盘派生和裁决由live用例验证。 */
+    st.pending=Object.assign({},previous,{open:2,items:[
+      Object.assign({},common,{id:'XC-E2E-SYNTH',kind:'红字异议',derived:true,question:'合成冲突控件回归',detail:'仅验证裁决控件，不作为真实题目裁决'}),
+      Object.assign({},common,{id:'T999998',kind:'错因口述',derived:false,question:'合成普通待办回归'})
+    ]});
+    return true;
+  })()`);
+  A('合成派生与普通条目准备完成（仅页面内存）', seeded === true);
   await cdp.evalJs(`CTB.shell.route('pending'); true`);
   await sleep(1200);
 
@@ -115,19 +128,11 @@ const S = (name, why) => { skipped++; P('[SKIP]' + name + '  → ' + why); };
   P('  DOM 概况：待办 ' + dom.total + ' 条（派生 ' + dom.derived + ' / 普通 ' + dom.plain + '）');
 
   if (dom.derived === 0) {
-    /* 真库当前没有未裁决的红字异议（2026-11-29 修复后 10 条假阳性已被清理）⇒
-       没法在真库上验控件。此时**不判红**，但**仍然计断言**（断言"判定已完成、样本缺席"）。
-       ⚠ 为什么 SKIP 也要计断言：门禁的断言数对账是 **fail-closed** 的 —— 断言数下降就判红。
-          若"有样本"时 6 条、"无样本"时 3 条 ⇒ 同一个用例的断言数随环境浮动 ⇒
-          对账随机红/随机绿。⇒ SKIP 分支补上等量的断言，让断言数**恒定**。 */
-    S('§1 派生条目的裁决控件', '真库当前 0 条未裁决红字异议（2026-11-29 已清理 10 条假阳性）⇒ 无样本可点。' +
-      '要复现：先造一条真冲突（红字给出与采用答案不同的主张），它会被自动推进成派生待办。');
-    A('（跳过项已判定）派生条目样本缺席 ⇒ 控件断言改由副本库实机用例覆盖', true,
-      '实机覆盖见 tests\\verify-pending-conflict-ruling-live.cjs');
+    A('合成派生样本必须渲染为可见条目', false, '准备了样本但待办没有派生条目');
   } else {
-    A('★ 每个派生条目都有**两个方向**的裁决按钮', dom.derivedWithTwoButtons === dom.derived,
+    A('★ 每个派生条目都有**两个方向**的裁决按钮', dom.derived > 0 && dom.derivedWithTwoButtons === dom.derived,
       dom.derivedWithTwoButtons + '/' + dom.derived);
-    A('★ 每个派生条目都有**依据输入框**', dom.derivedWithNote === dom.derived,
+    A('★ 每个派生条目都有**依据输入框**', dom.derived > 0 && dom.derivedWithNote === dom.derived,
       dom.derivedWithNote + '/' + dom.derived);
     A('★ 两个方向取值正确（官方答案 / 红字参考）',
       dom.asValues.length >= 2 && dom.asValues.every(v => v === '官方答案' || v === '红字参考'),
@@ -154,8 +159,7 @@ const S = (name, why) => { skipped++; P('[SKIP]' + name + '  → ' + why); };
     };
   })()`);
   if (!attrs) {
-    S('§2 裁决控件的数据属性', '无派生条目样本（见 §1）');
-    A('（跳过项已判定）控件属性断言改由副本库实机用例覆盖', true, '');
+    A('合成派生条目的裁决属性必须在场', false);
   } else {
     A('★ 按钮带条目 id（提交时知道裁哪一条）', !!attrs.cfId && attrs.cfId.length > 0, attrs.cfId);
     A('★ 依据框的 id 与按钮的 id 配对', attrs.noteId === attrs.cfId, attrs.noteId + ' vs ' + attrs.cfId);
@@ -166,7 +170,7 @@ const S = (name, why) => { skipped++; P('[SKIP]' + name + '  → ' + why); };
   /* ═══ §3 普通待办不受影响 ═══ */
   console.log('\n═══ §3 普通待办不受影响 ═══');
   if (dom.plain === 0) {
-    S('§3 普通待办的按钮', '真库当前没有普通（台账）待办 ⇒ 无样本');
+    A('合成普通待办必须渲染在场', false);
   } else {
     A('普通待办仍有「确认办结」', dom.plainWithSolve === dom.plain, dom.plainWithSolve + '/' + dom.plain);
     A('普通待办仍有「作废」', dom.plainWithVoid === dom.plain, dom.plainWithVoid + '/' + dom.plain);
@@ -178,10 +182,12 @@ const S = (name, why) => { skipped++; P('[SKIP]' + name + '  → ' + why); };
   A('★ 页面零 JS 报错', cdp.jsErrors.length === 0, cdp.jsErrors.slice(0, 2).join(' | '));
   A('★ 待办区零内联事件属性（属性式处理器会被 CSP 整条拦掉 ⇒ 旧防线静默失效）',
     dom.inlineHandlers === 0, '找到 ' + dom.inlineHandlers + ' 个');
+  await cdp.evalJs(`(() => { CTB.model.state.pending=JSON.parse(${JSON.stringify(pendingSnapshot)}); CTB.shell.route('pending'); return true; })()`);
+  A('页面待办样本已恢复为跑前快照', await cdp.evalJs(`JSON.stringify(CTB.model.state.pending)===${JSON.stringify(pendingSnapshot)}`));
 
   try { fs.mkdirSync(path.join(ROOT, 'tests', 'out'), { recursive: true }); } catch { }
   try { fs.writeFileSync(path.join(ROOT, 'tests', 'out', 'e2e-pending-conflict-ruling.log'), out.join('\r\n'), 'utf8'); } catch { }
-  P('RESULT=' + (failures ? 'FAIL(' + failures + ')' : 'PASS') + ' 断言=' + assertions + (skipped ? ' 跳过=' + skipped : ''));
+  P('RESULT=' + (failures ? 'FAIL(' + failures + ')' : 'PASS') + ' 断言=' + assertions);
   cdp.close();
   process.exit(failures ? 1 : 0);
-})();
+})().catch(e => { A('异议控件回归完整执行', false, e.message); P('RESULT=FAIL 断言=' + assertions + ' 失败=' + failures); process.exit(1); });

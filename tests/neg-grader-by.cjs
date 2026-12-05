@@ -41,22 +41,21 @@ console.log('测试环境：' + E.describe());
 
 /* ---------- 找两张可组卷的卡 ---------- */
 const idxFiles = E.findIndexes(LIB);
+const mathItems = j => Array.isArray(j.items) && j.subject === '数学' ? j.items : ((j.subjects || {}).数学 || {}).items || [];
 const mathIdx = idxFiles.map(f => ({ f, j: JSON.parse(fs.readFileSync(lib(f), 'utf8')) }))
-  .find(x => x.j.subjects && x.j.subjects['数学'] && (x.j.subjects['数学'].items || []).length >= 2);
+  .find(x => mathItems(x.j).length >= 2);
 if (!mathIdx) { console.log('临时库里找不到含 ≥2 张数学卡的索引 —— 无法对照'); process.exit(1); }
 const STU = mathIdx.j.student;
 const IDX_REL = mathIdx.f;
 const pool = [];
-for (const [sn, v] of Object.entries(mathIdx.j.subjects)) for (const it of (v.items || [])) pool.push({ sn, id: it.id, src: it.answerSource || '', blind: it.blindStatus });
+for (const it of mathItems(mathIdx.j)) pool.push({ sn: '数学', id: it.id, src: it.answerSource || '', blind: it.blindStatus });
 const okCards = pool.filter(x => ['已通过', '已修正'].includes(x.blind) && /^独立判卷|^老师定案|^官方答案/.test(x.src) && x.sn === '数学').slice(0, 2);
 A('找到用于对照的可组卷卡', okCards.length === 2, okCards.map(x => x.id).join(','));
 
 const readIdx = () => JSON.parse(fs.readFileSync(lib(IDX_REL), 'utf8'));
 const reviewOf = (id, paper) => {
   const j = readIdx();
-  for (const v of Object.values(j.subjects || {})) {
-    for (const it of (v.items || [])) if (String(it.id) === id) return (it.reviews || []).filter(r => r.paper === paper)[0];
-  }
+  for (const it of mathItems(j)) if (String(it.id) === id) return (it.reviews || []).filter(r => r.paper === paper)[0];
   return null;
 };
 
@@ -89,7 +88,7 @@ run(['批改', '--paper', paper, '--results', `${C1}=半对,${C2}=错`, '--date'
   const r = reviewOf(C1, paper);
   const cnt = (() => {
     const j = readIdx();
-    for (const v of Object.values(j.subjects || {})) for (const it of (v.items || [])) {
+    for (const it of mathItems(j)) {
       if (String(it.id) === C1) return (it.reviews || []).filter(x => x.paper === paper).length;
     }
     return -1;

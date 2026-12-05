@@ -25,8 +25,20 @@ const path = require('path');
 const E = require('./_测试环境.cjs');
 
 const REPO = path.resolve(__dirname, '..');
-const TOOL = path.join(REPO, 'src', 'tools', '_标记复习.mjs');
+const SOURCE_TOOL = path.join(REPO, 'src', 'tools', '_标记复习.mjs');
+const TOOL_DIR = E.allocTempDir('gn-tmp-');
+for (const name of fs.readdirSync(path.dirname(SOURCE_TOOL)).filter(n => n.endsWith('.mjs'))) fs.copyFileSync(path.join(path.dirname(SOURCE_TOOL), name), path.join(TOOL_DIR, name));
+const TOOL = path.join(TOOL_DIR, '_标记复习.mjs');
 const TOOL_SRC = fs.readFileSync(TOOL, 'utf8');
+/* 所有变异只作用于隔离工具树；其他进程始终读到原源码。 */
+const originalRunToolSync = E.runToolSync;
+E.runToolSync = (name, args, opts) => {
+  if (name !== '_标记复习.mjs') return originalRunToolSync(name, args, opts);
+  const r = require('child_process').spawnSync(process.execPath, [TOOL, ...args], { cwd: REPO, encoding: 'utf8', timeout: 30000,
+    maxBuffer: 64 * 1024 * 1024, env: { ...process.env, CTB_DATA: opts && opts.data || E.LIB } });
+  return { code: r.status == null ? 1 : r.status, out: String(r.stdout || ''), err: String(r.stderr || r.error || '') };
+};
+process.on('exit', () => { if (fs.readFileSync(SOURCE_TOOL, 'utf8') !== TOOL_SRC) process.exitCode = 1; });
 
 let pass = 0, fail = 0;
 const A = (label, ok, extra = '') => {

@@ -213,6 +213,7 @@ function runChild(scriptPath, root, holdMs) {
           st.owner = null;
         },
         statSync() { return { mtimeMs: Date.now() }; },
+        existsSync() { return false; },
       };
       let code = srcAll.slice(a, b).replace(/\bexport /g, '');
       if (broken) code = code.replace(/if \(again && lockHolderAlive\(again\)\) return false;[^\n]*/,
@@ -221,7 +222,7 @@ function runChild(scriptPath, root, holdMs) {
         fs: fakeFs, path, crypto: require('crypto'),
         console: { error() { } },
         process: { pid: 101, env: {} },
-        TXN_ENV: 'CTB_LOCK_TOKEN', LOCK_FILE: 'lock',
+        TXN_ENV: 'CTB_LOCK_TOKEN', LOCK_FILE: 'lock', JOURNAL_FILE: 'journal.json',
         stateDirOf: () => '/virtual-state',
         inheritedToken: () => '',
         pidAlive: p => p !== 999999,          // 只有僵尸锁的 pid 是"死的"

@@ -5,13 +5,12 @@
   CTB.views = CTB.views || {};
 
   const ROUTES = [
-    { id: 'dash', ic: '🏠', name: '今日总览' },
+    { id: 'dash', ic: '🏠', name: '今日总览', group: '学习' },
     { id: 'review', ic: '🔁', name: '复习流', badge: () => dueCount() },
     { id: 'bank', ic: '📚', name: '题库浏览' },
     /* ⚠ 2026-10-12：badge 走 `M.basketCount()`（配卷屏同口径），此前用 `basket().length`
        数 localStorage 键数，与配卷屏的「能配成卷的题数」分叉（同屏 5 vs 0）。 */
     { id: 'paper', ic: '🧾', name: '组卷工作台', badge: () => M.basketCount(), gray: true },
-    { id: 'pending', ic: '📋', name: '待办工作台', badge: () => M.pendingOpen().length },
     /* ★ 2026-10-27 新增「录题」：程序不带大脑，但把「怎么把照片变成错题卡」随包交付。
        放在题库之后、组卷之前 —— 用户的实际顺序是「录进来 → 挑题组卷」。
        badge 走内存里的收件箱数（进过本页才知道）；没进过就不显示角标，不额外起进程。 */
@@ -19,18 +18,25 @@
     /* ★ 2026-11-03（批次 2 · 经验包）：只读入口 —— 看装了哪些「方法卡」包、怎么装、怎么停。
        放「录题」之后：录题页要选卡，用户在这里先看清本机有什么包、哪个是坏的。
        本页不装不停用不遍历目录（装=手工复制文件夹，停=包目录里放 `.停用` 文件），理由见 views/packs.js 头部。 */
-    { id: 'packs', ic: '📦', name: '经验包' },
+    { id: 'pending', ic: '📋', name: '待办工作台', badge: () => M.pendingInScope().length, group: '管理' },
     { id: 'stats', ic: '📊', name: '统计分析' },
+    { id: 'packs', ic: '📦', name: '经验包' },
   ];
-  let route = 'dash', routeParam = null;
+  let route = 'dash', routeParam = null, renderGeneration = 0;
   S.currentRoute = () => route;
   S.routeParam = () => routeParam;
   S.route = function (id, param) {
     if (id.startsWith('#')) id = id.slice(1);
     if (!CTB.views[id]) id = 'dash';
+    const changed = route !== id;
+    if (changed) S.closeDrawer();
     route = id; routeParam = param || null;
     if (location.hash.slice(1) !== id) { history.replaceState(null, '', '#' + id); }
     S.render();
+    if (changed) {
+      const view = U.$id('view');
+      if (view) { view.scrollTop = 0; if (view.focus) view.focus({ preventScroll: true }); }
+    }
   };
 
   function dueCount() {
@@ -53,17 +59,17 @@
     return '<div class="tb-title">' + (r ? r.ic + ' ' + r.name : '拾光小册') + '</div>' +
       '<div class="tb-sub" id="tbSub"></div>' +
       '<div class="tb-sp"></div>' +
-      '<div class="seg" id="stuSeg">' + seg.map(s => '<button data-s="' + U.esc(s) + '"' + (s === cur ? ' class="on"' : '') + '>' + U.esc(s) + '</button>').join('') +
+      '<div class="seg" id="stuSeg" role="group" aria-label="学生范围">' + seg.map(s => '<button data-s="' + U.esc(s) + '" aria-pressed="' + (s === cur) + '"' + (s === cur ? ' class="on"' : '') + '>' + U.esc(s) + '</button>').join('') +
       /* ★ 2026-10-23（BUG#1）：学生分段右侧常驻一个「＋」——空库时它是唯一入口，
          有学生时它是"再加一个孩子"的入口（家长两个孩子很常见）。 */
-      '<button class="iconbtn" id="btnNewStu" title="新建学生">＋</button></div>' +
-      '<div class="search" id="btnPalette"><span>🔍</span><span style="font-size:13px">搜题 / 命令…</span><kbd>Ctrl</kbd><kbd>K</kbd></div>' +
-      '<button class="iconbtn" id="btnTheme" title="切换深浅主题">◐</button>' +
-      '<button class="iconbtn" id="btnRefresh" title="重刷数据（从磁盘重读，不动文件）">⟳</button>' +
-      '<button class="iconbtn" id="btnHelp" title="帮助与快捷键（?）">?</button>';
+      '<button class="iconbtn" id="btnNewStu" title="新建学生" aria-label="新建学生">＋</button></div>' +
+      '<button class="search" id="btnPalette" aria-label="搜索题目或命令" aria-keyshortcuts="Control+k Meta+k"><span aria-hidden="true">🔍</span><span class="search-label">搜索题目或命令</span><kbd>Ctrl K</kbd></button>' +
+      '<button class="iconbtn" id="btnTheme" title="切换深浅主题" aria-label="切换深浅主题">◐</button>' +
+      '<button class="iconbtn" id="btnRefresh" title="重刷数据（从磁盘重读，不动文件）" aria-label="重读数据">⟳</button>' +
+      '<button class="iconbtn" id="btnHelp" title="帮助与快捷键（?）" aria-label="帮助与快捷键">?</button>';
   }
   function bindTopbar() {
-    document.querySelectorAll('#stuSeg button').forEach(b => b.onclick = () => { M.student(b.dataset.s); S.render(); });
+    document.querySelectorAll('#stuSeg button[data-s]').forEach(b => b.onclick = () => { M.student(b.dataset.s); S.render(); });
     const ns = U.$id('btnNewStu'); if (ns) ns.onclick = () => S.newStudent();
     U.$id('btnPalette').onclick = () => S.palette();
     U.$id('btnTheme').onclick = () => S.toggleTheme();
@@ -77,11 +83,12 @@
       '<div class="brand"><div class="brand-logo">拾</div><div class="brand-txt"><b>拾光小册</b><i>' + (CTB.version || '') + '</i></div></div>' +
       ROUTES.map(r => {
         const n = r.badge ? r.badge() : 0;
-        return '<button class="nav-item' + (r.id === route ? ' on' : '') + '" data-r="' + r.id + '" title="' + r.name + '">' +
+        return (r.group ? '<div class="nav-group">' + r.group + '</div>' : '') +
+          '<button class="nav-item' + (r.id === route ? ' on' : '') + '" data-r="' + r.id + '" title="' + r.name + '" aria-label="' + r.name + '"' + (r.id === route ? ' aria-current="page"' : '') + '>' +
           '<span class="ic">' + r.ic + '</span><span class="side-label">' + r.name + '</span>' +
           (n ? '<span class="nav-badge' + (r.gray ? ' gray' : '') + '">' + n + '</span>' : '') + '</button>';
       }).join('') +
-      '<button class="nav-item" id="btnSide" title="收起/展开侧栏"><span class="ic">⇄</span><span class="side-label">收起侧栏</span></button>' +
+      '<button class="nav-item" id="btnSide" title="收起/展开侧栏" aria-label="收起或展开主导航"><span class="ic">⇄</span><span class="side-label">收起侧栏</span></button>' +
       '<div class="side-foot" id="sideFoot"></div>';
     document.querySelectorAll('.nav-item[data-r]').forEach(b => b.onclick = () => S.route(b.dataset.r));
     U.$id('btnSide').onclick = () => { const on = document.documentElement.dataset.side === 'mini'; document.documentElement.dataset.side = on ? '' : 'mini'; U.lsSet('ctb2.side', on ? 'full' : 'mini'); };
@@ -91,7 +98,7 @@
   function statusbar(extra) {
     /* 端口不在前端写默认值（2026-10-29 R2 SC-09）：真源是 src\app\端口.json，
        由壳注入后经 H.port 带进来。拿不到就显示 "—"，不去猜一个可能错的默认端口。 */
-    const modeTxt = { shell: ['ok', '桌面壳直连'], server: ['ok', '本机服务端 ' + (H.port || '—')], offline: ['off', '离线（无数据）'], boot: ['off', '连接中'] }[H.mode] || ['', H.mode];
+    const modeTxt = { shell: ['ok', '数据保存在本机'], server: ['ok', '本机浏览模式'], offline: ['off', '尚未读取数据'], boot: ['off', '连接中'] }[H.mode] || ['', H.mode];
     const gen = M.state && M.state.generatedAt ? new Date(M.state.generatedAt).toLocaleString('zh-CN', { hour12: false }) : '—';
     const bad = M.healthBad();
     /* ★ 2026-10-30 B01：服务端数据降级必须**在界面上看得见**。
@@ -105,17 +112,17 @@
        而首页 KPI 写 `cards.length - arch`（655）⇒ 同屏两个「在册」数，用户不知哪个是真的。
        现在统一走 `M.inBookCount()`（不含已归档），与首页一致；已归档的另计一行（不藏数据）。 */
     const inBookN = M.inBookCount();
-    const archN = M.cards.length - inBookN;
+    const archN = M.cardsOf().length - inBookN;
     U.$id('statusbar').innerHTML =
       '<span><i class="dot ' + modeTxt[0] + '"></i>' + modeTxt[1] + '</span>' +
       '<span>在册 <b class="num">' + inBookN + '</b> 题' +
         (archN ? '<span class="muted">（已归档 ' + archN + '）</span>' : '') + '</span>' +
-      '<span>未办结待办 <b class="num">' + M.pendingOpen().length + '</b></span>' +
+      '<span class="sb-detail">未办结待办 <b class="num">' + M.pendingInScope().length + '</b></span>' +
       (bad.length ? '<span class="sb-bad" title="' + U.esc(M.healthText()) + '">⚠ 门禁降级 ' + bad.length + ' 项</span>' : '') +
       (hd ? '<span class="sb-bad" title="' + U.esc(hd.detail || '') + '">⚠ 数据可能不是最新（' + U.esc(hd.code) + '）</span>' : '') +
-      '<span>数据生成 <b>' + U.esc(gen) + '</b></span>' +
+      '<span class="sb-detail">数据生成 <b>' + U.esc(gen) + '</b></span>' +
       (extra ? '<span>' + U.esc(extra) + '</span>' : '') +
-      '<span style="margin-left:auto">按 <kbd>?</kbd> 看快捷键</span>';
+      '<span class="sb-detail" style="margin-left:auto">按 <kbd>?</kbd> 看快捷键</span>';
   }
 
   /* ================= 数据源健康红条（F-39，高） =================
@@ -188,6 +195,7 @@
 
   /* ================= 渲染主流程 ================= */
   S.render = function () {
+    const generation = ++renderGeneration;
     try {
       sidebar();
       U.$id('topbar').innerHTML = topbar();
@@ -233,7 +241,9 @@
        为什么用微任务延后：钩子会去跑工具（读收件箱），同步跑会把首屏卡住；
        而它自己出错也绝不能影响 render 尾部那些（renderHealth / statusbar / 顶栏副标题）。 */
     if (typeof v.onShow === 'function') {
-      Promise.resolve().then(() => { try { v.onShow(); } catch (e) { console.error(e); } });
+      Promise.resolve().then(() => {
+        if (generation === renderGeneration && CTB.views[route] === v) return v.onShow();
+      }).catch(e => console.error(e));
     }
     routeParam = null;   // 视图在 render 内读过参数的（review 的 queue）到此为止
     /* ⚠ 2026-10-11 修（页面内 CTA 全遍历回归抓到的第二个真 bug）：
@@ -261,7 +271,9 @@
           rootPath = decodeURIComponent(new URL(H.root || location.href).pathname).replace(/^\/([a-z]:)/i, '$1').replace(/\//g, '\\').replace(/\\$/, '');
         }
       } catch (e) { rootPath = '(当前目录)'; }
-      sf.innerHTML = '通道：<b>' + { shell: '桌面壳', server: '服务端', offline: '离线' }[H.mode] + '</b><br>库目录：<b style="font-size:11px;word-break:keep-all;overflow-wrap:anywhere">' + U.esc(rootPath) + '</b>';
+      sf.innerHTML = '<span class="local-note"><i class="dot ok"></i>离线使用 · 本机保存</span>' +
+        '<details class="local-details"><summary>数据位置与通道</summary><div class="wrap-any">' +
+        U.esc(rootPath) + '<br>' + ({ shell: '桌面壳', server: '本机服务端', offline: '未连接' }[H.mode] || '') + '</div></details>';
     }
     renderHealth();
     try { statusbar(); } catch (e) { console.error(e); }
@@ -581,14 +593,17 @@
          若用全局判据，closeDrawer 触发的 onClose→settle(false) 会把**新框**错杀
          （probe28 实测：点 OK 后 busy 仍 true、抽屉残留旧标题、队列堆积不消化）。 */
       let closed = false;
-      const settle = v => {
+      let owner = null;
+      const settle = (v, reason) => {
         if (closed) return;
         closed = true;
         S.confirmBusy = false;
-        S.closeDrawer();
         document.removeEventListener('keydown', escFn);
+        if (reason === 'replace') {
+          for (const next of S.confirmQueue.splice(0)) next.res(false);
+        } else S.closeDrawer(owner);
         resolve(v);
-        S._confirmNext();
+        if (reason !== 'replace') S._confirmNext();
       };
       const escFn = e => { if (e.key === 'Escape') { e.stopPropagation(); settle(false); } };
       /* ★ 2026-11-04（外部复核实测 N1·严重）：bodyText 在这里**降级成 body** 是旁路。
@@ -619,14 +634,14 @@
          在 bodyText 分支下边框交给抽屉的既有样式，body 参数留空。
          （实测：pp-note 边框只是视觉提示，danger 红边在标题与按钮上已表达；
           两全的做法是给 drawer 增加 noteStyle 选项，见抽屉汇点。） */
-      S.drawer({
+      owner = S.drawer({
         title: opts.title || '请确认',
         ...notePayload,
         noteStyle: opts.bodyText != null ? (opts.danger ? 'bad' : 'warn') : undefined,
         footer: '<span class="small muted" style="flex:1"></span>' +
           '<button class="btn" id="cfCancel">' + U.esc(opts.cancel || '取消') + '</button>' +
           '<button class="btn ' + (opts.danger ? 'danger' : 'primary') + '" id="cfOk">' + U.esc(opts.ok || '确定') + '</button>',
-        onClose: () => settle(false),        // 遮罩点击 / drawerClose 都按取消结算
+        onClose: reason => settle(false, reason),
         onMount: d => {
           U.$id('cfCancel').onclick = () => settle(false);
           U.$id('cfOk').onclick = () => settle(true);
@@ -637,7 +652,7 @@
   };
 
   /* ================= 抽屉 ================= */
-  let drawerCloser = null;
+  let drawerCloser = null, drawerOwner = null, drawerSequence = 0, drawerReturnFocus = null;
   /* ★ 2026-11-04（外部复核实测 M2）：**HTML 汇点的契约**。
      抽屉的 body 是**程序自己拼的 HTML 片段**（调用方合法地传 `<b>`/`<br>`/`<table>`/`<input>`，
      还带 class/style 排版）⇒ 汇点**不能**整体转义、也不能用标签白名单净化
@@ -656,7 +671,12 @@
        ③ 回归：合法富文本必须原样保留（不许为了安全把界面搞坏）。
      ⚠ 纪律：**用户数据走 `bodyText`（汇点转义），程序拼的 HTML 才走 `body`。** */
   S.drawer = function (opts) {
+    /* 替换也是关闭：先结算原 owner，确认队列按取消清空，不能把 busy 留在隐藏层。 */
+    if (drawerOwner !== null) S.closeDrawer(undefined, 'replace');
     const wrap = U.$id('drawerWrap');
+    const owner = ++drawerSequence;
+    drawerOwner = owner;
+    drawerReturnFocus = document.activeElement;
     wrap.hidden = false;
     /* bodyText（纯文本，汇点转义）与 body（受信 HTML）二选一；两个都给时 bodyText 优先。
        换行转 <br>：纯文本里的换行在 HTML 里不换行 ⇒ 确认框会挤成一坨。
@@ -667,20 +687,31 @@
         U.esc(String(opts.bodyText)).replace(/\r?\n/g, '<br>') + '</div>'
       : String(opts.body || '');
     U.$id('drawer').innerHTML =
-      '<div class="drawer-h"><b>' + U.esc(opts.title || '') + '</b>' +
+      '<div class="drawer-h"><b id="drawerTitle">' + U.esc(opts.title || '') + '</b>' +
       (opts.chips || '') +
-      '<button class="iconbtn" id="drawerClose">✕</button></div>' +
+      '<button class="iconbtn" id="drawerClose" aria-label="关闭面板">✕</button></div>' +
       '<div class="drawer-b">' + bodyHtml + '</div>' +
       (opts.footer ? '<div class="drawer-f">' + opts.footer + '</div>' : '');
-    U.$id('drawerClose').onclick = S.closeDrawer;
-    U.$id('drawerMask').onclick = S.closeDrawer;
+    U.$id('drawerClose').onclick = () => S.closeDrawer(owner);
+    U.$id('drawerMask').onclick = () => S.closeDrawer(owner);
     drawerCloser = opts.onClose || null;
     if (opts.onMount) opts.onMount(U.$id('drawer'));
+    const dialog = U.$id('drawer');
+    if (dialog.contains && !dialog.contains(document.activeElement) && dialog.focus) dialog.focus({ preventScroll: true });
+    return owner;
   };
-  S.closeDrawer = function () {
-    U.$id('drawerWrap').hidden = true;
-    U.$id('drawer').innerHTML = '';
-    if (drawerCloser) { const f = drawerCloser; drawerCloser = null; f(); }
+  S.drawerIsCurrent = owner => owner === drawerOwner && !U.$id('drawerWrap').hidden;
+  S.drawerVersion = () => drawerSequence;
+  S.closeDrawer = function (owner, reason) {
+    if (typeof owner === 'number' && owner !== drawerOwner) return false;
+    const closer = drawerCloser, returnFocus = drawerReturnFocus;
+    drawerCloser = null; drawerOwner = null; drawerReturnFocus = null;
+    const wrap = U.$id('drawerWrap'), drawer = U.$id('drawer');
+    if (wrap) wrap.hidden = true;
+    if (drawer) drawer.innerHTML = '';
+    if (closer) closer(reason);
+    if (reason !== 'replace' && returnFocus && returnFocus.isConnected !== false && returnFocus.focus) returnFocus.focus({ preventScroll: true });
+    return true;
   };
 
   /* ================= 新建学生（空库第一步） =================
@@ -1024,9 +1055,22 @@
       if (!U.$id('drawerWrap').hidden) return S.closeDrawer();
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (U.$id('paletteWrap').hidden) S.palette(); else S.closePalette(); return; }
-    if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+    if (e.key === 'Tab' && !U.$id('drawerWrap').hidden) {
+      const dialog = U.$id('drawer');
+      const focusable = dialog.querySelectorAll ? [...dialog.querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex="0"]')].filter(x => x.getClientRects().length) : [];
+      const first = focusable[0], last = focusable[focusable.length - 1];
+      if (!first) { e.preventDefault(); dialog.focus(); }
+      else if (e.shiftKey && (document.activeElement === first || document.activeElement === dialog)) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && (document.activeElement === last || document.activeElement === dialog)) { e.preventDefault(); first.focus(); }
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+    if (e.target && (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || e.target.isContentEditable)) return;
     if (!U.$id('paletteWrap').hidden || !U.$id('lightbox').hidden) return;
+    if (!U.$id('drawerWrap').hidden) return;
     if (e.key === '?') { S.help(); return; }
+    /* B 在正在做题时属于「重新遮住答案」，交给 review 的局部键盘处理。 */
+    if (route === 'review' && M.session && !M.sessionDone() && e.key.toLowerCase() === 'b') return;
     const map = { d: 'dash', r: 'review', b: 'bank', p: 'paper', t: 'pending', s: 'stats' };
     if (map[e.key.toLowerCase()]) S.route(map[e.key.toLowerCase()]);
   });

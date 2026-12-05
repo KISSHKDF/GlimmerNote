@@ -61,12 +61,14 @@ try {
   const elig = [];
   for (const f of E.findIndexes(LIB)) {
     const j = JSON.parse(fs.readFileSync(lib(f), 'utf8'));
-    const push = (it, sn) => { if (sn !== '化学') return; if (!/^独立判卷|^老师定案|^官方答案/.test(it.answerSource || '')) return; if (!['已通过', '已修正'].includes(it.blindStatus || '')) return; elig.push({ stu: j.student, id: it.id }); };
+    const push = (it, sn) => { if (!/^独立判卷|^老师定案|^官方答案/.test(it.answerSource || '')) return; if (!['已通过', '已修正'].includes(it.blindStatus || '')) return; elig.push({ stu: j.student, subject: sn, id: it.id }); };
     if (j.subjects) for (const [sn, v] of Object.entries(j.subjects)) for (const it of (v.items || [])) push(it, sn);
     if (Array.isArray(j.items)) for (const it of j.items) push(it, j.subject);
   }
-  const chem = elig.slice(0, 15);
-  if (chem.length < 2) throw new Error('临时库里可组卷的化学卡不足 2 张（eligible=' + elig.length + '）');
+  const groups = new Map();
+  elig.forEach(x => { const key = x.stu + '|' + x.subject; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(x); });
+  const chem = [...groups.values()].sort((a, b) => b.length - a.length)[0]?.slice(0, 15) || [];
+  if (chem.length < 2) throw new Error('临时合成库里同学生同学科可组卷卡不足 2 张');
   const CHEM_STU = chem[0].stu;
   const ids = chem.map(x => x.id).join(',');
   /* ★ 2026-10-25（本条用例第一次在"今天真出过卷"的机器上跑红）：临时库会复制 `_组卷台账.json`，
@@ -74,7 +76,7 @@ try {
      它测的是「默认不重排 / 答卷区渲染」，与"最近印过"无关，所以显式加 `--force`
      —— 门禁自身有独立的 `neg-paper-no-repeat.cjs` 覆盖，这里绕过不会削弱任何断言。 */
   const out = execFileSync(process.execPath, [E.tool('_标记复习.mjs'), '组卷',
-    '--student', CHEM_STU, '--subject', '化学', '--ids', ids, '--force',
+    '--student', CHEM_STU, '--subject', chem[0].subject, '--ids', ids, '--no-repeat-days', '0',
     '--title', '单序回归自检卷', '--note', '顺序单一真源回归，测毕撤批'], { encoding: 'utf8', env: TOOL_ENV });
   paper = (out.match(/P\d{8}-\d{2}/) || [null])[0];
   A('A1 组卷成功', !!paper, paper);

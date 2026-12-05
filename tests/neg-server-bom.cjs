@@ -53,11 +53,9 @@ console.log('══ ⓿ 探针落点准入：不落库根（2026-11-03 修正）
   A('探针落点通过写盘准入（writeGuard.ok）', g.ok, g.reason || PROBE);
   A('探针落点不在库根内（红线 2：`数据\\` 是用户的，任何脚本都不得写它）',
     !path.resolve(PROBE).toLowerCase().startsWith(path.resolve(E.LIB).toLowerCase() + path.sep), PROBE);
-  if (E.isFrozen(E.LIB)) {
-    /* 自证：旧落点（库内 `_probe`）在真库上必须被判"不可写"；判据没牙齿时这条会红 */
-    const old = E.writeGuard(E.lib('_probe'));
-    A('自证 · 旧落点 E.lib(\'_probe\') 在真库上会被准入闸拒绝（判据有牙齿）', old.ok === false, old.reason);
-  }
+  /* 路径形状足以验证冻结守卫，不必依赖真库，也不在该路径创建文件。 */
+  const old = E.writeGuard(path.join(PROBE, 'GlimmerNote', '数据', '_probe'));
+  A('自证 · 旧库内探针落点会被冻结准入闸拒绝（合成路径）', old.ok === false, old.reason);
 }
 
 /* ---------- ① 阴性自证：旧写法必须失败（否则本断言没有牙齿） ---------- */

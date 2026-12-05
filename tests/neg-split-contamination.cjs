@@ -17,11 +17,15 @@
  * 本用例守：
  *   M. 判据本体（单元）：串味/不串味/表格引用不算/纯文字条件不算 四档；
  *   L. 接线：作答门禁真的 import 了判据、真的当 problems；
- *   R. 真库：M0067 整改后不再被报，且**全库 0 张**串味；
+ *   R. 合成库：年级级/学科级索引读回精确题干，污染报红、修正回绿；
  *   N. 阴性自证：把 M0067 的题干改回原样 ⇒ 判据必须报出来（证明它真的会红）。
  */
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
+const vm = require('vm');
+const { spawnSync } = require('child_process');
+const base = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-split-matrix-'));
 
 const ROOT = path.resolve(__dirname, '..');
 let fails = 0, total = 0;
@@ -32,7 +36,13 @@ let S = null;
   /* ⚠ 路径按 __dirname 推，不写死盘符（公开仓不许出现本机路径） */
   const modUrl = 'file:///' + path.join(ROOT, 'src', 'tools', '_拆卡串味.mjs').replace(/\\/g, '/');
   S = await import(modUrl);
-})().then(runAll).catch(e => { console.error('✖ 装载失败：', e.message); process.exit(1); });
+})().then(runAll).catch(e => { A('测试完整执行', false, e.stack || String(e)); }).finally(() => {
+  if (!path.resolve(base).startsWith(path.join(os.tmpdir(), 'gn-split-matrix-'))) throw new Error('拒绝清理意外目录');
+  fs.rmSync(base, { recursive: true, force: true });
+  A('合成库与变异材料已清理', !fs.existsSync(base));
+  console.log(`\nRESULT=${fails ? 'FAIL' : 'PASS'} 断言=${total} 失败=${fails}`);
+  process.exitCode = fails ? 1 : 0;
+});
 
 function runAll() {
   const { splitContamination, sourceTag, sourceBase, leakedMarks, blankCount } = S;
@@ -120,23 +130,51 @@ function runAll() {
   A('L3 四个录题配方都写了「拆卡不许带别问的空位」这条规则',
     missRecipe.length === 0, missRecipe.length ? '缺：' + missRecipe.join(',') : '全有');
 
-  console.log('\n── 真库 ──');
-  const E = require('./_测试环境.cjs');
-  const cards = S.readCardsOfLibrary(E.LIB);
-  const realBad = splitContamination(cards);
-  A('R1 全库 0 张串味（用户点名的 M0067 已整改）',
-    realBad.length === 0, realBad.slice(0, 3).map(b => `${b.id}[${b.own}]漏${b.leaked.join('')}`).join(' | '));
-
-  /* R2：用户点名的 M0067 本身 —— 题干里不再有第②小问的空位 */
-  const m0067 = cards.find(c => c.id === 'M0067');
-  if (m0067) {
-    A('R2 M0067 的题干里没有第②小问的空位（只留①那一问）',
-      !/②[\s\S]{0,120}(?:<span class="[^"]*\bblank\b|_{2,}|＿{2,})/.test(m0067.stemHtml),
-      (m0067.stemHtml || '').replace(/\s+/g, ' ').slice(0, 160));
-    A('R3 M0067 的题干里仍有第①小问的空位（这一问还是能做的）',
-      /①[\s\S]{0,120}(?:<span class="[^"]*\bblank\b|_{2,}|＿{2,})/.test(m0067.stemHtml));
-  } else {
-    A('R2 找到用户点名的 M0067', false, '真库里没找到 M0067');
+  console.log('\n── 两种索引布局的合成正反对照 ──');
+  const helperSrc = fs.readFileSync(path.join(ROOT, 'src', 'tools', '_拆卡串味.mjs'), 'utf8');
+  const oldSrc = helperSrc.replace("multi ? sn : ''", 'sn').replace("catch { stemHtml = it.question || ''; }", 'catch { }');
+  A('旧路径变异同时还原路径与读空行为', oldSrc !== helperSrc && !oldSrc.includes('multi ? sn'));
+  const oldRead = vm.runInNewContext(oldSrc.replace(/^import .*;$/gm, '').replace(/export /g, '') + '\nreadCardsOfLibrary;', { fs, path });
+  for (const layout of ['grade', 'subject']) {
+    const lib = path.join(base, layout), student = '合成拆卡';
+    const idxDir = path.join(lib, '八年级-合成拆卡', layout === 'subject' ? '数学' : '');
+    const cardDir = path.join(lib, '八年级-合成拆卡', '数学');
+    const rows = pair(M0067_GOOD).map((c, i) => ({ id: c.id, dir: c.id + '-合成拆卡', source: c.source,
+      question: i ? '②写出范围____。' : '①写出范围____。', answer: i ? 'x≤−0.5' : '0<y<1', answerMode: 'blank', answerSlots: [i ? 'x≤−0.5' : '0<y<1'] }));
+    fs.mkdirSync(idxDir, { recursive: true });
+    const idxPath = path.join(idxDir, '_索引.json');
+    const saveIndex = () => fs.writeFileSync(idxPath, JSON.stringify(layout === 'subject' ? { student, subject: '数学', items: rows } : { student, subjects: { 数学: { items: rows } } }));
+    saveIndex();
+    for (let i = 0; i < rows.length; i++) {
+      const dir = path.join(cardDir, rows[i].dir); fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, '题干.html'), i ? M0068_GOOD : M0067_GOOD);
+    }
+    const hp = path.join(cardDir, rows[0].dir, '题干.html');
+    const read = () => S.readCardsOfLibrary(lib);
+    const goodCards = read();
+    A(layout + ' 精确读取两张非空题干，不重复学科路径', goodCards.length === 2 && goodCards[0].stemHtml === M0067_GOOD && goodCards[1].stemHtml === M0068_GOOD);
+    A(layout + ' 好题保留本问空位、没有他问空位', blankCount(goodCards[0].stemHtml) === 1 && !leakedMarks(goodCards[0].stemHtml, ['②']).length);
+    A(layout + ' 合成好题不报串味', splitContamination(goodCards).length === 0);
+    const gate = () => {
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'src', 'tools', '_作答门禁.mjs'), '门禁', '--json'], {
+        cwd: ROOT, encoding: 'utf8', timeout: 20000, env: { ...process.env, CTB_DATA: lib, CTB_TEST_LIB: lib },
+      });
+      if (r.error) throw r.error;
+      return { code: r.status, j: JSON.parse(r.stdout) };
+    };
+    const clean = gate();
+    A(layout + ' 真实作答门禁好题通过且实际检查两张', clean.code === 0 && clean.j.ok && clean.j.stats.total === 2, JSON.stringify(clean.j.problems));
+    fs.writeFileSync(hp, M0067_BAD); rows[0].answerSlots.push('x≤−0.5'); saveIndex();
+    const dirty = read();
+    A(layout + ' 污染题干确实读回完整非空', dirty[0].stemHtml === M0067_BAD);
+    A(layout + ' 真实拆卡判据精确报出第二问串入', splitContamination(dirty).some(c => c.id === rows[0].id && c.leaked.join('') === '②'));
+    const blocked = gate();
+    A(layout + ' 真实作答门禁污染样本退出1且明确报第二问空位', blocked.code === 1 && !blocked.j.ok && blocked.j.stats.block === 1 && blocked.j.problems.some(p => p.includes(rows[0].id) && p.includes('题干里还留着第②小问的**答题空位**')), JSON.stringify(blocked.j.problems));
+    if (layout === 'subject') A('阴性：旧学科路径读空后确实漏掉同一污染样本', oldRead(lib).every(c => !c.stemHtml) && splitContamination(oldRead(lib)).length === 0);
+    fs.unlinkSync(hp); rows[0].question = '①范围____；②范围____。'; saveIndex();
+    A(layout + ' 缺题干时精确回落question并检出污染', read()[0].stemHtml === rows[0].question && splitContamination(read()).some(c => c.id === rows[0].id));
+    fs.writeFileSync(hp, M0067_GOOD); rows[0].answerSlots.pop(); saveIndex();
+    A(layout + ' 修复同一题后真实门禁恢复通过', gate().code === 0 && splitContamination(read()).length === 0);
   }
 
   console.log('\n── 阴性自证：判据必须真的会红 ──');
@@ -164,6 +202,4 @@ function runAll() {
     loose.length > 0 && leakedMarks(TABLE, ['③', '④']).length === 0,
     '宽松版命中 ' + loose.length + ' / 严版命中 ' + leakedMarks(TABLE, ['③', '④']).length);
 
-  console.log(`\nRESULT=${fails ? 'FAIL' : 'PASS'} 断言=${total} 失败=${fails}`);
-  process.exit(fails ? 1 : 0);
 }

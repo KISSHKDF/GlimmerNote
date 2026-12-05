@@ -23,27 +23,46 @@
  *      `CROP_MIN_INK=0.05` 是拿**题干文字块**标定的（满页文字 ⇒ 14%+），
  *      而**插图**是稀疏线条画（M0077 那张图只有 4.63%）⇒ 被判成"几乎全是空白" ⇒ 图被丢弃。
  *
- * 本用例守：
- *   M. 判据本体（单元）：引用/不连续/选择题/合卡豁免 + 用户点名的 M0063 必须被命中；
+ * 本用例守（样本全部合成，不读取真卡或真实录题任务）：
+ *   M. 判据本体（单元）：引用/不连续/选择题/合卡豁免 + 合成多问题必须被命中；
  *   N. 阴性自证：造一张"只答第二问"的卡 ⇒ 缺口非空（门禁据此报红）；
  *   L. 接线：门禁真的 import 了判据、真的当 problems、配方真的写了规则；
  *   F. **图声明未落地**这条新判据（`_图声明.mjs`）：任务单说有图 ∧ 台账说无需图 ⇒ 必须报；
- *      且**已经修好的 M0077/M0069/M0046 不得再被报（防"修完还红"）。
+ *      且补台账与图资产后真实配图门禁恢复通过。
  */
 const fs = require('fs');
 const path = require('path');
-const E = require('./_测试环境.cjs');
+const os = require('os');
+const { pathToFileURL } = require('url');
+const { spawnSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 let fails = 0, total = 0;
 const A = (n, ok, d) => { total++; console.log(`${ok ? '[OK]  ' : '[FAIL]'} ${n}${d !== undefined ? '  → ' + String(d).slice(0, 220) : ''}`); if (!ok) fails++; };
 
 /* ---------- Node 侧实现（ESM，动态 import） ---------- */
-let K = null, G = null;
+let K = null, G = null, LIB = null;
 (async () => {
-  K = await import(path.join(ROOT, 'src', 'tools', '_小问.mjs').replace(/\\/g, '/').replace(/^([A-Za-z]):/, 'file:///$1:'));
-  G = await import(path.join(ROOT, 'src', 'tools', '_图声明.mjs').replace(/\\/g, '/').replace(/^([A-Za-z]):/, 'file:///$1:'));
-})().then(runAll).catch(e => { console.error('✖ 装载失败：', e.message); process.exit(1); });
+  const parent = fs.realpathSync(os.tmpdir());
+  LIB = fs.realpathSync(fs.mkdtempSync(path.join(parent, 'gn-fig-declared-')));
+  try {
+    K = await import(pathToFileURL(path.join(ROOT, 'src', 'tools', '_小问.mjs')).href);
+    G = await import(pathToFileURL(path.join(ROOT, 'src', 'tools', '_图声明.mjs')).href);
+    const card = { id: 'M9001', dir: 'M9001-合成坐标图二问', title: '合成坐标图二问',
+      question: '(1) 求点A横坐标；(2) 求点B横坐标。', answer: '(1) 1；(2) 2', answerMode: 'zone' };
+    const dir = path.join(LIB, '学生甲', '数学', card.dir);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(path.join(LIB, '_录题'), { recursive: true });
+    fs.writeFileSync(path.join(LIB, '学生甲', '_索引.json'), JSON.stringify({ student: '学生甲', subjects: { 数学: { items: [card] } } }), 'utf8');
+    fs.writeFileSync(path.join(dir, '题干.html'), '<div class="stem"><p>' + card.question + '</p><svg viewBox="0 0 200 120"><path d="M10 100 L190 100 M20 110 L20 10" stroke="black"/><circle cx="60" cy="50" r="3"/></svg></div>', 'utf8');
+    fs.writeFileSync(path.join(LIB, '_录题', 'synthetic.json'), JSON.stringify({ cards: [{ title: card.title, hasFigure: true, figBbox: [0.1, 0.1, 0.4, 0.3] }] }), 'utf8');
+    fs.writeFileSync(path.join(LIB, '_配图台账.json'), JSON.stringify({ cards: { '学生甲|M9001': { need: true, kind: 'svg', note: '合成矢量图' } } }), 'utf8');
+    runAll();
+  } finally {
+    if (path.dirname(LIB) !== parent || !path.basename(LIB).startsWith('gn-fig-declared-') || fs.realpathSync(LIB) !== LIB) throw new Error('拒绝清理非本用例临时目录');
+    fs.rmSync(LIB, { recursive: true, force: true });
+  }
+})().catch(e => { console.error('✖ 合成图声明测试失败：', e.stack || e); process.exitCode = 1; });
 
 function indexFiles(dir, acc = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -55,7 +74,7 @@ function indexFiles(dir, acc = []) {
 }
 function allCards() {
   const out = [];
-  for (const f of indexFiles(E.LIB)) {
+  for (const f of indexFiles(LIB)) {
     const j = JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, ''));
     const base = path.dirname(f);
     const push = (it, subject, dirAbs) => out.push({ item: it, subject, dirAbs, key: (j.student || '?') + '|' + it.id });
@@ -68,7 +87,7 @@ const stemOf = x => { const p = path.join(x.dirAbs, '题干.html'); return fs.ex
 
 function runAll() {
   const cards = allCards();
-  console.log(`库根 ${E.LIB}：${cards.length} 张卡\n`);
+  console.log(`临时合成库：${cards.length} 张卡\n`);
 
   /* ══════════ M. 多问整题的答案覆盖（用户点名的 M0063） ══════════ */
   {
@@ -96,17 +115,11 @@ function runAll() {
     A('M7 有空位的小问走逐空通道 ⇒ 只报没空位的那一问',
       r7.multi === true && r7.missing.length === 1 && r7.missing[0] === 2, `缺 ${r7.missingText}`);
 
-    /* M8 用户点名的 M0063：**必须被这条判据覆盖**（能被解析成多问整题），
-          且**整改后不该再报缺口**（它已被补齐为逐问标注）。
-          ⚠ 断言的是"能被覆盖 + 现在是齐的"，不是"现在还缺" ——
-            缺的那张（M0063）已经在 2026-11-26 修好了。 */
-    const m63 = cards.find(x => x.item.id === 'M0063' && /徽章/.test(String(x.item.question || '')));
-    if (m63) {
-      const r63 = K.multiPartCoverage(m63.item, { stemHtml: stemOf(m63) });
-      A('M8 用户点名的 M0063（徽章题）能被判据覆盖，且已整改为逐问标注',
-        r63.multi === true && r63.missing.length === 0,
-        `问 ${r63.asked.join(',')} / 缺 ${r63.missingText || '无'}`);
-    } else A('M8 用户点名的 M0063（徽章题）能被判据覆盖，且已整改为逐问标注', false, '真库里没找到 M0063（徽章题）');
+    const sample = cards.find(x => x.item.id === 'M9001');
+    const coverage = K.multiPartCoverage(sample.item, { stemHtml: stemOf(sample) });
+    A('M8 实际读到的合成多问卡能被判据覆盖，逐问答案齐全',
+      coverage.multi === true && coverage.asked.join(',') === '1,2' && coverage.missing.length === 0,
+      `问 ${coverage.asked.join(',')} / 缺 ${coverage.missingText || '无'}`);
   }
 
   /* ══════════ N. 阴性自证 ══════════ */
@@ -141,12 +154,12 @@ function runAll() {
 
   /* ══════════ F. 图声明未落地（本次报障引出的新判据） ══════════ */
   {
-    const figs = G.taskFigures(E.LIB);
-    A('F0 录题任务单能读出卡（图声明的来源）', figs.size > 0, `${figs.size} 条卡`);
+    const figs = G.taskFigures(LIB);
+    A('F0 真正读取临时合成任务单的图声明与坐标', figs.size === 1 && figs.get('合成坐标图二问')?.hasFigure === true && figs.get('合成坐标图二问').figBbox.join(',') === '0.1,0.1,0.4,0.3', `${figs.size} 条卡`);
 
     /* F1 判据本体：任务单说有图 ∧ 台账说无需图 ⇒ 报 */
-    const mkFigs = new Map([['垂径定理求半径错', { hasFigure: true, figBbox: [0.55, 0.27, 0.16, 0.12], taskId: 't-x.json', title: '垂径定理求半径错' }]]);
-    const card = { id: 'M0046', dir: 'M0046-垂径定理求半径错' };
+    const mkFigs = new Map([['合成图形题', { hasFigure: true, figBbox: [0.2, 0.2, 0.3, 0.3], taskId: 'synthetic.json', title: '合成图形题' }]]);
+    const card = { id: 'M9002', dir: 'M9002-合成图形题' };
     const bad = G.figureDeclaredButMissing(card, { need: false }, mkFigs);
     A('F1 任务单说有图 ∧ 台账说无需图 ⇒ 报「图没落地」', !!bad && bad.ok === false, bad ? bad.msg.slice(0, 90) : '没报');
     /* F2 台账说需要图 ⇒ 不报（图已落地） */
@@ -154,24 +167,46 @@ function runAll() {
     /* F3 任务单没说有图 ⇒ 不判（渐进式：没任务单的老卡不judge） */
     A('F3 任务单没说有图 ⇒ 不判', G.figureDeclaredButMissing(card, { need: false }, new Map()) === null);
 
-    /* F4 真库：已修好的三张不得再被报；未修的必须被报 */
-    const ledP = path.join(E.LIB, '_配图台账.json');
-    const led = fs.existsSync(ledP) ? JSON.parse(fs.readFileSync(ledP, 'utf8').replace(/^\uFEFF/, '')) : { cards: {} };
+    const ledP = path.join(LIB, '_配图台账.json');
+    const led = JSON.parse(fs.readFileSync(ledP, 'utf8'));
     const hits = [];
     for (const x of cards) {
       const d = G.figureDeclaredButMissing(x.item, led.cards[x.key], figs);
       if (d && !d.ok) hits.push(x.key);
     }
-    A('F4 真库：图声明未落地的卡已全部整改（门禁不再报）', hits.length === 0,
+    A('F4 合成正例：声明与图台账一致时不报缺图', cards.length === 1 && hits.length === 0,
       hits.length ? '仍报：' + hits.join(' ') : '0 张');
-    /* F5 用户点名的 M0077 必须有图（need=true 且有资产） */
-    const m77 = cards.find(x => x.item.id === 'M0077');
-    if (m77) {
-      const e = led.cards[m77.key] || {};
-      const hasAsset = fs.existsSync(path.join(m77.dirAbs, '题图.jpg')) || /<svg[\s>]/i.test(stemOf(m77));
-      A('F5 用户点名的 M0077：图已落地（need=true 且有图资产）',
-        e.need === true && hasAsset, `need=${e.need} 资产=${hasAsset}`);
-    } else A('F5 用户点名的 M0077：图已落地（need=true 且有图资产）', false, '真库里没找到 M0077');
+    const sample = cards[0], entry = led.cards[sample.key];
+    A('F5 合成图资产确实落盘且 need=true', entry.need === true && /<svg[\s>]/i.test(stemOf(sample)));
+
+    const runGate = () => {
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'src', 'tools', '_配图门禁.mjs'), '门禁', '--json'], {
+        cwd: LIB, env: { ...process.env, CTB_DATA: LIB, CTB_TEST_LIB: LIB, CTB_LOCK_TOKEN: '',
+          GLIMMERNOTE_PROC: path.join(LIB, '_proc'), CTB_TXN_DIR: path.join(LIB, '_txn'), CTB_LEGACY_TXN_BASE: path.join(LIB, '_legacy') }, encoding: 'utf8', timeout: 15000,
+      });
+      if (r.error) throw r.error;
+      return { code: r.status, report: JSON.parse(r.stdout), text: r.stdout + r.stderr };
+    };
+    const good = runGate();
+    A('F6 真实配图门禁：图声明/台账/资产齐全时退出0', good.code === 0 && good.report.ok === true, good.text);
+    A('F7 真门禁实际发现1张卡并读取非空题干与内联图', good.report.stats.total === 1 && good.report.cards[sample.key]?.hasStemHtml === true && good.report.cards[sample.key].inline === true);
+    led.cards[sample.key].need = false;
+    fs.writeFileSync(ledP, JSON.stringify(led), 'utf8');
+    const missing = runGate();
+    A('F8 声明有图但台账无需图：真实门禁退出1', missing.code === 1 && missing.report.ok === false);
+    A('F9 红因明确来自图声明未落地', missing.report.problems.some(p => p.includes(sample.key + '[图声明未落地：')), missing.text);
+    led.cards[sample.key].need = true;
+    fs.writeFileSync(ledP, JSON.stringify(led), 'utf8');
+    const repaired = runGate();
+    A('F10 修复台账后同一库真实门禁恢复绿色', repaired.code === 0 && repaired.report.problems.length === 0);
+    const hp = path.join(sample.dirAbs, '题干.html');
+    const stem = fs.readFileSync(hp, 'utf8');
+    fs.writeFileSync(hp, stem.replace(/<svg[\s\S]*?<\/svg>/, ''), 'utf8');
+    const noAsset = runGate();
+    A('F11 只改 need=true 但移除真实图资产仍报缺图', noAsset.code === 1 && noAsset.report.problems.some(p => p.includes(sample.key + '[缺图]')));
+    fs.writeFileSync(hp, stem, 'utf8');
+    const landed = runGate();
+    A('F12 补回同一合成图资产后真实门禁恢复绿色', landed.code === 0 && landed.report.ok === true);
   }
 
   console.log(`\nRESULT=${fails === 0 ? 'PASS' : 'FAIL'} 断言=${total}`);

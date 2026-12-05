@@ -178,8 +178,13 @@ const asJoined = rel => path.normalize(path.join(ROOT, rel));   // 服务端等�
          也把"包含性判据不误伤根内路径"的举证责任交回给①②（它们才是干这个的）。
          ⚠ 顺带记一笔产品面：R8 收紧后"用手机浏览器打开库根 `首页.html`"这条路**已不通**；
          手机侧要看的是**导出的报告/试卷**（这正是家长报告那条链的存在理由）。 */
-      if (exists('首页.html')) inside.push(['/' + encodeURIComponent('首页.html'), 403, '根内 .html：R8 类型准入明令 403（题干/说明不下发）']);
-      else console.log('  [SKIP] 首页.html —— v3 起界面运行时取数，库里不再有它（发布包/运行区常态）');
+      let stemRel = null;
+      E.eachCard(E.LIB, c => {
+        const hp = path.join(c.dirAbs, '题干.html');
+        if (!stemRel && fs.existsSync(hp)) stemRel = path.relative(E.LIB, hp).split(path.sep).join('/');
+      });
+      A('根内HTML拒绝样本确实存在于合成卡目录', !!stemRel && exists(stemRel));
+      if (stemRel) inside.push(['/' + stemRel.split('/').map(encodeURIComponent).join('/'), 403, '根内 .html：R8 类型准入明令 403（实际题干不下发）']);
 
       for (const [p, want, why] of inside) {
         const r = await req(PORT, p);

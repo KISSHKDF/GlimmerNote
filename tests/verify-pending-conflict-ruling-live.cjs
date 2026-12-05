@@ -23,26 +23,24 @@ const A = (label, ok, detail) => {
 
 (async function main() {
   console.log('\n═══ §0 建副本库（不碰真库）═══');
-  /* ⚠ 学生目录名**不能硬编码**（隐私红线：真实化名不得进代码仓；repo-hygiene 会判红）。
-     ⇒ 动态取库里第一个有卡的学生。 */
-  let stuName = '';
-  try {
-    for (const d of fs.readdirSync(E.LIB, { withFileTypes: true })) {
-      if (!d.isDirectory() || d.name.startsWith('_') || d.name.startsWith('.')) continue;
-      if (fs.existsSync(path.join(E.LIB, d.name, '_索引.json'))) { stuName = d.name; break; }
-    }
-  } catch (e) { }
-  if (!stuName) { console.log('  真库里没有可用学生 ⇒ 跳过'); console.log('RESULT=PASS 断言=0'); process.exit(0); }
-  const lib = E.makeTempLib([stuName], { copyCardFiles: true, keep: true });
+  // 年级级和学科级索引都从统一发现入口取，目录名不能冒充student字段。
+  const candidates = E.findIndexes().map(rel => ({ rel, doc: JSON.parse(fs.readFileSync(E.lib(rel), 'utf8')) }))
+    .filter(x => x.doc.student && ((x.doc.items || []).length || Object.values(x.doc.subjects || {}).some(v => (v.items || []).length)));
+  candidates.sort((a, b) => Number(b.doc.subject === '数学' || !!b.doc.subjects?.数学) - Number(a.doc.subject === '数学' || !!a.doc.subjects?.数学));
+  A('合成库存在可构造冲突的真实索引', candidates.length > 0);
+  if (!candidates.length) throw new Error('缺少合成样本索引');
+  const selected = candidates[0], stuName = selected.doc.student;
+  const lib = E.makeTempLib(null, { copyCardFiles: true, copyOrigPages: true, keep: true });
   console.log('  副本库：' + lib);
 
   /* ── 造一条**真冲突**卡：红字给出与采用答案不同的答案主张 ── */
   console.log('\n═══ §1 在副本库造一条真冲突卡 ═══');
-  const idxPath = path.join(lib, stuName, '_索引.json');
+  const idxPath = path.join(lib, selected.rel);
   const j = JSON.parse(fs.readFileSync(idxPath, 'utf8').replace(/^\uFEFF/, ''));
   const mathItems = (j.subjects && j.subjects['数学'] && j.subjects['数学'].items) || (j.items || []);
   const target = mathItems.find(x => x && x.id && x.dir);
-  if (!target) { console.log('  没有可用的卡做样本 ⇒ 跳过'); console.log('RESULT=PASS 断言=0'); process.exit(0); }
+  A('副本中存在非空的冲突卡对象', !!target);
+  if (!target) throw new Error('缺少冲突卡对象');
   target.teacherAnswer = 'B';
   target.inkAttribution = '老师';
   target.teacherConflict = {
@@ -75,6 +73,7 @@ const A = (label, ok, detail) => {
         ⇒ 壳启动时读盘上那份**旧**状态包 ⇒ 界面上是旧待办、派生条目 0 条。 */
   const gen = spawnSync(process.execPath, [path.join(REPO, 'src', 'tools', '生成状态.mjs')],
     { encoding: 'utf8', maxBuffer: 128e6, env, cwd: REPO, windowsHide: true });
+  A('真实生成器成功生成冲突状态', gen.status === 0, gen.status ? String(gen.stderr || '').slice(-200) : '');
   /* 再从盘上读回状态包来断言（**不用 --out - 的 stdout**，那是另一个进程里的快照） */
   let state = null;
   try { state = JSON.parse(fs.readFileSync(path.join(lib, '_状态.json'), 'utf8').replace(/^\uFEFF/, '')); } catch (e) { }
@@ -190,8 +189,8 @@ const A = (label, ok, detail) => {
     })()`);
     console.log('  DOM：待办 ' + dom.total + ' 条（派生 ' + dom.derived + '）');
     A('★ 派生条目在场', dom.derived >= 1, String(dom.derived));
-    A('★ 每个派生条目有**两个方向**按钮', dom.twoButtons === dom.derived, dom.twoButtons + '/' + dom.derived);
-    A('★ 每个派生条目有**依据输入框**', dom.withNote === dom.derived, dom.withNote + '/' + dom.derived);
+    A('★ 每个派生条目有**两个方向**按钮', dom.derived > 0 && dom.twoButtons === dom.derived, dom.twoButtons + '/' + dom.derived);
+    A('★ 每个派生条目有**依据输入框**', dom.derived > 0 && dom.withNote === dom.derived, dom.withNote + '/' + dom.derived);
     A('★ 两个方向取值正确（官方答案 / 红字参考）',
       dom.asValues.length >= 2 && dom.asValues.every(v => v === '官方答案' || v === '红字参考'), JSON.stringify(dom.asValues));
     A('★ 按钮文案说清两个方向',
@@ -201,9 +200,39 @@ const A = (label, ok, detail) => {
     A('★ 宿主通道 conflictResolve 存在', dom.hasChannel === true, '');
     A('★ 零内联事件属性（CSP 不会拦掉绑定）', dom.inlineHandlers === 0, String(dom.inlineHandlers));
     A('★ 页面零 JS 报错', jsErrors.length === 0, jsErrors.slice(0, 2).join(' | '));
+    const conflict = derived.find(x => x.student === stuName && x.cardId === target.id);
+    if (conflict) {
+      const note = '合成回归依据：本测试构造红字B与合成题预置答案不同，仅验证保留采用答案的裁决写回与派生消失。';
+      const clicked = await evalJs(`(() => {
+        const id = ${JSON.stringify(conflict.id)};
+        const note = document.querySelector('[data-cfnote="' + id + '"]');
+        const button = document.querySelector('[data-cf="' + id + '"][data-cfsolve="官方答案"]');
+        if (!note || !button) return false;
+        note.value = ${JSON.stringify(note)};
+        note.dispatchEvent(new Event('input', { bubbles: true }));
+        button.click(); return true;
+      })()`);
+      A('合成冲突真实点击裁决按钮（未打桩）', clicked === true);
+      let landed = null, cleared = false;
+      const started = Date.now();
+      while (Date.now() - started < 45000) {
+        const after = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
+        const items = after.subjects ? Object.values(after.subjects).flatMap(s => s.items || []) : after.items || [];
+        landed = items.find(x => x.id === target.id);
+        cleared = await evalJs(`!CTB.model.pendingOpen().some(x => x.id === ${JSON.stringify(conflict.id)})`);
+        if (landed?.teacherConflict?.resolvedAt && cleared) break;
+        await new Promise(r => setTimeout(r, 200));
+      }
+      A('真实CLI在副本索引记录裁决方向与依据', !!landed?.teacherConflict?.resolvedAt && landed.teacherConflict.resolvedAs === '官方答案' && landed.teacherConflict.resolvedNote === note);
+      A('保留采用答案时原答案不被红字替换', landed?.answer === target.answer);
+      A('裁决后真实界面派生待办自动消失', cleared === true);
+      const diskState = JSON.parse(fs.readFileSync(path.join(lib, '_状态.json'), 'utf8'));
+      A('裁决后磁盘状态包结构有效且不再派生该条目', Array.isArray(diskState.pending?.items) && !diskState.pending.items.some(x => x.id === conflict.id));
+      A('裁决完整闭环没有页面异常', jsErrors.length === 0, jsErrors.slice(0, 2).join(' | '));
+    } else A('合成冲突闭环有准确的目标条目', false);
   }
   try { ws.close(); } catch { }
 
   console.log('\nRESULT=' + (fail ? 'FAIL' : 'PASS') + ' 断言=' + (pass + fail) + (fail ? ' 失败=' + fail : ''));
   process.exit(fail ? 1 : 0);
-})().catch(e => { console.error('实机验证脚本异常：' + e.message); console.log('RESULT=FAIL 断言=0'); process.exit(2); });
+})().catch(e => { console.error('实机验证脚本异常：' + e.message); A('实机验证完整执行', false, e.message); console.log('RESULT=FAIL 断言=' + (pass + fail) + ' 失败=' + fail); process.exit(2); });

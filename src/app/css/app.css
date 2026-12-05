@@ -3,6 +3,8 @@
    ============================================================ */
 /* 全局铁律：hidden 属性必须真的隐藏（组件里 display:flex 会覆盖 UA 的 [hidden] 默认规则——灯箱/面板踩过的坑） */
 [hidden]{display:none !important}
+.skip-link{position:fixed;top:var(--s2);left:var(--s2);z-index:1100;transform:translateY(-180%);background:var(--surface);padding:var(--s3);border-radius:var(--r-s)}
+.skip-link:focus{transform:none}
 
 /* ---------- 启动屏 ---------- */
 .boot{position:fixed;inset:0;display:grid;place-items:center;background:var(--bg-grad) fixed,var(--bg);z-index:999}
@@ -21,13 +23,15 @@
 /* ---------- 应用外壳 ---------- */
 #app{display:flex;height:100vh;animation:fadeup .4s var(--ease)}
 .maincol{flex:1;min-width:0;display:flex;flex-direction:column}
-#view{flex:1;overflow:auto;padding:var(--s5) var(--s5) 90px;scroll-behavior:smooth}
+#view{flex:1;min-height:0;overflow:auto;padding:var(--s5) var(--s6) 80px;scroll-behavior:smooth}
+#view>section,#view>.grid,#view>.row,#view>.card,#view>.bk-bar,#view>#bkList{max-width:1360px;margin-left:auto;margin-right:auto}
 
 /* 侧栏 */
 #sidebar{flex:0 0 var(--side-w);display:flex;flex-direction:column;gap:2px;padding:var(--s4) var(--s3);
   background:var(--surface);border-right:1px solid var(--line);transition:flex-basis .25s var(--ease)}
-html[data-side="mini"] #sidebar{--side-w:64px}
-html[data-side="mini"] .side-label,html[data-side="mini"] .brand-txt,html[data-side="mini"] .side-foot{display:none}
+html[data-side="mini"]{--side-w:64px}
+html[data-side="mini"] .side-label,html[data-side="mini"] .brand-txt,html[data-side="mini"] .side-foot,html[data-side="mini"] .nav-group{display:none}
+.nav-group{padding:var(--s4) var(--s3) var(--s2);color:var(--text3);font-size:var(--fs-xs);letter-spacing:.12em}
 .brand{display:flex;align-items:center;gap:10px;padding:4px 8px 14px}
 .brand-logo{width:34px;height:34px;flex:none;border-radius:10px;display:grid;place-items:center;font-size:1.0625rem;font-weight:800;color:#fff;
   background:linear-gradient(135deg,var(--brand),var(--brand-2));box-shadow:var(--shadow-s)}
@@ -44,6 +48,9 @@ html[data-side="mini"] .side-label,html[data-side="mini"] .brand-txt,html[data-s
 html[data-side="mini"] .nav-badge{position:absolute;margin:0;transform:translate(14px,-14px);font-size:0.5625rem;min-width:15px;padding:0 3px}
 .side-foot{margin-top:auto;padding:10px 8px;color:var(--text3);font-size:0.71875rem;border-top:1px dashed var(--line);line-height:1.7}
 .side-foot b{color:var(--text2)}
+.local-note{display:block;color:var(--text2);margin-bottom:var(--s2)}
+.local-details summary{cursor:pointer}
+.local-details div{padding-top:var(--s2);font-size:var(--fs-xs)}
 
 /* 顶栏 */
 #topbar{flex:0 0 var(--top-h);display:flex;align-items:center;gap:var(--s3);padding:0 var(--s5);
@@ -53,7 +60,7 @@ html[data-side="mini"] .nav-badge{position:absolute;margin:0;transform:translate
 .tb-sub{color:var(--text3);font-size:var(--fs-xs);white-space:nowrap}
 .tb-sp{flex:1}
 .search{display:flex;align-items:center;gap:8px;background:var(--surface2);border:1px solid var(--line);border-radius:11px;
-  padding:6px 12px;min-width:260px;color:var(--text3);cursor:pointer;transition:all .15s var(--ease)}
+  padding:8px 12px;min-width:180px;max-width:280px;color:var(--text3);font:var(--fs-sm) var(--font-ui);cursor:pointer;transition:all .15s var(--ease)}
 .search:hover{border-color:var(--line2);background:var(--surface)}
 .search kbd{margin-left:auto}
 kbd{font:0.6875rem var(--font-num);background:var(--surface3);border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:1px 5px;color:var(--text2)}
@@ -108,7 +115,7 @@ kbd{font:0.6875rem var(--font-num);background:var(--surface3);border:1px solid v
   font:var(--fs-sm)/1 var(--font-ui);padding:9px var(--s4);border-radius:11px;cursor:pointer;transition:all .15s var(--ease);white-space:nowrap}
 .btn:hover{border-color:var(--text3);box-shadow:var(--shadow-s);transform:translateY(-1px)}
 .btn:active{transform:none}
-.btn.primary{background:linear-gradient(135deg,var(--brand),var(--brand-2));border-color:transparent;color:#fff;font-weight:600}
+.btn.primary{background:var(--action);border-color:transparent;color:var(--action-text);font-weight:600}
 .btn.primary:hover{filter:brightness(1.07)}
 /* 语义按钮的文字走 -ink：这几个都是「浅彩底 + 同色文字」，用基色时只有 3~4:1 */
 .btn.danger{background:var(--bad-soft);border-color:transparent;color:var(--bad-ink);font-weight:600}
@@ -148,7 +155,7 @@ kbd{font:0.6875rem var(--font-num);background:var(--surface3);border:1px solid v
 .diff-易{color:var(--d-easy-ink)} .diff-中{color:var(--d-mid-ink)} .diff-难{color:var(--d-hard-ink)}
 
 /* KPI 卡：大数字与小标签的层级差从 30 : 12.8 拉到 28 : 13，并把内边距落到间距阶梯上 */
-.kpi{display:flex;flex-direction:column;gap:2px;padding:var(--s4) var(--s4) calc(var(--s4) + var(--s1))}
+.kpi{display:flex;flex-direction:column;gap:var(--s1);padding:var(--s4) var(--s4) calc(var(--s4) + var(--s1));font:inherit;text-align:left;color:var(--text)}
 .kpi .kpi-n{display:block;font-size:var(--fs-xxl);font-weight:800;line-height:1.15;letter-spacing:-.01em}
 .kpi .kpi-l{font-size:var(--fs-sm);color:var(--text2);font-weight:600}
 .kpi .kpi-x{font-size:var(--fs-xs);color:var(--text3)}
@@ -157,6 +164,60 @@ kbd{font:0.6875rem var(--font-num);background:var(--surface3);border:1px solid v
 .kpi .spark{position:absolute;left:var(--s4);right:var(--s4);bottom:10px;height:26px;opacity:.6}
 /* 数字为 0 时降权：0 与 201 同样黑同样粗时，眼睛无法一眼看出「哪张卡是空的」 */
 .kpi.zero .kpi-n{color:var(--text3);font-weight:700}
+
+/* 今日：一眼看到下一步，统计与管理动作退到第二层。 */
+.today-hero{display:flex;align-items:center;justify-content:space-between;gap:var(--s5);padding:var(--s6);margin-bottom:var(--s5);border:1px solid var(--line);border-radius:var(--r-xl);background:linear-gradient(120deg,var(--surface),var(--brand-soft));box-shadow:var(--shadow-s)}
+.today-copy{min-width:0}
+.today-date{font-size:var(--fs-xs);color:var(--text2);letter-spacing:.04em}
+.today-copy h1{font-size:var(--fs-xxl);line-height:1.5;margin:var(--s2) 0;font-weight:800;letter-spacing:-.02em}
+.today-copy p{margin:0;max-width:52ch;color:var(--text2);font-size:var(--fs-md)}
+.today-actions{display:flex;flex-direction:column;align-items:center;gap:var(--s2);flex:none}
+.today-actions>.btn{min-height:48px;justify-content:center;padding:var(--s4) var(--s5)}
+.today-secondary{display:flex;gap:var(--s1)}
+.today-kpis{margin-bottom:var(--s5)}
+.today-insights{margin-top:var(--s5)}
+.advanced-options{border-top:1px solid var(--line);padding-top:var(--s3)}
+.advanced-options>summary{cursor:pointer;color:var(--text2);font-size:var(--fs-sm);padding:var(--s1) 0}
+.advanced-options[open]>summary{margin-bottom:var(--s3)}
+
+@media screen and (max-width:1200px){
+  #topbar{gap:var(--s2);padding:0 var(--s4)}
+  .tb-sub{display:none}
+  .search{min-width:0}
+  .search kbd{display:none}
+  .today-hero{padding:var(--s5)}
+}
+@media screen and (max-width:900px){
+  :root{--side-w:64px}
+  #sidebar .side-label,#sidebar .brand-txt,#sidebar .side-foot,#sidebar .nav-group{display:none}
+  #sidebar{padding:var(--s4) var(--s2)}
+  #sidebar .brand{padding:var(--s1) 0 var(--s4);justify-content:center}
+  .nav-badge{position:absolute;transform:translate(14px,-14px);font-size:var(--fs-xs);min-width:16px;padding:0 3px}
+  #view{padding:var(--s4) var(--s4) 72px}
+  .search-label{display:none}
+  #stuSeg{max-width:46vw;overflow-x:auto;flex:none}
+  #topbar .tb-title{font-size:var(--fs-sm);max-width:9em;overflow:hidden;text-overflow:ellipsis}
+  #statusbar{padding:var(--s2) var(--s4);gap:var(--s3);flex-wrap:wrap}
+  .sb-detail{display:none}
+  .today-hero{align-items:flex-start;flex-direction:column;gap:var(--s4)}
+  .today-actions{align-items:flex-start}
+}
+@media screen and (max-width:600px){
+  #topbar{flex-wrap:wrap;flex-basis:auto;min-height:var(--top-h);padding:var(--s2);gap:var(--s1)}
+  #topbar .tb-title{flex:1 1 50%;max-width:none;order:0}
+  #topbar>.tb-sp{display:none}
+  #stuSeg{order:2;flex:1 1 100%;max-width:100%;justify-content:flex-start}
+  #topbar .iconbtn,#topbar .search{width:30px;height:30px;padding:0;border-radius:var(--r-s);justify-content:center}
+  .g2,.g3,.g4{grid-template-columns:minmax(0,1fr)}
+  .today-hero{padding:var(--s4)}
+  .today-copy h1{font-size:var(--fs-xl)}
+  .today-actions,.today-actions>.btn{width:100%}
+  .today-secondary{align-self:center}
+  .card-h .card-act{flex-wrap:wrap;flex:1 1 100%;margin-left:0}
+  .bk-search{min-width:0;flex-basis:100%}
+  .bk-bar .btn{max-width:100%;white-space:normal;line-height:1.5}
+  .rv .seg{max-width:100%;overflow-x:auto}
+}
 
 /* 进度条/环 */
 .pbar{height:7px;border-radius:6px;background:var(--surface3);overflow:hidden;min-width:56px}
@@ -378,7 +439,7 @@ html[data-theme="dark"] .hm-cell{stroke:rgba(255,255,255,.05)}
 .rv-prog{flex:1;height:8px;border-radius:6px;background:var(--surface3);overflow:hidden}
 .rv-prog i{display:block;height:100%;background:linear-gradient(90deg,var(--brand),var(--brand-2));border-radius:6px;transition:width .4s var(--ease)}
 .rv-pos{min-width:56px;text-align:right}
-.rv-card{min-height:420px;display:flex;flex-direction:column;padding:var(--s5);position:relative}
+.rv .rv-card{min-height:420px;display:flex;flex-direction:column;padding:var(--s5);position:relative}
 .rv-meta{display:flex;gap:var(--s2);flex-wrap:wrap;align-items:center;margin-bottom:var(--s3)}
 .rv-q{flex:1;overflow:auto}
 .rv-img{max-width:100%;max-height:46vh;border-radius:var(--r-m);border:1px solid var(--line);display:block;margin:0 auto;cursor:zoom-in;object-fit:contain;background:var(--surface2)}
@@ -391,7 +452,7 @@ html[data-theme="dark"] .hm-cell{stroke:rgba(255,255,255,.05)}
 .rv-grow{flex:1;min-width:0}
 .rv-warn{color:var(--warn-ink)}
 .rv-lbl{margin-bottom:var(--s1)}
-.rv-cap{width:74px}
+.rv .rv-cap{width:74px}
 .rv-note{width:100%}
 .rv-empty-act{margin-top:var(--s3);justify-content:center}
 /* 数字为 0 时降权：0 与 3 都上彩色徽章，一眼看不出「这场还什么都没判」——样式走 .tag.gray（见 rv 的 ztag） */
@@ -821,13 +882,13 @@ textarea{width:100%;resize:vertical;min-height:64px;line-height:1.7}
 .pair-warn{margin-top:6px;padding:6px 9px;border-radius:var(--r-s);background:color-mix(in srgb,var(--bad) 8%,var(--surface));
   border-left:3px solid var(--bad);font-size:var(--fs-xs)}
 .pd-review{margin-top:10px;border:1px solid var(--line);border-radius:var(--r-m);padding:10px;background:var(--surface2)}
-.rv-card{border:1px solid var(--line);border-radius:var(--r-s);padding:8px 10px;margin-top:8px;background:var(--surface)}
-.rv-card.grey{opacity:.72}
+.pd-review .rv-card{border:1px solid var(--line);border-radius:var(--r-s);padding:8px 10px;margin-top:8px;background:var(--surface)}
+.pd-review .rv-card.grey{opacity:.72}
 .rv-top{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px}
 .rv-sum{font-size:var(--fs-sm);margin:4px 0 6px}
 .rv-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 @media (max-width:820px){.rv-pair{grid-template-columns:1fr}}
-.rv-cap{font-size:var(--fs-xs);color:var(--muted);margin-bottom:3px}
+.pd-review .rv-cap{font-size:var(--fs-xs);color:var(--text3);margin-bottom:3px}
 .rv-pre{margin:0;padding:7px 9px;border:1px solid var(--line);border-radius:var(--r-s);background:var(--surface2);
   font-size:var(--fs-xs);line-height:1.5;white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto}
 .rv-out{margin:8px 0 0;padding:7px 9px;border:1px solid var(--brand-2);border-radius:var(--r-s);
