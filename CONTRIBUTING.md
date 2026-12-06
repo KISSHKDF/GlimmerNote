@@ -4,10 +4,12 @@
 
 ## 一、分支策略
 
-- **主干开发**（trunk-based）：只有 `main` 一条长期分支，每次提交都直接进 `main`。
-- 不建长期 `develop` / `release` 分支。改动大时开短命分支（≤3 天），合完即删。
+- **主干开发**（trunk-based）：只有 `main` 一条分支，每次提交都直接进 `main`。
+- **不建任何分支**（2026-12-06 起）：不建 `develop` / `release` / `fix` 等分支，也不开短命分支。
+  所有改动直接提交并推送到 `main`。pre-push 钩子会**机械拒绝**任何非 `main` 分支的推送。
 - 理由：单人维护 + 日发版节奏，多分支只会让"哪个是线上版本"变成需要推理的问题。
-  版本由 `VERSION.json` 与 git tag 表达，不由分支表达。
+  此前每次发版切 `release/<版本>` 分支、PR 合并后不删，堆出十几个僵尸分支，
+  2026-12-06 已全部清理并从机制上杜绝。版本由 `VERSION.json` 与 git tag 表达，不由分支表达。
 - `main` 上任何时刻都必须能通过 `node tests\run.mjs quick`。
 
 ## 二、提交信息
@@ -121,7 +123,7 @@ powershell -File scripts\install-hooks.ps1
 |---|---|
 | `pre-commit` | `tools\lint.mjs` + `tests\run.mjs fixture` + `scripts\verify-deploy.mjs`（运行区有没有被绕过 `deploy.ps1` 直接改过） |
 | `commit-msg` | 剥掉 UTF-8 BOM + 校验 `type(scope): subject` 格式与首行 ≤72 字符 |
-| `pre-push` | 对 `refs/heads/main` 的**非快进**推送（= 拦强推） |
+| `pre-push` | 对 `refs/heads/main` 的**非快进**推送（= 拦强推）；**拒绝任何非 `main` 分支的创建/更新推送**（删分支、推 tag 不受限） |
 
 **诚实说明这条防线管不到什么**：`git reset --hard` 与 `git checkout -- <file>` 在 git 实现里
 **不触发任何钩子**，所以本地**无法**用钩子拦住历史改写——真正的不可改写保证只能来自

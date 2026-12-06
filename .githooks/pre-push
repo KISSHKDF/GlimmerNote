@@ -1,15 +1,20 @@
 #!/bin/sh
 # 拾光小册 · pre-push 门禁（真源：.githooks/pre-push）
 #
-# 拦住对 refs/heads/main 的**非快进推送**（含强推、含删分支）。
-# 为什么必须有：CONTRIBUTING §四 写着"禁 push --force 到 main"，但 git 本地侧
-# 没有任何默认保护；远端若没开保护分支，出错时是一次不可逆的历史改写。
-# pre-push 是唯一能在"包发出去之前"拦住的关口。
+# 两道闸门：
+#   ① 对 refs/heads/main 的**非快进推送**（含强推、含删 main）——拦强推。
+#   ② 对**任何非 main 分支**的创建/更新推送——一律拒绝（2026-12-06 起）。
+#      为什么必须有 ②：本仓只保留 main 一条长期分支（CONTRIBUTING §一），
+#      版本由 VERSION.json 与 git tag 表达。此前每次发版切 release/<版本> 分支、
+#      PR 合并后不删，堆出十几个僵尸分支。这条闸门从"包发出去之前"机械堵死，
+#      不靠自觉。删除非 main 分支（清理动作）与推送 tag（发版动作）不受此限。
 #
-# 判据：远端已存在的 main 提交必须是本地待推提交的祖先（git merge-base --is-ancestor）。
-#   - 远端 main 不存在（remote_sha 全 0）：首次推送，放行
-#   - 本地删除 main（local_sha 全 0）：不认为是快进，拦下
-#   - 其余情况：祖先关系不成立即非快进，拦下
+# 判据：
+#   - refs/heads/main：远端已存在的 main 提交必须是本地待推提交的祖先
+#     （git merge-base --is-ancestor）。远端 main 不存在（remote_sha 全 0）放行；
+#     本地删 main（local_sha 全 0）拦下；其余祖先关系不成立即非快进，拦下。
+#   - refs/heads/<其它>：local_sha 全 0（删除分支）放行；否则（创建/更新）拦下。
+#   - refs/tags/* 及其它引用：放行（发版要推 tag）。
 #
 # 逃生阀：git push --no-verify（仅在确有必要时人工执行，务必留痕）
 set -eu
@@ -22,7 +27,25 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   [ -n "${remote_ref:-}" ] || continue
   case "$remote_ref" in
     refs/heads/main) ;;
-    *) continue ;;
+    refs/heads/*)
+      # ── 闸门 ②：非 main 分支 ──
+      if [ "$local_sha" = "$ZERO" ]; then
+        # 删除非 main 分支：这是清理动作，放行
+        echo "[pre-push] ✔ 放行删除非 main 分支 $local_ref"
+        continue
+      fi
+      # 创建或更新非 main 分支：拒绝
+      echo "[pre-push] ✖ 拒绝推送非 main 分支：$local_ref（$local_sha）" >&2
+      echo "           本仓只保留 main 一条分支（CONTRIBUTING §一）。" >&2
+      echo "           版本由 VERSION.json 与 git tag 表达，不建 release/fix 分支。" >&2
+      echo "           确需临时分支时用 git push --no-verify 并事后删除、留痕。" >&2
+      failed=1
+      continue
+      ;;
+    *)
+      # tag 及其它引用：放行
+      continue
+      ;;
   esac
   checked=$((checked + 1))
 

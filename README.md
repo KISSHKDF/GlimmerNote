@@ -537,7 +537,7 @@ node tests\run.mjs quick
 3. 跑门禁：`node tests\run.mjs full` + `node tools\lint.mjs`（`quick` 是底线，`full` 才覆盖重编与打印链路）
 4. 提交源码，再运行 `powershell -File scripts\build-release.ps1`（要求工作树干净）
 5. `powershell -File scripts\deploy.ps1 -Zip <刚出的包>`，随后执行 `verify-deploy.mjs` 并启动运行区实机验收
-6. 走 release 分支与 PR，CI 通过后 squash 合入 main，在合并提交上打 tag，再发布 GitHub Release（附 zip + `.sha256`）；具体命令见 [发布链路](docs/发布链路.md)
+6. 直推 `main`（`git push origin main`），在已推送的提交上打 tag，再发布 GitHub Release（附 zip + `.sha256`）；**不建任何分支**，具体命令见 [发布链路](docs/发布链路.md)
 
 **这六步是一条链，不许停在中间**（2026-11-16 起）：**升版本号 = 发布**。
 没有"内部构建"这种中间态了——上一版曾允许 `-Internal` 打出"不打 tag、不发 Release 的内部包"，
