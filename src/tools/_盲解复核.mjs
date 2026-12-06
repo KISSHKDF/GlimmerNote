@@ -68,6 +68,7 @@ import { figureSignatureV2 as figureSignatureV2Shared, figureSignatureV3 as figu
 import { isAcceptableSource } from './_来源.mjs';
 /* ★ 2026-11-29：红字归一化收敛到 `_红字冲突.mjs`（唯一真源，避免两处各抄一份必然漂移）。 */
 import { normInk } from './_红字冲突.mjs';
+import { assertReviewRegistration } from './_复核队列.mjs';
 
 /* ★ 2026-10-23 程序与数据分家：ROOT 现在是**用户库根**，不再是"本脚本所在目录"。
    兄弟工具一律用 toolPath(...)，见 _库根.mjs。 */
@@ -188,6 +189,7 @@ for (let i = 0; i < argv.length; i++) {
 const { action, opt } = parseArgs(argv, {
   valueFlags: [
     ...COMMON_VALUE_FLAGS,
+    'review-task', 'review-token', 'review-revision',
     // 本工具专属的带值 flag（**布尔开关不要列进来**）：
     //   all/consistent/dry/force/refresh/upgrade/overruled/allow-empty/allowEmpty 是开关 ——
     //   列进来会把后面的 flag 吃掉。
@@ -511,6 +513,8 @@ switch (action) {
         const i = p.indexOf('='); if (i < 0) fail('格式应为 编号=一致|不一致|修正，收到：' + p);
         return [p.slice(0, i).trim().toUpperCase(), p.slice(i + 1).trim()];
       });
+    const reviewReceipt = assertReviewRegistration(ROOT, { taskId: opt['review-task'], token: opt['review-token'],
+      revision: opt['review-revision'], student: opt.student, cardIds: pairs.map(([id]) => id) });
     /* 2026-10-23：改用 mergedItems —— 一个学生可能有多个学科级索引（学生B=数学+英语），
        原实现只读第一个命中的索引，导致英语卡被判「不在库中」。 */
     const { map, info, docs } = mergedItems(opt.student);
@@ -529,7 +533,8 @@ switch (action) {
          从此"换图"也会让结论失效（v2 只认内联 svg/img，换掉 `题图.jpg` 指纹不动）。 */
       const fp = fingerprint(stemOf({ dirAbs: info[id].dirAbs, item: it }).text, figureSignature({ dirAbs: info[id].dirAbs }));
       const rec = lanes.lanes[key] || (lanes.lanes[key] = {});
-      rec[lane] = { verdict: st, at: date, solver, note: opt.note || '', fp, fpVer: 3, fixed: st === '已修正' || (rec[lane] && rec[lane].fixed) || false };
+      rec[lane] = { verdict: st, at: date, solver, note: opt.note || '', fp, fpVer: 3,
+        ...(reviewReceipt || {}), fixed: st === '已修正' || (rec[lane] && rec[lane].fixed) || false };
       if (opt.layer) rec[lane].layer = String(opt.layer);            // text | fig —— 图形题必须登记图形层
       if (opt.overruled) { rec[lane].overruled = true; rec[lane].overruledNote = String(opt.note || ''); }
       const composed = composeStatus(rec);

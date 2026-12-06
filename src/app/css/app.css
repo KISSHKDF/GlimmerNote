@@ -518,6 +518,13 @@ html[data-theme="dark"] .hm-cell{stroke:rgba(255,255,255,.05)}
 .thumb-no{display:grid;place-items:center;color:var(--text3);font-size:var(--fs-xs)}
 /* 难度标记（复习卡与题库行共用；此前是行内 12.5px 私加字号） */
 .diff-tag{font-size:var(--fs-xs);font-weight:700}
+/* 题库窄窗：先保留缩略图和题干，再换行显示状态及操作；只检查外壳宽度抓不到题干被挤成 0。 */
+@media screen and (max-width:600px){
+  #bkList>.lrow{flex-wrap:wrap;gap:var(--s2)}
+  #bkList>.lrow>.lr-main{flex:1 1 calc(100% - 54px)}
+  #bkList>.lrow .lr-t{white-space:normal;overflow-wrap:anywhere}
+  #bkList>.lrow>.tag,#bkList>.lrow>.diff-tag{flex:none;white-space:nowrap}
+}
 
 /* ---------- 组卷工作台 ---------- */
 .pp-basket{position:sticky;bottom:0;z-index:35}

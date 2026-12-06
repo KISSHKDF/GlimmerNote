@@ -43,21 +43,39 @@ const src = fs.readFileSync(SNAP, 'utf8');
 /* ---------- ① 静态判据 ---------- */
 console.log('== ① 静态：--restore 分支必须取锁，且在写盘之前 ==');
 const branchAt = src.indexOf("if (args.includes('--restore'))");
-const lockAt = src.indexOf('acquireLibLock(ROOT', branchAt >= 0 ? branchAt : 0);
-const writeAt = src.indexOf('writeTextAtomic(abs, content', branchAt >= 0 ? branchAt : 0);
+const branchEnd = src.indexOf("\nif (args.includes('--list'))", branchAt);
+const restoreBranch = branchAt >= 0 && branchEnd > branchAt ? src.slice(branchAt, branchEnd) : '';
+const offsetOf = pattern => { const m = pattern.exec(restoreBranch); return m ? branchAt + m.index : -1; };
+const lockAt = offsetOf(/^\s*const releaseRestoreLock = acquireLibLock\(ROOT/m);
+const backupAt = offsetOf(/^\s*fs\.writeFileSync\(path\.join\(bdir,/m);
+const writeAt = offsetOf(/^\s*writeBytesAtomic\(abs, content\);/m);
 A('--restore 分支存在', branchAt > 0, 'offset=' + branchAt);
 A('★ 分支里调用了 acquireLibLock', lockAt > branchAt, 'lock@' + lockAt);
-A('★ 取锁早于第一次写盘（恢复前备份/写正文都算写）', lockAt > 0 && writeAt > 0 && lockAt < writeAt,
-  'lock@' + lockAt + ' write@' + writeAt);
+A('★ 取锁早于第一次写盘（恢复前备份/写正文都算写）', lockAt > branchAt && backupAt > lockAt && writeAt > lockAt,
+  'lock@' + lockAt + ' backup@' + backupAt + ' write@' + writeAt);
 A('释放挂在 exit 钩子上（该分支多处 process.exit）',
-  /process\.on\('exit'[^)]*releaseRestoreLock|releaseRestoreLock\(\)/.test(src.slice(branchAt, writeAt + 4000)),
+  /process\.on\('exit'[^)]*releaseRestoreLock|releaseRestoreLock\(\)/.test(writeAt > branchAt ? src.slice(branchAt, writeAt) : ''),
   '找到 releaseRestoreLock 的 exit 挂载');
 A('--dry 在取锁之前就返回（预览不需要锁，别把只读调用堵住）',
   src.indexOf("if (dry) {", branchAt) < lockAt, 'dry 早退@' + src.indexOf('if (dry) {', branchAt));
 
 /* ---------- 造一个最小可恢复库 ---------- */
+const tempBase = path.resolve(os.tmpdir()), ownedTempDirs = new Map();
+function makeTempDir(prefix) {
+  const abs = path.resolve(fs.mkdtempSync(path.join(tempBase, prefix)));
+  ownedTempDirs.set(abs, prefix);
+  return abs;
+}
+function removeTempDir(dir) {
+  const abs = path.resolve(dir), prefix = ownedTempDirs.get(abs);
+  if (!prefix || path.dirname(abs) !== tempBase || !path.basename(abs).startsWith(prefix)) {
+    throw new Error('拒绝清理非本次临时目录：' + abs);
+  }
+  fs.rmSync(abs, { recursive: true, force: true });
+  ownedTempDirs.delete(abs);
+}
 function mkLib() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-snaplock-'));
+  const dir = makeTempDir('gn-snaplock-');
   fs.writeFileSync(path.join(dir, '_组卷台账.json'), JSON.stringify({ batches: [{ paperId: 'P1', status: '待批改' }], paperSeq: { '测试生': 1 } }, null, 1));
   /* 手工造一个"历史版本"：用 git 仓库太重，直接走 _备份-真源\ 来源分支（脚本支持的后备来源） */
   const bdir = path.join(dir, '_备份-真源');
@@ -86,6 +104,10 @@ async function runRestore(lib, scriptPath, extraEnv) {
 (async () => {
   console.log('\n== ② 动态：别人持锁时，--restore 必须等锁（不许上手写）==');
   const lib = mkLib();
+  const sentinelDir = makeTempDir('gn-snap-parent-sentinel-');
+  const sentinel = path.join(sentinelDir, 'parent-sentinel.txt');
+  const sentinelBytes = Buffer.from('合成父目录哨兵：清理兄弟夹具不得改动本文件。\n');
+  fs.writeFileSync(sentinel, sentinelBytes);
   const target = path.join(lib, '_组卷台账.json');
   const before = fs.readFileSync(target, 'utf8');
   const beforeSha = crypto.createHash('sha256').update(before).digest('hex');
@@ -101,7 +123,7 @@ async function runRestore(lib, scriptPath, extraEnv) {
       process.stdout.write('RELEASED\\n');
     })().catch(e => { console.error(String(e.message)); process.exit(1); });
   `;
-  const holderPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gn-holder-')), 'holder.mjs');
+  const holderPath = path.join(makeTempDir('gn-holder-'), 'holder.mjs');
   fs.writeFileSync(holderPath, holder, 'utf8');
   const hp = spawn(process.execPath, [holderPath, lib], { stdio: ['ignore', 'pipe', 'pipe'] });
   const holderClosed = new Promise(res => hp.on('close', c => res(c)));
@@ -136,7 +158,7 @@ async function runRestore(lib, scriptPath, extraEnv) {
     broken === src ? '替换点没匹配到 —— 用例与实现脱钩，必须修用例' : '已构造坏版本');
   if (broken !== src) {
     /* 坏版本必须在仓库结构里跑（它 import 兄弟模块）——放到临时目录并复制依赖 */
-    const badRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-badsnap-'));
+    const badRoot = makeTempDir('gn-badsnap-');
     const badTools = path.join(badRoot, 'src', 'tools');
     fs.mkdirSync(badTools, { recursive: true });
     for (const f of ['_安全写.mjs', '_库根.mjs']) fs.copyFileSync(path.join(ROOT, 'src', 'tools', f), path.join(badTools, f));
@@ -163,12 +185,16 @@ async function runRestore(lib, scriptPath, extraEnv) {
         : '没复现出来：' + JSON.stringify(String(r2.getOut()).slice(0, 200)));
     await holderClosed2;
     await r2.closed;
-    try { fs.rmSync(badRoot, { recursive: true, force: true }); } catch { }
-    try { fs.rmSync(path.dirname(lib2), { recursive: true, force: true }); } catch { }
+    removeTempDir(badRoot);
+    removeTempDir(lib2);
   }
 
-  try { fs.rmSync(path.dirname(lib), { recursive: true, force: true }); } catch { }
-  try { fs.rmSync(path.dirname(holderPath), { recursive: true, force: true }); } catch { }
+  removeTempDir(lib);
+  removeTempDir(path.dirname(holderPath));
+  A('清理后临时库父目录哨兵逐字节不变',
+    fs.existsSync(sentinel) && fs.readFileSync(sentinel).equals(sentinelBytes),
+    '仅删除明确登记的库、坏版本和持锁者目录，父目录中的兄弟哨兵保留');
+  removeTempDir(sentinelDir);
 
   console.log('\n──────────────────────────────');
   console.log(worst === 0 ? 'RESULT=PASS 断言=' + passed : 'RESULT=FAIL 断言=' + passed + ' 失败=' + worst);

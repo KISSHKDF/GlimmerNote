@@ -34,6 +34,7 @@ import { indexFiles as libIndexFiles, MAX_DEPTH_2 } from './_题库发现.mjs';
 import { TIMEOUT } from './_子进程超时.mjs';
 /* ★ 2026-11-14（异议桥）：卡上未裁决的红字异议 → 待办工作台派生条目（不落盘，随状态包走）。 */
 import { deriveConflictTodos } from './_异议桥.mjs';
+import { scanReviewQueue } from './_复核队列.mjs';
 
 const argv = process.argv.slice(2);
 /* ★ 2026-11-04（M1·实测）：参数解析改走**唯一实现** `_参数.mjs`。
@@ -381,6 +382,13 @@ if (fs.existsSync(ledgerFile)) {
 
 /* ══════════════ 5) 组装并写盘 ══════════════ */
 
+let reviewQueue = { items: [], summary: {} };
+try { reviewQueue = scanReviewQueue(ROOT); }
+catch (e) {
+  reviewQueue = { ok: false, items: [], summary: {} };
+  dataHealth.reviewQueue = '快录复核队列读取失败，请重试或检查任务记录';
+}
+
 const state = {
   version: 3,
   generatedAt: new Date().toISOString(),
@@ -391,6 +399,7 @@ const state = {
   figState: figState,
   dataHealth: dataHealth,
   admit: admitMap,
+  reviewQueue,
   _pendingSrc: {},
   _genBy: '生成状态.mjs',
 };

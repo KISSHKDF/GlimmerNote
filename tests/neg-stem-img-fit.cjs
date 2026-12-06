@@ -10,7 +10,6 @@ const path = require('path');
 const vm = require('vm');
 const { spawn } = require('child_process');
 const { pathToFileURL } = require('url');
-const { once } = require('events');
 const ROOT = E.REPO;
 const rd = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 
@@ -151,10 +150,13 @@ const MEASURE = `(() => {
 })()`;
 
 async function measure(edge, variants) {
+  const { killProcessTree } = await import(pathToFileURL(E.tool('_子进程超时.mjs')).href);
   const port = await E.freePort();
   const proc = spawn(edge, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--remote-debugging-port=' + port, '--user-data-dir=' + path.join(fixture, 'edge-profile'),
-    '--window-size=1100,1600', 'about:blank'], { stdio: 'ignore', windowsHide: true });
+    '--window-size=1100,1600', 'about:blank'], { stdio: 'ignore', windowsHide: true, detached: process.platform !== 'win32' });
+  /* 先订阅 close，避免关闭后才监听而错过事件；exit 不保证子进程句柄已释放。 */
+  const closed = new Promise(resolve => proc.once('close', () => resolve(true)));
   let launchError = null;
   proc.on('error', e => { launchError = e; });
   let cdp;
@@ -198,12 +200,16 @@ async function measure(edge, variants) {
     }
     return out;
   } finally {
-    if (cdp) { try { await cdp.send('Browser.close'); } catch { } cdp.close(); }
-    if (proc.exitCode === null) {
-      const exited = once(proc, 'exit');
-      proc.kill();
-      await Promise.race([exited, pause(3000)]);
+    if (cdp) cdp.close();
+    /* 在父进程仍在时按本轮 pid 关整棵树；先 Browser.close / 裸 kill 会漏掉持有 profile 的子进程。 */
+    if (proc.pid) {
+      const stopped = killProcessTree(proc.pid);
+      if (!stopped.killed) throw new Error('本轮 Edge 进程树关闭失败：' + stopped.note);
     }
+    let closeTimer;
+    const closeReceived = await Promise.race([closed, new Promise(resolve => { closeTimer = setTimeout(() => resolve(false), 5000); })]);
+    clearTimeout(closeTimer);
+    if (!closeReceived) throw new Error('本轮 Edge 进程树关闭后 5 秒内未收到 close');
   }
 }
 
@@ -241,8 +247,16 @@ async function measure(edge, variants) {
     'width=' + drawer.width.toFixed(2) + ' / over=' + drawer.over.toFixed(2));
 })().catch(e => {
   A('真实浏览器排版执行完成', false, e.stack || String(e));
-}).finally(() => {
-  E.cleanupTempDirs();
+}).finally(async () => {
+  /* Windows 进程退出后，profile 的文件句柄仍可能短暂占用。只重试本轮登记的 fixture，
+     真实删不掉仍由下方原清理断言判红；cleanupTempDirs 失败也会清登记，每轮须重新登记。 */
+  const deadline = Date.now() + 10000;
+  do {
+    E.registerTempDir(fixture);
+    E.cleanupTempDirs();
+    if (!fs.existsSync(fixture) || Date.now() >= deadline) break;
+    await pause(100);
+  } while (true);
   A('合成图片、排版页和浏览器配置目录已安全清理', !fs.existsSync(fixture));
   console.log('\nRESULT=' + (fail === 0 ? 'PASS' : 'FAIL') + ' 断言=' + (pass + fail) + ' 失败=' + fail);
   process.exitCode = fail === 0 ? 0 : 1;

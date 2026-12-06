@@ -49,6 +49,7 @@ import { isInContract, isRetiredSource, isOfficialSource } from './_来源.mjs';
 /* ★ 2026-11-13（批次 4 / 相似度判重）：录入时提示"库里可能已经有这道题了"（只提示，不拦）。 */
 import { findSimilar } from './_相似度.mjs';
 import { indexFiles } from './_题库发现.mjs';
+import { spawnSyncWithTimeout, TIMEOUT } from './_子进程超时.mjs';
 
 /* ───────────────── 参数 ───────────────── */
 const { action: _cmd, opt, positional } = parseArgs(process.argv.slice(2), {
@@ -106,6 +107,16 @@ const inkUnclear = c => String((c && c.inkAttribution) || '').trim() === '未确
 
 const dstr = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const today = () => dstr();
+/** 只排除配方规定的精确哨兵，其余 skipped 都是需要回看的真实条目。 */
+const hasPageUnknowns = skipped => !Array.isArray(skipped) || skipped.some(s => !s || s.what !== '全页' || s.reason !== '全部清晰可判，无跳过项');
+function pageReviewNeeded(task, result) {
+  if (!task || task.ingestMode !== 'quick') return false;
+  const s = result && result.pageSummary;
+  const fullRight = !!s && Number.isInteger(s.totalQuestions) && s.totalQuestions > 0 &&
+    Number.isInteger(s.judgedRight) && s.judgedRight === s.totalQuestions;
+  const hasCards = !!(result && Array.isArray(result.cards) && result.cards.length);
+  return hasPageUnknowns(result && result.skipped) || (!hasCards && !fullRight);
+}
 
 function fail(msg, code = 1) {
   console.error('✖ ' + msg);
@@ -1084,6 +1095,98 @@ function cmdFix() {
   }
 }
 
+/** 只重试入库后的登记/检查，不重建卡。调用方已持有库锁，子工具沿用同一 token。 */
+function finishLanding(task, digest, student, subject, made, figs, answers, { retry = false } = {}) {
+  const root = ROOT(), taskId = task.taskId, ids = made.map(m => m.id);
+  const gates = [];
+  const runGate = (label, script, args) => {
+    const r = spawnSyncWithTimeout(process.execPath, [toolPath(script), ...args], {
+      encoding: 'utf8', maxBuffer: 64e6, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CTB_DATA: root },
+    }, TIMEOUT.GATE);
+    const gate = { label, ok: r.status === 0 && !r.error && !r.timedOut, code: r.status == null ? 1 : r.status,
+      out: (String(r.stdout || '') + String(r.stderr || '') + (r.reason || '')).trim() };
+    gates.push(gate);
+    return gate;
+  };
+  if (answers.length) {
+    const f = procPath('录题入库-作答-' + taskId + '.json');
+    writeJsonAtomic(f, answers, { newline: true });
+    runGate('作答契约门禁', '_作答门禁.mjs', ['批量', '--file', f]);
+  }
+  if (figs.length) {
+    const f = procPath('录题入库-配图-' + taskId + '.json');
+    writeJsonAtomic(f, figs, { newline: true });
+    runGate('配图门禁', '_配图门禁.mjs', ['批量', '--file', f]);
+  }
+  /* 快录与幂等恢复都核验当前卡，不能把「批量登记 exit 0」误当成契约已经通过。
+     清单是全库只读结果，判定只取本任务卡；别的批次欠账不妨碍本批恢复。 */
+  if (retry || task.ingestMode === 'quick') {
+    for (const [label, tool] of [['作答契约核验', '_作答门禁.mjs'], ['配图核验', '_配图门禁.mjs']]) {
+      const g = runGate(label, tool, ['清单', '--json']);
+      if (!g.ok) continue;
+      try {
+        const map = JSON.parse(g.out);
+        const bad = ids.filter(id => !map[student + '|' + id] || map[student + '|' + id].ok !== true);
+        if (bad.length) { g.ok = false; g.code = 1; g.out = bad.map(id => id + '：' + JSON.stringify(map[student + '|' + id] || '未命中')).join('；'); }
+      } catch (e) { g.ok = false; g.code = 1; g.out = '门禁清单解析失败：' + String(e && e.message || e); }
+    }
+  }
+  if (made.some(m => m.cropped)) runGate('原卷溯源台账', '_原卷台账.mjs', ['生成']);
+  const clean = runGate('盲解清稿', '_盲解复核.mjs', ['清稿', '--student', student, '--ids', ids.join(',')]);
+  const blindNote = clean.ok ? '已生成盲解清稿（_盲解\\…）；尚未执行双路盲解' : '盲解清稿生成失败：' + clean.out;
+  const bad = gates.filter(g => !g.ok);
+  /* 门禁结果与复核租约是不同事实；锁内重读只改 landingChecks，保留 review 的所有字段。 */
+  const latest = loadTask(taskId);
+  if (latest.why) throw new Error(latest.why);
+  if (latest.task.landedDigest !== digest) throw new Error('门禁期间任务入库摘要变化，拒绝写检查收据');
+  latest.task.landingChecks = { digest, checkedAt: new Date().toISOString(), ok: bad.length === 0,
+    gates: gates.map(g => ({ label: g.label, ok: g.ok, code: g.code, note: g.ok ? '' : g.out.slice(0, 1000) })) };
+  writeJsonAtomic(taskFile(taskId), latest.task, { indent: 1 });
+  const quick = task.ingestMode === 'quick';
+  const out = { ok: bad.length === 0, landed: true, taskId, student, subject, cards: ids,
+    dirs: made.map(m => m.dir), cropped: made.filter(m => m.cropped).map(m => m.id), idempotent: retry,
+    gates: latest.task.landingChecks.gates, blind: blindNote, ingestMode: quick ? 'quick' : 'immediate',
+    reviewPending: quick, reviewNote: quick ? '初判已收录，未深入双路复核；未通过准入前禁止组卷' : '' };
+  if (JSON_OUT) { process.stdout.write(JSON.stringify(out) + '\n'); return bad.length ? 1 : 0; }
+  console.log('✔ ' + (retry ? '已入库过（幂等重试门禁）' : '已入库 ' + made.length + ' 张卡') + '（' + student + ' · ' + subject + '）：' + ids.join('、'));
+  for (const g of gates) console.log('  ' + (g.ok ? '✔' : '✖') + ' ' + g.label + (g.ok ? '' : '（退出码 ' + g.code + '）'));
+  console.log('  · ' + blindNote);
+  if (quick) console.log('  · ' + out.reviewNote + '；持久复核队列按任务记录恢复。');
+  if (bad.length) {
+    console.error('⚠ 有 ' + bad.length + ' 道门禁没过（卡已入库，内容在；同一份回传重跑只重试门禁，不重复建卡）：');
+    for (const g of bad) console.error(g.label + '：' + g.out.slice(0, 800));
+  }
+  return bad.length ? 1 : 0;
+}
+
+function retryLanding(task, digest, student, subject, target) {
+  const owner = target.owner === 'multi' ? target.subjNode.items : target.idx.items;
+  const ids = task.landedCardIds;
+  const figs = [], answers = [], made = [];
+  let ledger = { cards: {} };
+  const figLedger = path.join(ROOT(), '_配图台账.json');
+  if (fs.existsSync(figLedger)) ledger = readJsonStrict(figLedger, { shape: j => j && j.cards && typeof j.cards === 'object', what: 'cards 对象' });
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i], it = owner.find(x => x && x.id === id), c = (task.cards || [])[i] || {};
+    if (!it) throw new Error('已入库卡不在索引中，拒绝重复建卡：' + id + '（请核对撤卡/迁移记录）');
+    const abs = path.join(target.dirAbs, it.dir || id);
+    if (!isFile(path.join(abs, '题干.html'))) throw new Error('已入库卡缺题干，拒绝按回传覆盖人工修改：' + id);
+    made.push({ id, dir: it.dir || id, cropped: isFile(path.join(abs, '_裁图记录.json')) });
+    /* 只补缺失登记，绝不拿旧回传覆盖人后来修订的答案契约或配图声明。 */
+    if ((!it.answerMode || !Array.isArray(it.answerSlots)) && c.answerMode) {
+      answers.push({ card: student + '|' + id, mode: c.answerMode, slots: Array.isArray(c.answerSlots) ? c.answerSlots : [], scope: c.answerScope || 'full' });
+    }
+    if (!ledger.cards[student + '|' + id]) {
+      const html = fs.readFileSync(path.join(abs, '题干.html'), 'utf8');
+      const svg = /<svg[\s>]/i.test(html), jpg = isFile(path.join(abs, '题图.jpg'));
+      figs.push({ card: student + '|' + id, need: !!c.hasFigure && (svg || jpg), kind: svg ? 'svg' : jpg ? 'jpg' : 'none',
+        ref: svg ? '题干.html 内联 SVG' : jpg ? '题图.jpg' : '', note: c.hasFigure && !svg && !jpg ? '题干声明有图但资产未落地，需补图' : '', by: '录题入库恢复:' + task.taskId, date: today() });
+    }
+  }
+  if (DRY) { console.log('--dry：已入库过（幂等）；仅报告待复查卡号，不写门禁或任务记录：' + ids.join('、')); return 0; }
+  return finishLanding(task, digest, student, subject, made, figs, answers, { retry: true });
+}
+
 /* ───────────────── 主流程：入库 ───────────────── */
 function cmdLand() {
   const taskId = positional[0] || val('task', '');
@@ -1141,14 +1244,14 @@ function cmdLand() {
   if (!cards.length) {
     const hasEvidence = (result && (result.pageSummary || (Array.isArray(result.skipped) && result.skipped.length)));
     if (!hasEvidence) return fail('回传内容里没有 cards，也没有 pageSummary/skipped——既不是"整页无错题"也无法判空（拒绝登记）', 1);
-    /* ★ 2026-11-19（零选择 / ingest-auto）：配方合一后 0 卡就是「独立判卷判为全对」的合法闭环。
-       auto 口径下 0 卡**不再提示换配方**（没有别的配方可换）；追责口径改成
-       「卷面有红笔却 0 卡 ⇒ AI 必须把红笔标的每道题为什么没收写进 skipped」——
-       老的 ingest-page 任务重放时，旧提示仍有意义（那时确实存在"换配方"这条路），照旧给。 */
+    const needsPageReview = pageReviewNeeded(task, result);
+    const summary = result.pageSummary || null, skipped = Array.isArray(result.skipped) ? result.skipped : [];
+    const zeroLabel = needsPageReview ? '本页未收录错题（0 卡），仍有题待确认/待补判' : '整页无错题（0 卡）';
+    const zeroResult = { ok: true, taskId, landed: 0, zeroPage: true, needsPageReview, pageSummary: summary, skipped };
     const zeroHint = (task.recipe && task.recipe.id) === 'ingest-page'
       ? '  ⚠ 本页按「红笔口径」判为无错题。若这张卷子**本来就没有红笔批改**，' +
         '请改用「自动口径」重新生成任务单——新版本只有 ingest-auto 一个配方，AI 独立判错、判错即收。'
-      : '  ℹ 本页按自动口径（ingest-auto）判为全对。若卷面上有红笔批改，请核对回传的 skipped：' +
+      : (needsPageReview ? '  ℹ 本页没有已确认收录的错题，不能据此宣称全对；待补判内容已保存在任务记录。' : '  ℹ 本页按自动口径（ingest-auto）判为全对。') + '若卷面上有红笔批改，请核对回传的 skipped：' +
         'AI 必须把「红笔标的每道题为什么没收」逐条写清——没写就是漏判，请让它重判这一页。';
     const digest0 = sha256(JSON.stringify({ pageSummary: result.pageSummary || null, skipped: result.skipped || [] }) + '\0' + taskId);
     const root = ROOT();
@@ -1159,6 +1262,9 @@ function cmdLand() {
       const latest = loadTask(taskId);
       if (latest.why) return fail(latest.why, 2);
       const fresh = latest.task;
+      if (Array.isArray(fresh.landedCardIds) && fresh.landedCardIds.length) {
+        return fail('任务已入库卡 ' + fresh.landedCardIds.join('、') + '，不能用 0 卡回传覆盖；请通过改卡/撤卡处理或另建任务', 1);
+      }
       if (!fresh.confirmedAt) return fail('取锁后任务确认已失效，拒绝登记', 1);
       if (fresh.student && fresh.student !== student) return fail('学生与任务不匹配，拒绝登记', 3);
       const subj = subject || fresh.subject;
@@ -1169,32 +1275,34 @@ function cmdLand() {
       if (!src || !sha || sha256(fs.readFileSync(src)).toLowerCase() !== String(sha).toLowerCase()) return fail('原图不存在或 sha 指纹不匹配，拒绝登记 0 卡闭环', 3);
       if (String(sha).toLowerCase() !== String(task.image && task.image.sha256 || '').toLowerCase()) return fail('取锁期间任务原图已变，拒绝登记', 3);
       if (DRY) {
-        console.log('--dry：整页无错题（0 卡）校验通过；未写任务记录，也未标记已处理');
-        if (JSON_OUT) process.stdout.write(JSON.stringify({ ok: true, taskId, landed: 0, zeroPage: true, dry: true }) + '\n');
+        if (JSON_OUT) process.stdout.write(JSON.stringify({ ...zeroResult, dry: true }) + '\n');
+        else console.log('--dry：' + zeroLabel + '；未写任务记录，也未标记已处理');
         return 0;
       }
-      if (fresh.landedDigest === digest0) {
-        console.log('已登记过（幂等）：整页无错题（0 卡）——' + taskId);
-        if (zeroHint) console.log(zeroHint);
-        if (JSON_OUT) process.stdout.write(JSON.stringify({ ok: true, taskId, landed: 0, zeroPage: true, idempotent: true }) + '\n');
+      if (fresh.landedDigest === digest0 && fresh.needsPageReview === needsPageReview && fresh.pageSummary !== undefined && Array.isArray(fresh.skipped)) {
+        if (JSON_OUT) process.stdout.write(JSON.stringify({ ...zeroResult, idempotent: true }) + '\n');
+        else { console.log('已登记过（幂等）：' + zeroLabel + '——' + taskId); if (zeroHint) console.log(zeroHint); }
         return 0;
       }
       tx = openTransaction(root, { label: '_录题入库 0卡 ' + taskId });
-      fresh.landedZeroAt = today(); fresh.landedDigest = digest0;
+      fresh.landedZeroAt = today(); fresh.landedAtIso = new Date().toISOString(); fresh.landedDigest = digest0;
+      fresh.student = student; fresh.subject = subj;
+      fresh.cards = []; fresh.landedCardIds = [];
+      fresh.pageSummary = summary; fresh.skipped = skipped; fresh.needsPageReview = needsPageReview;
       tx.writeJson(taskFile(taskId), fresh, { indent: 1 });
       tx.commit(); tx = null;
     } catch (e) {
       if (tx) tx.rollback();
       throw e;
     } finally { release(); }
-    console.log('✔ 已登记：整页无错题（0 卡）——' + taskId);
+    if (JSON_OUT) { process.stdout.write(JSON.stringify({ ...zeroResult, hint: zeroHint || null }) + '\n'); return 0; }
+    console.log('✔ 已登记：' + zeroLabel + '——' + taskId);
     /* ★ 2026-11-19：这句话以前是**假的** —— 收件箱的"已处理"判据只看 `_原卷台账.json`，
        而 0 卡页天生没有卡、永远进不了台账 ⇒ 实测 26 条 0 卡任务里 24 张至今挂在待处理清单。
        现在 `_配方.mjs` 的 `inboxZeroCardSet()` 会读 `_录题\t-*.json` 的 `landedZeroAt`，
        这句话才成立（回归见 `tests\neg-inbox-zero-card.cjs`）。 */
-    console.log('  （校验与人工/代理确认都已过；这张照片的闭环到此完成，收件箱按任务记录判"已处理"）');
+    console.log(needsPageReview ? '  （初判结果已保存，待补判；不能对不存在的卡登记双路通过）' : '  （校验与人工/代理确认都已过；收件箱按任务记录判"已处理"）');
     if (zeroHint) console.log(zeroHint);
-    if (JSON_OUT) { process.stdout.write(JSON.stringify({ ok: true, taskId, landed: 0, zeroPage: true, hint: zeroHint || null }) + '\n'); return 0; }
     return 0;
   }
 
@@ -1426,12 +1534,6 @@ function cmdLand() {
     teacherAnswer: c.teacherAnswer,   // ★ 2026-11-05（PR #13 复审 ③）：改了老师红笔重提，必须被当成新内容，不许幂等跳过
     inkAttribution: c.inkAttribution,   // ★ 2026-11-07（红字归属）：改了归属重提，同样是新内容
   }))));
-  if (task.landedDigest && task.landedDigest === digest && Array.isArray(task.landedCardIds) && task.landedCardIds.length) {
-    console.log('✔ 已入库过（幂等跳过）——任务 ' + taskId + ' 的这批内容已经进库：' + task.landedCardIds.join('、'));
-    console.log('  重复提交不会造出第二张一样的卡（同一道题被算两次是复习池里最坏的一种错）。');
-    return 0;
-  }
-
   let srcImg = imageAbs(task);
   /* ★★ 2026-12-03（原图落库闸 · 真实事故倒推）：**找不到原图 ⇒ 拒绝入库**，不再是"警告后照入"。
      事故原形（2026-10-12 某批作业）：建卡只把**裁好的单题图**写进卡目录，整页原件留在
@@ -1470,9 +1572,19 @@ function cmdLand() {
     if (task.student && task.student !== student) throw new Error('学生与任务不匹配，拒绝入库');
     if (task.subject && task.subject !== subj) throw new Error('学科与任务不匹配，拒绝入库');
     if (task.landedDigest === digest && Array.isArray(task.landedCardIds) && task.landedCardIds.length) {
-      console.log('✔ 已入库过（锁内幂等跳过）——' + task.landedCardIds.join('、'));
-      if (JSON_OUT) process.stdout.write(JSON.stringify({ ok: true, taskId, student, subject: subj, cards: task.landedCardIds, idempotent: true }) + '\n');
-      return 0;
+      const latestTarget = findTarget(student, subj);
+      if (latestTarget.why) throw new Error(latestTarget.why);
+      // 卡片幂等与整页补判是两份事实；只更新页级输入，不新建卡，也不覆盖人工改卡或复核回执。
+      // 队列的输入版本包含这些字段，因此在途旧租约不能用补判前的结果提交。
+      const page = { pageSummary: result.pageSummary || null,
+        skipped: Array.isArray(result.skipped) ? result.skipped : [], needsPageReview: pageReviewNeeded(task, result) };
+      if (!DRY && Object.keys(page).some(key => JSON.stringify(task[key]) !== JSON.stringify(page[key]))) {
+        srcImg = imageAbs(task);
+        if (!srcImg || sha256(fs.readFileSync(srcImg)).toLowerCase() !== String(imgSha).toLowerCase()) throw new Error('原图不存在或 sha 指纹不匹配，拒绝补判');
+        Object.assign(task, page);
+        writeJsonAtomic(taskFile(taskId), task, { indent: 1 });
+      }
+      return retryLanding(task, digest, student, subj, latestTarget);
     }
     srcImg = imageAbs(task);
     if (!srcImg || sha256(fs.readFileSync(srcImg)).toLowerCase() !== String(imgSha).toLowerCase()) throw new Error('原图不存在或 sha 指纹不匹配，拒绝入库');
@@ -1532,6 +1644,9 @@ function cmdLand() {
           tx.writeBytes(whAbs, fs.readFileSync(srcImg));
           console.log("  · 原图已落工作家：" + whRel);
         } else {
+          if (!isFile(whAbs) || sha256(fs.readFileSync(whAbs)).toLowerCase() !== String(imgSha).toLowerCase()) {
+            throw new Error('工作家已有同名原图但内容不同，拒绝覆盖或引用：' + whRel + '；请保留两份原件并重新命名后新建任务');
+          }
           console.log("  · 原图在工作家已就位（不重复落）：" + whRel);
         }
         /* 保全家：同一份字节进 `_原图\`（内容寻址）。走官方工具，
@@ -1727,8 +1842,16 @@ function cmdLand() {
 
     /* 把回传的 cards 写回任务记录（让"确认"确认的是真东西） */
     const tj = JSON.parse(fs.readFileSync(taskFile(taskId), 'utf8'));
+    tj.image = { ...task.image };          // 原图已落工作家，任务路径随同事务持久化
+    tj.student = student;
+    tj.subject = subj;
     tj.cards = cards;
+    tj.pageSummary = result.pageSummary || null;
+    tj.skipped = Array.isArray(result.skipped) ? result.skipped : [];
+    tj.needsPageReview = pageReviewNeeded(task, result);
+    delete tj.landedZeroAt;
     tj.landedAt = today();
+    tj.landedAtIso = new Date().toISOString();
     tj.landedCardIds = made.map(m => m.id);
     tj.landedDigest = digest;              /* 幂等锚：同一份内容重跑 ⇒ 同一个摘要 ⇒ 跳过 */
     tx.writeJson(taskFile(taskId), tj, { indent: 1 });
@@ -1746,74 +1869,7 @@ function cmdLand() {
     tx.commit();
     tx = null;
 
-    /* 门禁声明文件（放过程目录，不落库根 —— 过程文件规范 §三）
-       ★ 2026-11-05（复核 P2-7）：改走 `_过程目录.mjs` 的唯一实现。修前自己拼
-       `LOCALAPPDATA || ''` ⇒ 变量缺失时是**相对路径**，会在当前工作目录（可能就是库根）下建目录。 */
-    const figFile = procPath('录题入库-配图-' + taskId + '.json');
-    const ansFile = procPath('录题入库-作答-' + taskId + '.json');
-    writeJsonAtomic(figFile, figs, { newline: true });
-    if (answers.length) writeJsonAtomic(ansFile, answers, { newline: true });
-
-    /* ⑩ 当场跑门禁（不留"事后手跑"的欠账）
-     * ⚠ ★ 2026-11-05 修一个**真 bug**：配图登记原来也走 `_作答门禁.mjs 批量` ——
-     *   把**配图声明文件**喂给了**作答门禁**。于是：
-     *     · 配图台账根本没人写（入库路径下新卡的配图登记全部丢失）；
-     *     · 作答门禁却收到一份形状不对的文件（它只认 {card,mode,slots}）。
-     *   实测：临时库上入库后 `_配图台账.json` 里查无此卡；而「改卡」路径是直接写台账的
-     *   ⇒ 两条路径行为不一致，真库上看着"没问题"（因为那几张是改卡写的）。
-     *   现在各走各的门禁：作答声明 → `_作答门禁.mjs 批量`，配图声明 → `_配图门禁.mjs 批量`。 */
-    const gates = [];
-    const runGate = (label, script, args) => {
-      try {
-        const r = execFileSync('node', [toolPath(script), ...args], { encoding: 'utf8', stdio: 'pipe', env: { ...process.env, CTB_DATA: root } });
-        gates.push({ label, ok: true, out: String(r || '').trim() });
-      } catch (e) {
-        const msg = String((e && e.stdout) || '') + String((e && e.stderr) || '');
-        gates.push({ label, ok: false, out: msg.trim(), code: e && e.status });
-      }
-    };
-    if (answers.length) {
-      runGate('作答契约门禁', '_作答门禁.mjs', ['批量', '--file', ansFile]);
-    }
-    runGate('配图门禁', '_配图门禁.mjs', ['批量', '--file', figFile]);
-    /* 原卷溯源：只对**有裁图**的卡跑（有裁图的卡才有 sidecar） */
-    if (made.some(m => m.cropped)) {
-      try {
-        execFileSync('node', [toolPath('_原卷台账.mjs'), '生成'], { encoding: 'utf8', stdio: 'pipe', env: { ...process.env, CTB_DATA: root } });
-        gates.push({ label: '原卷溯源台账', ok: true, out: '已从 _裁图记录.json 折入' });
-      } catch (e) {
-        gates.push({ label: '原卷溯源台账', ok: false, out: String((e && e.stdout) || '') + String((e && e.stderr) || ''), code: e && e.status });
-      }
-    }
-
-    /* ⑪ 盲解清稿：落一份**只有题干**的清稿，供无上下文解题者盲解（入库即"未盲解"是事实，
-     *      但清稿必须当场备好，否则这道题永远欠着一笔账） */
-    let blindNote = '';
-    try {
-      execFileSync('node', [toolPath('_盲解复核.mjs'), '清稿', '--student', student, '--ids', made.map(m => m.id).join(',')], { encoding: 'utf8', stdio: 'pipe', env: { ...process.env, CTB_DATA: root } });
-      blindNote = '已生成盲解清稿（_盲解\\…）——请让无上下文解题者盲解后跑 `_盲解复核.mjs 批量` 录入结论';
-    } catch (e) {
-      blindNote = '盲解清稿生成失败：' + String((e && e.stdout) || '') + String((e && e.stderr) || '');
-    }
-
-    const bad = gates.filter(g => !g.ok);
-    const out = {
-      ok: bad.length === 0, landed: true, taskId, student, subject: subj, cards: made.map(m => m.id),
-      dirs: made.map(m => m.dir), cropped: made.filter(m => m.cropped).map(m => m.id),
-      gates: gates.map(g => ({ label: g.label, ok: g.ok, code: g.code || 0 })),
-      blind: blindNote,
-    };
-    if (JSON_OUT) { process.stdout.write(JSON.stringify(out) + '\n'); return bad.length ? 1 : 0; }
-    console.log('✔ 已入库 ' + made.length + ' 张卡（' + student + ' · ' + subj + '）：' + made.map(m => m.id).join('、'));
-    console.log('  卡目录：' + path.relative(root, tgt.dirAbs));
-    for (const g of gates) console.log('  ' + (g.ok ? '✔' : '✖') + ' ' + g.label + (g.ok ? '' : '（退出码 ' + g.code + '）'));
-    if (blindNote) console.log('  · ' + blindNote);
-    if (bad.length) {
-      console.error('⚠ 有 ' + bad.length + ' 道门禁没过（卡已入库，内容在；请按门禁输出补齐）：');
-      for (const g of bad) console.error('--- ' + g.label + ' ---' + String(g.out).slice(0, 800));
-      return 1;
-    }
-    return 0;
+    return finishLanding(tj, digest, student, subj, made, figs, answers);
   } catch (e) {
     if (tx) {
       const r = tx.rollback();

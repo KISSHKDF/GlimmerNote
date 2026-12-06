@@ -74,7 +74,7 @@ const { action: _cmd, opt } = parseArgs(argv, {
     ...COMMON_VALUE_FLAGS,
     // 本工具专属的带值 flag（**布尔开关不要列进来**：json/task/all 是开关）
     'recipe', 'recipe-ver', 'fingerprint', 'subject', 'textbook', 'image', 'sha',
-    'in', 'out', 'cards', 'contract-digest', 'packs', 'student',
+    'in', 'out', 'cards', 'contract-digest', 'packs', 'student', 'ingest-mode',
   ],
 });
 /* 缺省命令 = 空（与改前 `argv[0] || ''` 同口径）。 */
@@ -1310,6 +1310,10 @@ async function cmdList() {
 
 async function cmdCompose() {
   const id = valOf('recipe', '') || 'ingest-auto';
+  const ingestMode = valOf('ingest-mode', 'quick');
+  if (!['quick', 'immediate'].includes(ingestMode) || opt['ingest-mode'] === true) {
+    console.error('--ingest-mode 只接受 quick 或 immediate'); return 2;
+  }
   if (!id) { console.error('用法：组装 [--recipe <id>] --subject <学科> [--image <路径>] [--out <文件>] [--card <包id>/<卡id>@<版本>]… [--card-conflict deny|first|all] [--packs <经验包根>]（缺 --recipe 时默认 ingest-auto：用户只放照片，AI 看图自判形态与口径）'); return 2; }
   const img = valOf('image', '');
   const out = valOf('out', '');
@@ -1593,9 +1597,16 @@ async function cmdCompose() {
     }
     head.push('| 学生化名 | ' + (student || '（未指定——第 6 步入库前必须向用户要一次）') + ' |');
     head.push('| 学科 | ' + (subject || '（未指定）') + ' |');
+    head.push('| 录题模式 | ' + ingestMode + (ingestMode === 'quick' ? '（快录：先初判入库，深入复核后移）' : '（立即完成双路复核）') + ' |');
     head.push('');
     head.push('');
-    head.push('> 用户已经收工。把本单**从头做完**（包括第 7 步盲解），产出一份简短汇总报告，不要中途把活交回给人。');
+    if (ingestMode === 'quick') {
+      head.push('> 本单是 **quick 快录**：完成第 1～6 步后立即报告「初判已收录，未深入双路复核」，继续下一张照片。');
+      head.push('> 第 7、8 步由持久复核队列后续执行，**本轮不启动双路盲解或无限追查异议**。不把初判说成最终正确答案；题库可见但未通过准入前不能组卷。');
+      head.push('> 程序不带模型或视觉推理能力。快录仅调整工序顺序，不保证任何照片十几秒完成；本机没有能看图的 AGENT 时如实报告能力不足。');
+    } else {
+      head.push('> 用户已经收工。把本单**从头做完**（包括第 7 步盲解），产出一份简短汇总报告，不要中途把活交回给人。');
+    }
     head.push('> 每一步都有现成工具；**不许手改任何 JSON**（索引/台账/待确认/任务记录全部走工具通道，否则门禁对不上账）。');
     head.push('');
     head.push('### 0. 环境');
@@ -1621,6 +1632,11 @@ async function cmdCompose() {
     head.push('### 2. 转录 + 判卷');
     head.push('');
     head.push('按本单「二、任务指令」里的配方正文转录与判卷（逐字照抄/看不清就标/先上网比对题库再独立判卷）。');
+    if (ingestMode === 'quick') {
+      head.push('先整页一次通读，立即给本页逐题「初判对 / 初判错 / 无法判断」的简短进度，再只为初判错的题补齐完整 cards 和关键判据；正确题不写详细解析，不逐题新开会话。');
+      head.push('快录仍须逐题判卷并保留判据；脱敏搜题每题至多一次，未命中就按独立解法处理，工具不可用/超时/未查到须如实记录，不许伪造检索或把没查写成官方答案。');
+      head.push('详细检索、复杂异议留给后续复核；来不及裁定时保留 notes / 未能确认或 skipped，不能为了快录把红笔抄成答案，也不能把判不准写成判对。');
+    }
     head.push('判不准、看不清的题放进 `skipped` 并写明原因——宁可少录，不可造错。');
     /* ★ 2026-11-18（独立判卷口径 / 0 卡短路）：本页没有题进 `cards` 是**合法结果，不是失败**
        （独立判卷口径下全判对、红笔口径下红笔没标出错题，都会这样）。以前没有明说，AGENT 只能
@@ -1638,9 +1654,11 @@ async function cmdCompose() {
        ingest-auto 的收录口径只有一条：独立判卷判错即收。
        0 卡=真·全对（合法闭环），但**有红笔的 0 卡**必须在 skipped 里逐条交代红笔标的题
        为什么没收——把矛盾摆在台面上，不许静默吞掉批改信号（防 2026-11-17 那 6 页 0 卡的漏判）。 */
-    head.push('**★ 若本页 `cards` 为空（判卷后全对）**：');
+    head.push('**★ 若本页 `cards` 为空**：');
     head.push('这是**合法结果，不是失败**。不必逐题转录，直接进第 3 步回传（`cards: []` + **有内容的 `skipped`** + 在场的 `pageSummary`）；');
-    head.push('第 6 步入库会把它登记为「整页无错题（0 卡）」并正常闭环。此时**第 7 步盲解与第 8 步异议不适用**，');
+    head.push('0 卡只表示没有已收录错题，不代表全对。只有 `judgedRight === totalQuestions` 且没有真实跳过项才可声明全对；');
+    head.push('有未知项或缺少全对计数时，第 6 步登记「本页未收录错题，仍有题待确认/待补判」，保留 pageSummary/skipped 并交后续复判原图。');
+    head.push('**第 7 步盲解与第 8 步卡片异议不适用**：没有卡就不能登记双路通过；待补判页也不能声称已复核全页。');
     head.push('在报告里如实写「不适用（0 卡）」即可——**不许伪造任何 lane1/lane2 盲解结果或异议记录**。');
     head.push('');
     head.push('⚠ **但若这一页上有红色批改而 `cards` 为空**：`skipped` 必须逐条交代红笔标的每道题为什么没收');
@@ -1677,8 +1695,13 @@ async function cmdCompose() {
     head.push('');
     head.push('重复跑同一份内容会幂等跳过（exit 0"已入库过"）；失败按具体原因修回传内容后重跑。');
     head.push('入库当场跑作答契约/配图/原卷溯源/盲解清稿四道门禁，并自动备好盲解清稿。');
+    if (ingestMode === 'quick') {
+      head.push('入库成功后，任务的 landedCardIds/landedDigest 是持久复核队列的来源；无需手改 JSON 或另记一份待办。');
+      head.push('每页入库后立即回报卡号、结构门禁结果和「未深入双路复核，禁止组卷」，不等全部照片，再继续下一张；门禁未过也要明确「卡已收录但待修复」，不以重建卡的方式重试。');
+      head.push('下面第 7、8 步只供**后续领取复核任务的独立作业**执行，不是本轮前台工序。');
+    }
     head.push('');
-    head.push('### 7. 双路盲解（入库后必做；能开独立子会话才做得了这一步）');
+    head.push(ingestMode === 'quick' ? '### 7. 双路盲解（延后复核工序；本轮快录到第 6 步结束）' : '### 7. 双路盲解（入库后必做；能开独立子会话才做得了这一步）');
     head.push('');
     head.push('每道新卡派**两个互不通气的独立解题会话**各做一遍（图形题每路仍是文字层+图形层两层），');
     head.push('**绝不按题号分半**——分半只会各登记一路，合成恒"待双路"。逐题回填：');
@@ -1692,7 +1715,7 @@ async function cmdCompose() {
     head.push('否则盲解指纹失效）、录入答案错就改答案，改完**两路重新盲解**。开不了两个独立子会话 ⇒ 只录 lane1 并如实');
     head.push('说明（状态=待双路，程序会拦组卷）——**不许**假装跑了两路。');
     head.push('');
-    head.push('### 8. 异议处置与收尾');
+    head.push(ingestMode === 'quick' ? '### 8. 异议处置与收尾（后续复核；前台只保留疑点并报告）' : '### 8. 异议处置与收尾');
     head.push('');
     head.push('- 红字异议（红字与采用答案不一致）：有官方答案背书 ⇒ `"_标记复习.mjs" 异议裁决 --as 官方答案`；');
     head.push('  红字只作参考 ⇒ `--as 红字参考`；裁决不了 ⇒ 如实留待办，**不许静默放过**。');
@@ -1744,6 +1767,7 @@ async function cmdCompose() {
       taskId,
       recipe: { id, version: c.meta.version, fingerprint: c.hash },
       subject,
+      ingestMode,
       student: student || null,
       image: { sha256: imgSha || null, rel: valOf('image', '') || null },
       cards: cards.map((card) => ({ packId: card.packId, cardId: card.cardId, version: card.version, sha256: card.sha256 })),
@@ -1923,7 +1947,7 @@ function main() {
           '  node src\\tools\\_配方.mjs 清单 [--packs <经验包根>]',
           '  node src\\tools\\_配方.mjs 收件箱 [--json]',
           '  node src\\tools\\_配方.mjs 找图 --sha <内容指纹或前12位> [--json]   （照片改名后按指纹找回那一张）',
-          '  node src\\tools\\_配方.mjs 组装 --recipe <id> --subject <学科> --image <原图路径> [--out <任务.md>] [--textbook <版本>]',
+          '  node src\\tools\\_配方.mjs 组装 --recipe <id> --subject <学科> --image <原图路径> [--out <任务.md>] [--textbook <版本>] [--task] [--ingest-mode quick|immediate]',
           '                              [--card <包id>/<卡id>@<版本>]… [--card-conflict deny|first|all] [--packs <经验包根>]',
           '  node src\\tools\\_配方.mjs 校验 --in <cards.json> [--recipe <id>] [--json]',
           '  node src\\tools\\_配方.mjs 自检 --recipe <id> --in <cards.json> [--json]',

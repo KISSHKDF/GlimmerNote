@@ -56,6 +56,7 @@ import { normInk } from './_红字冲突.mjs';
 import { isRealInkConflict } from './_红字冲突.mjs';
 /* ★ 2026-11-13（批次 4 / 后接 Elo）：难度在线估计（零副作用纯函数）。 */
 import { applyElo } from './_难度.mjs';
+import { reviewAdmissionBlocks } from './_复核队列.mjs';
 
 /* ══════════════════════════════════════════════════════════════════════════
    ★ 2026-11-14（方案批次 4-1，调研 Top10-2 Anki revlog）：**追加式复习日志**。
@@ -138,7 +139,7 @@ const argv = process.argv.slice(2);
 /* ★ 2026-11-05（合并评审 P2-2）：本工具管组卷门禁，进严格模式 —— 拼错的 flag（如 --dryy）当场报错，
    不再静默丢弃后真写盘。布尔开关清单与 opt.* 用法、壳的 mark 映射（CTBShellV2.cs op: mark）逐一核对过。 */
 const { action, opt } = parseArgs(argv, {
-  valueFlags: [...COMMON_VALUE_FLAGS],
+  valueFlags: [...COMMON_VALUE_FLAGS, 'review-task', 'review-token', 'review-revision'],
   boolFlags: ['force', 'dry', 'json', 'refresh', 'interleave', 'no-interleave', 'help', 'h'],
 });
 const dstr = x => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;  // 本地日期，勿用 toISOString（UTC+8 会倒退一天）
@@ -335,7 +336,7 @@ function passStreak(revs) {
    依据（掌握度调研 D9-5 共存策略 + Anki 官方提醒"同一天内重复多次对长期记忆贡献有限"）：
    连对 2 次但都在同一天/隔一天，蒙对与照答案默写的成分大；真正的保持证据是**间隔后的再现**。
    判据：取最近两次 result==='对' 的日期差（≥7 天）⇒ delayedStreak=true。
-   用法：连对 ≥2 且 delayed ⇒ 掌握；连对 ≥3（不管间隔）⇒ 掌握（旧语义保留为高置信回退）。 */
+   用法：最近一次仍答对时可作为额外掌握证据；最新答错/半对必须重新进入复习池。 */
 function delayedPassPair(revs) {
   const passes = revs.filter(r => r && r.result === '对' && r.date).map(r => String(r.date)).sort();
   if (passes.length < 2) return false;
@@ -352,8 +353,8 @@ function derive(it, pending) {
      语义澄清：旧判据"连对 2 次"在间隔 <7 天时保持原判定（已掌握的存量卡不降级）；
      delayedPassPair 提供的是**额外**升级通道（两次"对"中间可以夹失败——
      "7 天前对过一次、昨天错了、今天又对"同样构成间隔再现证据）。
-     只提前升级、从不推迟升级（对孩子已做功不没收）。 */
-  const mastery = pass >= 2 || delayedPassPair(revs);
+     最新一次答错/半对会令连对归零，历史间隔证据不能覆盖本次失败。 */
+  const mastery = pass >= 2 || (pass === 1 && delayedPassPair(revs));
   let rs;
   if (it.status === '已归档') rs = '已归档';
   else if (mastery) rs = '已掌握';
@@ -516,7 +517,7 @@ function actGrading(paperId, resultsStr, date, note, by) {
   const ledger = loadLedger();
   const b = ledger.batches.find(x => x.paperId === paperId);
   if (!b) throw new Error('台账中找不到批次 ' + paperId);
-  const { file, json } = findIndexFile(b.student);
+  const { file, json } = findIndexFile(b.student, { subject: b.subject, ids: b.items });
   const known = {};
   for (const { item } of itemsOf(json)) known[item.id] = item;
   const parsed = {};
@@ -671,6 +672,8 @@ switch (action) {
        `生成状态.mjs` 把它注入 _状态.json.admit，v2 界面据此决定"这张卡能不能进篮子"，
        从而杜绝"界面上选得动、工具一提交就拒"的口径漂移（2026-10-10 实测踩到）。 */
     const admit = {};
+    const reviewBlocked = reviewAdmissionBlocks(ROOT, { student: opt.student || '', taskId: opt['review-task'],
+      token: opt['review-token'], revision: opt['review-revision'] });
     let totalAll = 0, canAll = 0;
     for (const f of indexFiles(ROOT)) {
       const j = readJson(f);
@@ -681,11 +684,12 @@ switch (action) {
         const tc = teacherConflictOpen(item);
         const a = answerSourceOk(item) && !tc;
         const key = j.student + '|' + item.id;
-        const why = (b && a) ? '' : (!b ? ('盲解未过：' + (item.blindStatus || '未盲解'))
+        const q = !reviewBlocked.has(key);
+        const why = (b && a && q) ? '' : (!b ? ('盲解未过：' + (item.blindStatus || '未盲解'))
           : tc ? ('教师异议待裁决：红字 ' + item.teacherConflict.teacher + ' ≠ 采用 ' + item.teacherConflict.adopted)
-          : answerSourceWhy(item));
-        admit[key] = { ok: b && a, why };
-        if (b && a) can++; else if (!a) noSrc.push(item.id + '[' + (tc ? '教师异议待裁决' : (item.answerSource || '（缺字段）')) + ']'); else noBlind.push(item.id + '[' + (item.blindStatus || '未盲解') + ']');
+          : !q ? reviewBlocked.get(key) : answerSourceWhy(item));
+        admit[key] = { ok: b && a && q, why };
+        if (b && a && q) can++; else if (!a) noSrc.push(item.id + '[' + (tc ? '教师异议待裁决' : (item.answerSource || '（缺字段）')) + ']'); else noBlind.push(item.id + '[' + (!q ? reviewBlocked.get(key) : (item.blindStatus || '未盲解')) + ']');
       }
       const total = can + noSrc.length + noBlind.length;
       totalAll += total; canAll += can;
@@ -748,6 +752,9 @@ switch (action) {
     for (const { item, subject } of itemsOf(json)) { known[item.id] = subject; byId[item.id] = item; }
     /* 报错带上最终选中的索引文件：多索引库里一眼看出"它到底在哪个库里找编号" */
     ids.forEach(id => { if (!(id in known)) throw new Error(json.student + ' 库中不存在编号 ' + id + '（在索引 ' + file + ' 里找不到）'); });
+    const reviewBlocked = reviewAdmissionBlocks(ROOT, { student: opt.student });
+    const pendingReview = ids.filter(id => reviewBlocked.has(opt.student + '|' + id));
+    if (pendingReview.length) throw new Error('快录严谨复核门禁拦截：' + pendingReview.join(',') + '；须通过当前版本复核后再组卷');
     // ── 出库门禁（2026-11-21）：已归档的卡不在题库池里，不得组卷 ──
     //    用户裁定（2026-11-21）：英语微写作/书面表达题"从题库中全部去除"——归档就是本仓的出库语义
     //    （只改状态不删行，撤归档可恢复）。界面 canGroup→inBook 一直拦得住；但 CLI 组卷此前**不查 status**，
@@ -1108,7 +1115,7 @@ switch (action) {
     const b = ledger.batches.find(x => x.paperId === opt.paper);
     if (!b) throw new Error('台账中找不到批次 ' + opt.paper);
     const gradedN = Object.keys(b.results || {}).length;          // 已录过结果的题数（未批改=0）
-    const { file, json } = findIndexFile(b.student);
+    const { file, json } = findIndexFile(b.student, { subject: b.subject, ids: b.items });
     for (const { item } of itemsOf(json)) {
       if (!Array.isArray(item.reviews)) continue;
       const drop = revsOf(item).filter(r => r.paper === opt.paper);

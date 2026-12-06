@@ -54,6 +54,7 @@
   st.typed = {}; st.packs = null;
   st.student = ''; st.studentScope = null;
   st.generating = false; st.batchScope = null;
+  st.runs = Object.create(null); st.activeRun = null;
   /* ★ 2026-11-16（批次 B）：本次成功生成的任务清单（[{taskId, rel}]）与工作单派发态。
      与 st.taskId 同一生命周期：只活在内存里；重新生成就换一批（同图同配方也是**两个**任务）。 */
   st.batchTasks = [];
@@ -74,6 +75,34 @@
   };
   /* 侧栏角标（shell.js 的 ingestPending 读它）。来源只有本页缓存，不起进程。 */
   V.pendingCount = () => (st.inbox ? st.inbox.total : 0);
+
+  /* 队列按当前学生重新计数，不能使用全库 summary；旧任务没有快录队列并不表示已复核。 */
+  function reviewQueueHtml() {
+    const queue = M.state && M.state.reviewQueue;
+    const scope = M.student();
+    const title = '<div class="card-h"><b>严谨复核进度</b><span class="hint">' + U.esc(scope) + ' · 按任务计数</span></div>';
+    const refresh = '<button type="button" class="btn sm ghost" id="igReviewReload">⟳ 重读进度</button>';
+    if (!queue || queue.ok === false || queue.error || !Array.isArray(queue.items)) {
+      return title + '<div class="small muted" role="status" aria-live="polite">复核进度暂不可用，请重读数据后再查看。</div>' + refresh;
+    }
+    const items = queue.items.filter(item => item && (scope === '全部' || item.student === scope));
+    const counts = { pending: 0, processing: 0, retry: 0, completed: 0, blocked: 0 };
+    let unknown = 0;
+    for (const item of items) {
+      if (Object.prototype.hasOwnProperty.call(counts, item.status)) counts[item.status]++;
+      else unknown++;
+    }
+    const labels = { pending: '待复核', processing: '处理中', retry: '需重试', completed: '已完成', blocked: '需处理' };
+    const colors = { pending: 'warn', processing: 'info', retry: 'bad', completed: 'ok', blocked: 'bad' };
+    const pagePending = items.filter(item => item.needsPageReview === true).length;
+    return title + '<div class="chips" role="status" aria-live="polite" aria-atomic="true">' +
+      Object.keys(counts).map(key => '<span class="tag ' + colors[key] + '" data-review-status="' + key + '">' + labels[key] + ' <b class="num">' + counts[key] + '</b></span>').join('') +
+      (unknown ? '<span class="tag warn">状态待更新 ' + unknown + '</span>' : '') + '</div>' +
+      (pagePending ? '<div class="small muted" data-page-review="' + pagePending + '">仍有 ' + pagePending + ' 个任务包含待补判题；已录卡复核通过也不表示整页已判完。</div>' : '') +
+      '<div class="small muted" style="margin-top:8px">' + (items.length
+        ? '快录只提供初判，严谨复核通过后才能正式组卷。设备开机且本机 AGENT 可用时，可继续处理待复核任务。'
+        : '本范围暂无快录复核任务。旧题是否完成复核，请看题库中的盲解状态。') + '</div>' + refresh;
+  }
 
   /* ---------- 复制（WebView2 里 navigator.clipboard 常不可用，三层兜底） ---------- */
   async function copyText(text) {
@@ -123,11 +152,12 @@
   V.render = function (el) {
     el.innerHTML =
       '<div class="card ig-hero">' +
-      '<div class="ig-hero-t">📥 录题 · 用你自己的 AI</div>' +
-      '<div class="small muted ig-hero-b">程序<b>不联网、不带模型、不收密钥</b>。它只做两件事：' +
-      '把「怎么把照片变成错题卡」写成任务单交给你；把你拿回来的答案按契约逐条校验。' +
-      '判错、转录、切图这些活由你的 AI 干 —— 坑我们已经替你踩平了。</div>' +
+      '<div class="ig-hero-t">📥 录题 · 先快录，后复核</div>' +
+      '<div class="small muted ig-hero-b">默认快录：先整理照片、题干和答案初判，入库后标为<b>初判待复核</b>。' +
+      '<b>初判不等于严谨复核</b>，完成独立双路复核和准入检查后，才能正式组卷。' +
+      '程序离线运行，不带模型、不收密钥；把任务包交给你自己的本机 AGENT 即可开始。</div>' +
       '</div>' +
+      '<section class="card ig-step" id="igReviewQueue" aria-label="严谨复核进度">' + reviewQueueHtml() + '</section>' +
       '<div class="card ig-step">' +
       '<div class="ig-h"><span class="ig-n">1</span>把照片放进收件箱</div>' +
       '<div class="small muted" id="igInboxBox">正在读收件箱…</div>' +
@@ -207,7 +237,7 @@
       kidSel.disabled = !kids.length;
     }
     paintStudents();
-    kidSel.onchange = () => { st.student = kidSel.value || ''; };
+    kidSel.onchange = () => { st.student = kidSel.value || ''; paintTaskBatch(); };
     /* 冲突策略三态（值必须与契约 §3.1 逐字一致：deny|first|all） */
     const cSel = U.$id('igConflict');
     if (cSel) { cSel.value = st.conflict; cSel.onchange = () => { st.conflict = cSel.value; save(); }; }
@@ -219,9 +249,12 @@
     U.$id('igGen').onclick = () => onGenerate(true);
     U.$id('igGen').disabled = st.generating;
     U.$id('igCheck').onclick = onCheck;
+    const reviewReload = U.$id('igReviewReload');
+    if (reviewReload) reviewReload.onclick = () => S.regen();
 
     paintInbox();
     paintPacks();
+    paintTaskBatch();
   };
 
   /* 打开收件箱文件夹（2026-10-27 加）
@@ -441,8 +474,16 @@
       subject: st.subject, conflict: st.conflict || 'deny',
     });
     const typed = Object.assign({}, st.typed);
+    /* 任务与工作单跟批次走；页面只是投影，离页或切孩子不能中断落盘。 */
+    const prior = st.runs && st.runs[batchScope.student];
+    const previous = prior && (prior.errorHtml ? prior.previous : (prior.tasks.length ? prior : null));
+    const run = { scope: batchScope, picked: picked.slice(), tasks: [], one: null, results: null, packet: null, previous };
+    st.student = batchScope.student;
+    (st.runs || (st.runs = Object.create(null)))[batchScope.student] = run;
+    st.activeRun = run;
     st.generating = true;
     btn.disabled = true; btn.textContent = '⏳ 生成中…';
+    paintTaskBatch();
     try {
     if (!picked.length) {
       box.innerHTML = '<div class="ig-warn">先在「1」里勾一张照片。没有照片也能看提示词，但任务单会缺溯源字段（校验会拒收）。</div>';
@@ -457,11 +498,14 @@
       if (!st.packs) st.packs = { ok: false, packs: [], error: '经验包清单还没读到（选卡区尚未初始化）' };
     }
     const sel = collectCards(st.packs && st.packs.packs, typed);
+    run.cards = sel.cards;
+    run.packError = st.packs && !st.packs.ok ? String(st.packs.error || '') : '';
     if (sel.errors.length) {
-      box.innerHTML = '<div class="ig-warn">✖ 选卡有问题，这次先不生成任务单</div>' +
+      run.errorHtml = '<div class="ig-warn">✖ 选卡有问题，这次先不生成任务单</div>' +
         '<ul class="small muted" style="margin:6px 0 0 18px">' +
         sel.errors.map(e => '<li>' + U.esc(e) + '</li>').join('') + '</ul>' +
         '<div class="small muted">改好上面的选卡区再点「生成任务单」；没有要用的卡就把卡 ID 清空。</div>';
+      paintTaskBatch();
       S.toast('选卡有问题，先按上面的原因改', 'bad', 9000);
       return;
     }
@@ -472,9 +516,9 @@
        单图路径的产物与改前逐字节一致（flags 构造共用同一段代码）。 */
     const shotInfo = picked.length ? (inboxFiles().find(f => f.rel === picked[0]) || null) : null;
     st.shot = (picked.length && shotInfo) ? { rel: shotInfo.rel, sha256: shotInfo.sha256, name: shotInfo.name } : null;
-    st.batchTasks = [];
+    run.shot = st.shot;
+    st.batchTasks = run.tasks;
     st.batchScope = batchScope;
-    let boxNote = '';   /* 成功抬头后面补的一句实话（清单读不到之类），没有就不加 */
     try {
       const oneTicket = async (rel) => {
         const flags = { recipe: AUTO_RECIPE, subject: batchScope.subject };
@@ -500,8 +544,10 @@
            改前只有多图分支 push，而多图分支因勾选被写成单选**永远进不去** ⇒
            单张照片永远产不出任务包（renderSingle 里没入口、renderMulti 里进不去 = 死循环）。
            现在单图产单条任务包，「生成 AGENT 任务包」是一条真实可走的主路径。 */
-        if (one.ok && one.taskId && picked[0]) st.batchTasks.push({ taskId: one.taskId, rel: picked[0] });
-        await renderSingle(one);
+        if (one.ok && one.taskId && picked[0]) run.tasks.push({ taskId: one.taskId, rel: picked[0] });
+        run.one = one;
+        if (run.tasks.length && one.text.trim()) run.previous = null;
+        await renderSingle(one, run);
       } else {
         /* 多图：逐张生成；一张失败不拖整批（失败的记进失败清单，成功的照常进任务包）。 */
         const results = [];
@@ -509,17 +555,20 @@
           btn.textContent = '⏳ 生成中 ' + (results.length + 1) + '/' + picked.length + '…';
           const one = await oneTicket(rel);
           results.push({ rel, ...one });
-          if (one.ok && one.taskId) st.batchTasks.push({ taskId: one.taskId, rel });
+          if (one.ok && one.taskId) run.tasks.push({ taskId: one.taskId, rel });
         }
-        await renderMulti(results);
+        run.results = results;
+        if (run.tasks.length) run.previous = null;
+        await renderMulti(results, run);
       }
     } catch (e) {
-      box.innerHTML = '<div class="ig-warn">✖ 生成失败：' + U.esc(String(e && e.message || e)) + '</div>';
+      run.errorHtml = '<div class="ig-warn">✖ 生成失败：' + U.esc(String(e && e.message || e)) + '</div>';
+      paintTaskBatch();
     }
     /* 先把任务单摆出来（用户要看得见"生成了什么"），再自动接任务包 ——
        顺序不能反：任务包要引用的 taskId 必须先落盘。 */
-    if (autoPacket && st.batchTasks && st.batchTasks.length) {
-      try { await makeWorkPacket(); } catch (e) {
+    if (autoPacket && run.tasks.length) {
+      try { await makeWorkPacket(run); } catch (e) {
         S.toast('任务包生成失败：' + String(e && e.message || e), 'bad', 8000);
       }
     }
@@ -530,15 +579,46 @@
     }
   }
 
-  /* ---------- 单图渲染（原 onGenerate 成功路径整体搬移，行为逐字节不变）---------- */
-  async function renderSingle(one) {
+  function batchVisible(run) {
+    const current = st.runs && st.runs[st.student];
+    return !run || (run.scope.student === st.student && (!current || current === run || (current.errorHtml && current.previous === run)));
+  }
+  function batchLabel(run) {
+    return run ? '<div class="small muted" data-ingest-owner="' + U.esc(run.scope.student) + '">本批归属：<b>' +
+      U.esc(run.scope.student || '未选孩子') + '</b> · ' + U.esc(run.scope.subject) + '</div>' : '';
+  }
+  function batchFailureNotice(run) {
+    const current = st.runs && st.runs[st.student];
+    if (!current || !current.errorHtml || current.previous !== run) return '';
+    return current.errorHtml + '<div class="ig-warn" data-previous-task="1">本次未生成，可继续上次成功任务。' +
+      '下面的任务单与手工回传仍属于 <b>' + U.esc(run.scope.student || '未选孩子') + '</b> · ' + U.esc(run.scope.subject) + ' 的上次任务。</div>';
+  }
+  function paintTaskBatch() {
     const box = U.$id('igTaskBox');
-    const picked = Object.keys(st.picked).filter(k => st.picked[k]);
+    if (!box) return;
+    const run = st.runs && st.runs[st.student];
+    st.task = ''; st.taskId = null; st.shot = null;
+    if (!run) { box.innerHTML = ''; return; }
+    /* 失败尝试只替换错误提示；有效句柄按该孩子的上次成功批次恢复，不从全局旧值借。 */
+    const shown = run.errorHtml ? run.previous : run;
+    if (!shown) box.innerHTML = batchLabel(run) + run.errorHtml;
+    else if (shown.one) renderSingle(shown.one, shown);
+    else if (shown.results) renderMulti(shown.results, shown);
+    else box.innerHTML = batchLabel(run) + '<div class="small muted">⏳ 正在生成任务，离开本页后仍会继续；回来可查看派发指令。</div>';
+  }
+
+  /* ---------- 单图渲染（原 onGenerate 成功路径整体搬移，行为逐字节不变）---------- */
+  async function renderSingle(one, run) {
+    if (!batchVisible(run)) return;
+    const box = U.$id('igTaskBox');
+    if (!box) return;
+    const picked = run ? run.picked : Object.keys(st.picked).filter(k => st.picked[k]);
+    if (run) st.shot = run.shot;
     if (!one.ok || !one.text.trim()) {
       st.task = '';
       const why = one.err || '工具没有返回内容（退出码 ?）';
       const conflictHit = /--card-conflict|同时覆盖|选卡冲突|同一张卡|选了两次/.test(why);
-      box.innerHTML = '<div class="ig-warn">✖ 生成失败：任务单是空的</div>' +
+      const failure = '<div class="ig-warn">✖ 生成失败：任务单是空的</div>' +
         '<pre class="ig-pre ig-bad">' + U.esc(why.slice(-1200)) + '</pre>' +
         (conflictHit
           ? '<div class="small muted">这是<b>选卡</b>被拒：若两张卡覆盖了同一步骤，把上面「选卡冲突策略」改成' +
@@ -546,20 +626,24 @@
           : '') +
         '<div class="small muted">常见原因：选中的照片已经被移走/改名（路径按库根解析）；' +
         '或该配方缺学科文件。修好后点上面「⟳ 刷新」重新读收件箱再试。</div>';
+      if (run) { run.errorHtml = failure; paintTaskBatch(); }
+      else box.innerHTML = failure;
       S.toast('生成失败，看下面的原因', 'bad', 8000);
       return;
     }
-    const sel = collectCards(st.packs && st.packs.packs, st.typed);
-    if (st.packs && !st.packs.ok) {
+    const sel = run ? { cards: run.cards || [] } : collectCards(st.packs && st.packs.packs, st.typed);
+    const packError = run ? run.packError : st.packs && !st.packs.ok && st.packs.error;
+    if (packError) {
       /* 清单读不到时**没有**任何卡被送出：生成照做（不拦着用户录题），但这句话必须挂在结果上。 */
-      var boxNote = '　<b>⚠ 经验包清单没读到（本次未选卡）</b>：' + U.esc(String(st.packs.error || '').slice(0, 200));
+      var boxNote = '　<b>⚠ 经验包清单没读到（本次未选卡）</b>：' + U.esc(String(packError).slice(0, 200));
     } else { var boxNote = ''; }
     st.task = one.text;
     st.taskId = one.taskId;
+    if (run) { st.activeRun = run; st.batchScope = run.scope; st.batchTasks = run.tasks; }
     const lines = st.task.split('\n').length;
     const cardNote = String(one.err || '').split('\n')
       .filter(l => /卡|覆盖|让位|冲突/.test(l) && !/任务记录/.test(l)).join('\n').trim();
-    box.innerHTML =
+    box.innerHTML = batchFailureNotice(run) + batchLabel(run) +
       '<div class="ig-ok">✔ 任务单已生成（' + st.task.length + ' 字符 / ' + lines + ' 行）' +
       (st.taskId ? '　任务号 <b>' + U.esc(st.taskId) + '</b>（已留任务记录，回传校验按三层判）' : '') +
       (picked.length ? '' : '　<b>⚠ 未选照片：AI 拿不到 sourceImageSha256，回传会被拒收</b>') +
@@ -582,30 +666,40 @@
       '<div id="igPacketBox"></div>' +
       '<pre class="ig-pre" id="igPre" hidden>' + U.esc(st.task) + '</pre>';
     U.$id('igCopy').onclick = async () => {
-      const ok = await copyText(st.task);
+      const ok = await copyText(one.text);
       S.toast(ok ? '任务单已复制，去粘给你的 AI 吧' : '复制失败：请展开预览后手动全选复制', ok ? 'ok' : 'warn', 6000);
     };
     /* ★ 2026-11-17：单图也要能一键出任务包（改前这条入口不存在 ⇒ 单张照片永远走不到 AGENT） */
     const mkOne = U.$id('igMakePacket');
-    if (mkOne) mkOne.onclick = makeWorkPacket;
+    if (mkOne) mkOne.onclick = () => makeWorkPacket(run);
     const rv = U.$id('igReveal'); if (rv) rv.onclick = revealShot;
     U.$id('igToggle').onclick = () => { const p = U.$id('igPre'); p.hidden = !p.hidden; };
+    paintWorkPacket(run);
   }
 
   /* ---------- 多图渲染（批次 B）：N 条任务清单 + 一键任务包 ---------- */
-  async function renderMulti(results) {
+  async function renderMulti(results, run) {
+    if (!batchVisible(run)) return;
     const box = U.$id('igTaskBox');
+    if (!box) return;
     const okN = results.filter(r => r.ok && r.taskId).length;
     const failN = results.length - okN;
-    st.task = (results.find(r => r.ok && r.text) || {}).text || '';
-    st.taskId = (results.find(r => r.ok && r.taskId) || {}).taskId || null;
     const rows = results.map((r, i) => {
       const info = inboxFiles().find(f => f.rel === r.rel) || {};
       return '<tr><td>' + (i + 1) + '</td><td class="small">' + U.esc(info.name || r.rel) + '</td><td>' +
         (r.ok && r.taskId ? '<b class="small">' + U.esc(r.taskId) + '</b>' : '<span class="small">✖ ' + U.esc((r.err || '失败').slice(-120)) + '</span>') +
         '</td></tr>';
     }).join('');
-    box.innerHTML =
+    if (!okN && run) {
+      run.errorHtml = '<div class="ig-warn">✖ 本次生成失败（0/' + results.length + ' 条成功）</div>' +
+        '<table class="small" style="width:100%;border-collapse:collapse"><tbody>' + rows + '</tbody></table>';
+      paintTaskBatch();
+      return;
+    }
+    st.task = (results.find(r => r.ok && r.text) || {}).text || '';
+    st.taskId = (results.find(r => r.ok && r.taskId) || {}).taskId || null;
+    if (run) { st.activeRun = run; st.batchScope = run.scope; st.batchTasks = run.tasks; }
+    box.innerHTML = batchFailureNotice(run) + batchLabel(run) +
       '<div class="ig-ok">✔ 已生成 <b>' + okN + '</b>/' + results.length + ' 条任务' +
       (failN ? '（<b>' + failN + '</b> 条失败——失败的不进任务包，其余照常）' : '（全部成功）') + '</div>' +
       '<table class="small" style="width:100%;border-collapse:collapse"><tbody>' + rows + '</tbody></table>' +
@@ -616,19 +710,22 @@
         : '') +
       (failN ? '<div class="small muted">失败原因都在上面表里；修好（通常是照片被移走/改名）后重新勾选再生成。</div>' : '');
     const mk = U.$id('igMakePacket');
-    if (mk) mk.onclick = makeWorkPacket;
+    if (mk) mk.onclick = () => makeWorkPacket(run);
+    paintWorkPacket(run);
   }
 
   /* ---------- 一键任务包（批次 B / B-3）：worksheetWrite op → 批次工作单 + 派发指令 ---------- */
-  async function makeWorkPacket() {
-    const box = U.$id('igPacketBox');
-    if (!box) { S.toast('页面上找不到任务包容器（#igPacketBox）—— 请刷新页面', 'bad', 8000); return; }
-    const ids = (st.batchTasks || []).map(t => t.taskId);
+  async function makeWorkPacket(run) {
+    run = run || st.activeRun;
+    if (run && run.packet && run.packet.loading) return;
+    const ids = ((run && run.tasks) || st.batchTasks || []).map(t => t.taskId);
     if (!ids.length) { S.toast('还没有成功的任务——先生成任务单', 'warn', 7000); return; }
-    const batchScope = st.batchScope;
+    const batchScope = run ? run.scope : st.batchScope;
     const kid = (batchScope && batchScope.student) || '';
     if (!kid) { S.toast('库里没有孩子——先到「🏠 首页」建一个', 'warn', 7000); return; }
-    box.innerHTML = '<div class="small muted">⏳ 正在落工作单…</div>';
+    if (!run) run = { scope: batchScope, tasks: st.batchTasks || [] };
+    run.packet = { loading: true };
+    paintWorkPacket(run);
     try {
       const r = await H.worksheetWrite(ids.join(','), kid, batchScope.subject);
       const ok = !(r && r.ok === false) && !(r && r.code && r.code !== 0);
@@ -636,25 +733,44 @@
       const pathM = ok ? (out.match(/已写工作单：(.+?)（/) || (function () { try { return [null, (JSON.parse(out) || {}).worksheet]; } catch { return [null, null]; } })()) : null;
       const wsPath = ok ? (pathM && pathM[1] ? pathM[1].trim() : '') : '';
       if (!ok || !wsPath) {
-        box.innerHTML = '<div class="ig-warn">✖ 工作单落盘失败</div><pre class="ig-pre ig-bad">' +
-          U.esc(String((r && (r.err || r.out)) || '').slice(-600)) + '</pre>';
+        run.packet = { error: String((r && (r.err || r.out)) || '').slice(-600) };
+        paintWorkPacket(run);
         S.toast('任务包生成失败，看原因', 'bad', 8000);
         return;
       }
-      const dispatch = '请读取并执行 ' + wsPath;
-      box.innerHTML = '<div class="ig-ok">✔ AGENT 任务包已生成（' + ids.length + ' 条任务）</div>' +
-        '<div class="row" style="margin:8px 0"><button class="btn sm primary" id="igCopyDispatch">📋 复制派发指令</button>' +
-        '<span class="small muted">把指令发给你本机的 AGENT（Claude Code / Codex / ZCode 等），它会按工作单跑完全部录题与盲解。</span></div>' +
-        '<pre class="ig-pre">' + U.esc(dispatch) + '</pre>' +
-        '<div class="small muted">工作单：' + U.esc(wsPath) + '</div>';
-      U.$id('igCopyDispatch').onclick = async () => {
-        const okc = await copyText(dispatch);
-        S.toast(okc ? '派发指令已复制，发给你的 AGENT 吧' : '复制失败，请手动选中上面的指令', okc ? 'ok' : 'warn', 6000);
-      };
-      S.toast('任务包已生成，复制派发指令发给你 AGENT', 'ok', 6000);
+      run.packet = { path: wsPath, count: ids.length };
+      paintWorkPacket(run);
+      S.toast(kid + ' · ' + batchScope.subject + ' 任务包已生成，回录题页复制派发指令', 'ok', 6000);
     } catch (e) {
-      box.innerHTML = '<div class="ig-warn">✖ 任务包失败：' + U.esc(String(e && e.message || e)) + '</div>';
+      run.packet = { error: String(e && e.message || e) };
+      paintWorkPacket(run);
     }
+  }
+
+  function paintWorkPacket(run) {
+    if (!run || !run.packet || !batchVisible(run)) return;
+    const box = U.$id('igPacketBox');
+    if (!box) return;
+    const packet = run.packet;
+    if (packet.loading) { box.innerHTML = '<div class="small muted">⏳ 正在落工作单，离页后仍会继续…</div>'; return; }
+    if (packet.error !== undefined) {
+      box.innerHTML = '<div class="ig-warn">✖ 工作单落盘失败</div><pre class="ig-pre ig-bad">' + U.esc(packet.error) + '</pre>';
+      return;
+    }
+    const wsPath = packet.path, dispatch = '请读取并执行 ' + wsPath;
+    /* 剪贴板保留本机可执行指令，页面只显示库内位置，避免截图泄露本机目录。 */
+    const worksheetParts = wsPath.replace(/\\/g, '/').split('/');
+    const worksheetStart = worksheetParts.lastIndexOf('_录题');
+    const worksheetDisplay = worksheetParts.slice(worksheetStart >= 0 ? worksheetStart : -1).join('/');
+    box.innerHTML = '<div class="ig-ok">✔ AGENT 任务包已生成（' + packet.count + ' 条任务）</div>' +
+      '<div class="row" style="margin:8px 0"><button class="btn sm primary" id="igCopyDispatch">📋 复制派发指令</button>' +
+      '<span class="small muted">把指令发给本机 AGENT，先完成快录；入库后的严谨复核进度在本页查看。</span></div>' +
+      '<pre class="ig-pre">请读取并执行 ' + U.esc(worksheetDisplay) + '</pre>' +
+      '<div class="small muted wrap-any">工作单：' + U.esc(worksheetDisplay) + '。手动派发时先切到题库根目录；复制按钮会带上完整本机位置。</div>';
+    U.$id('igCopyDispatch').onclick = async () => {
+      const okc = await copyText(dispatch);
+      S.toast(okc ? '派发指令已复制，发给你的 AGENT 吧' : '复制失败，请手动选中上面的指令', okc ? 'ok' : 'warn', 6000);
+    };
   }
 
   /* ⚠ 这一段的**位置是有意的**：函数声明会提升，所以放 onGenerate 之后照样能调；
@@ -908,7 +1024,19 @@
       : '<span class="small muted">库里还没有学生 —— 先到「🏠 首页」建一个，或用「＋ 新建学生」。</span>';
     return '<div class="row" style="margin-top:8px">' + sel +
       '<button class="btn sm primary" id="igLand">📥 建卡入库</button>' +
-      '<span class="small muted">卡会挂到上面选的学生名下；入库时当场跑作答契约/配图/原卷溯源三道门禁，并备好盲解清稿</span></div>';
+      '<span class="small muted">卡会挂到上面选的学生名下；快录后的答案仍是初判，严谨复核通过后才能正式组卷</span></div>';
+  }
+
+  /* 工具提交卡片后仍可能在门禁阶段失败。退出码不能替代“是否已经落盘”的事实。 */
+  function landedResult(out, err) {
+    const lines = String(out || '').trim().split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      try {
+        const value = JSON.parse(lines[i]);
+        if (value && value.landed === true) return true;
+      } catch (e) { /* 文本输出走下面的明确判词 */ }
+    }
+    return /^(?:✔ 已入库(?:过|[ \t]+\d+[ \t]+张卡)|⚠ 有 \d+ 道门禁没过（卡已入库，内容在)/m.test(String(out || '') + '\n' + String(err || ''));
   }
 
   async function onLand() {
@@ -932,12 +1060,18 @@
       const out = String((r && r.out) || '');
       const err = String((r && r.err) || '');
       if (code === 0) {
-        /* ★ 2026-11-18：0 卡与 N 卡**分开说**。0 卡是"本页无错题"的合法闭环，
-           不是"已入库 N 张"；两者都渲染成"卡进库了"会让用户误以为录了题。
-           ★ 2026-11-19（零选择 / ingest-auto）：配方合一后不再有"红笔口径"分支——
-           0 卡就是「AI 独立判卷后全对」的合法闭环；唯一的追责口径是"卷面有红笔却 0 卡
-           ⇒ skipped 必须逐条交代红笔去向"（工具侧已强制打印这句）。 */
-        const zeroCard = /整页无错题（0 卡）|已登记：整页无错题/.test(out);
+        /* 未收录错题也可能是题面/答案待确认。先读工具的待复核标记，不能由 0 卡推断整页全对。 */
+        const needsPageReview = (r && r.needsPageReview === true) || /"needsPageReview"\s*:\s*true|本页未收录错题[^\r\n]*仍有题待确认/.test(out);
+        if (needsPageReview) {
+          box.innerHTML = '<div class="ig-warn">⚠ 本页未收录错题，仍有题待确认</div>' +
+            '<div class="small muted">本次没有新建错题卡，待确认项已保留。请在严谨复核进度中查看「需处理」，完成核对后再判断本页结果。</div>';
+          S.toast('本页未收录错题，仍有题待确认', 'warn', 8000);
+          if (S.refreshSub) S.refreshSub();
+          if (S.regenBackground) S.regenBackground();
+          return;
+        }
+        /* 只有工具明确判为全对的 0 卡才显示闭环完成；原有红笔旁证追责提示仍保留。 */
+        const zeroCard = /整页无错题（0 卡）|已登记：整页无错题|"zeroPage"\s*:\s*true/.test(out);
         if (zeroCard) {
           box.innerHTML = '<div class="ig-ok">✔ 已登记：本页无错题（0 卡）—— 闭环完成</div>' +
             '<pre class="ig-pre">' + U.esc(out) + '</pre>' +
@@ -946,11 +1080,11 @@
           S.toast('已登记：本页无错题（0 卡）', 'warn', 8000);
           if (S.refreshSub) S.refreshSub();
         } else {
-          box.innerHTML = '<div class="ig-ok">✔ 已入库 —— 卡进库了，门禁当场跑过</div>' +
+          box.innerHTML = '<div class="ig-ok">✔ 已入库 · 初判待复核</div>' +
             '<pre class="ig-pre">' + U.esc(out) + '</pre>' +
             '<div class="small muted">卡已进库。<b>界面要重建一次状态包才会显示新卡</b>（约几分钟，或点右上 ⟳ 立即刷新）。' +
-            '下一步：让无上下文解题者盲解一遍（清稿已备好），否则这些卡进不了组卷池（盲解门禁是硬拦）。</div>';
-          S.toast('已入库（界面正在重建，稍后可见新卡）', 'ok', 8000);
+            '答案仍是初判；完成独立双路复核和准入检查后，才能正式组卷。可在本页查看复核进度。</div>';
+          S.toast('已入库，初判待复核（界面正在重建）', 'ok', 8000);
           if (S.refreshSub) S.refreshSub();
           /* ★ 2026-11-12 修（P0 体验缺陷）：入库成功后**必须重建状态包**。
              状态包 `_状态.json` 是界面唯一数据源；壳侧 `ingestLand` 只跑 `_录题入库.mjs`、不跑生成器，
@@ -960,14 +1094,20 @@
              这里用与复习流/组卷同款的后台重建（非阻塞；重建期间界面可继续用）。 */
           if (S.regenBackground) S.regenBackground();
         }
+      } else if (landedResult(out, err)) {
+        box.innerHTML = '<div class="ig-warn">⚠ 卡已入库，后续检查未完成</div>' +
+          '<pre class="ig-pre ig-bad">' + U.esc(out + (err ? '\n' + err : '')) + '</pre>' +
+          '<div class="small muted"><b>请勿重复录题。</b>已保存的卡仍需补齐检查和严谨复核，暂不能正式组卷；重读数据后查看题库和复核进度。</div>';
+        S.toast('卡已入库，后续检查未完成，请勿重复录题', 'warn', 9000);
+        if (S.regenBackground) S.regenBackground();
       } else if (code === 3) {
         box.innerHTML = '<div class="ig-warn">✖ 与任务不匹配 —— <b>没有写盘</b></div>' +
           '<pre class="ig-pre ig-bad">' + U.esc(out || err) + '</pre>';
         S.toast('与任务不匹配，看下面点名的原因', 'bad', 9000);
       } else {
-        box.innerHTML = '<div class="ig-warn">✖ 入库没成功（退出码 ' + code + '）—— <b>没有写盘</b></div>' +
+        box.innerHTML = '<div class="ig-warn">✖ 入库未完成（退出码 ' + code + '）</div>' +
           '<pre class="ig-pre ig-bad">' + U.esc(err || out) + '</pre>' +
-          '<div class="small muted">逐条看上面的原因行，改完再点一次。常见原因：任务还没确认、' +
+          '<div class="small muted">先核对上面的工具结果，确认未入库后再重试。常见原因：任务还没确认、' +
           '信封里的任务号或原图哈希对不上、学生名写错、契约字段缺项。</div>';
         S.toast('入库没成功，看逐条原因', 'bad', 9000);
       }

@@ -178,8 +178,11 @@ async function batch(source) {
   const beforeRelease = calls.length;
   release(result(1)); await work; await flush();
   const enabledAfter = !e.$('igGen').disabled;
+  const isolated = !e.$('igMakePacket') && !e.$('igTaskBox').textContent.includes('t-20261205');
+  e.M.student('孩子A'); e.S.render(); await flush();
+  const restored = e.$('igTaskBox').querySelector('[data-ingest-owner="孩子A"]') && e.$('igMakePacket');
   await e.$('igMakePacket').click();
-  return { calls, packets, busyOnRedraw, beforeRelease, enabledAfter };
+  return { calls, packets, busyOnRedraw, beforeRelease, enabledAfter, isolated, restored: !!restored };
 }
 const entry = (id, student, askWho, kind = '其他', done = false) => ({
   id, student, askWho, kind, question: '合成待办 ' + id, source: '合成来源',
@@ -231,6 +234,7 @@ if (require.main === module) (async () => {
   A('选卡和冲突策略也沿用批次快照', generated.calls.every(c => c.cards === 'fixture/one@1.0.0' && c.cardConflict === 'deny'));
   A('自动和手动工作单都使用生成时归属', generated.packets.length === 2 && generated.packets.every(p => p[1] === '孩子A' && p[2] === '数学'), generated.packets);
   A('重绘中生成按钮仍忙且拒绝重入，结束恢复', generated.busyOnRedraw && generated.beforeRelease === 1 && generated.enabledAfter);
+  A('异步完成不把孩子A任务投进孩子B页面，回A可恢复带归属的任务', generated.isolated && generated.restored);
   const pa = pending(pendingSource, '孩子A'), pb = pending(pendingSource, '孩子B'), all = pending(pendingSource, '全部');
   A('待办孩子A只含本人及全局系统项', pa.openIds.join(',') === 'T101,T103', pa.openIds);
   A('待办孩子B只含本人及全局系统项', pb.openIds.join(',') === 'T102,T103', pb.openIds);
@@ -258,7 +262,7 @@ if (require.main === module) (async () => {
   live = replaceOnce(live, 'subject: batchScope.subject };', 'subject: st.subject };');
   const liveResult = await batch(live);
   A('阴性：每张实时读取下拉会串学生/学科，批次判据变红', !liveResult.calls.every(c => c.student === '孩子A' && c.subject === '数学'), liveResult.calls);
-  const livePacket = replaceOnce(ingestSource, 'const batchScope = st.batchScope;', "const batchScope = { student: (U.$id('igStudent') && U.$id('igStudent').value) || '', subject: st.subject };");
+  const livePacket = replaceOnce(ingestSource, 'const batchScope = run ? run.scope : st.batchScope;', "const batchScope = { student: (U.$id('igStudent') && U.$id('igStudent').value) || '', subject: st.subject };");
   const packetResult = await batch(livePacket);
   A('阴性：工作单实时读取归属被同一判据抓到', !packetResult.packets.every(p => p[1] === '孩子A' && p[2] === '数学'), packetResult.packets);
   const unscoped = replaceOnce(pendingSource, 'return M.pendingInScope(items);', 'return (items || []).slice();');

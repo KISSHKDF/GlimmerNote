@@ -26,7 +26,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { libraryRoot, toolPath, TOOL_DIR } from './_库根.mjs';
-import { writeJsonAtomic, readJsonStrict } from './_安全写.mjs';
+import { writeJsonAtomic, readJsonStrict, acquireLibLock } from './_安全写.mjs';
 /* ★ 2026-11-03（批次 1 收尾 · P1-#1）：容错文本抽取的**唯一实现**在 `_配方.mjs`。
    于是这两个模块互相 import（`_配方.mjs` 也 import 本模块的 createTask/newTaskId）——
    这是 ESM 循环，但两个方向都只在**运行时**用对方的导出（不在模块体里调用），因此安全。
@@ -50,7 +50,7 @@ const { action: _cmd, opt, positional } = parseArgs(argv, {
        `确认 --task` 都按值消费 taskId（val('task')），列入带值表是对的；
        本工具真正的布尔开关只有 `json`。此前注释写"json/task 是开关"把两者混了。 */
     'task', 'recipe-ver', 'image-sha', 'contract-digest', 'cards', 'in', 'limit',
-    'fingerprint', 'by', 'student',
+    'fingerprint', 'by', 'student', 'ingest-mode',
   ],
 });
 /* 缺省命令 = 空（与改前 `argv[0] || ''` 同口径）。 */
@@ -72,6 +72,12 @@ let _root = null, _dir = null;
 const ROOT = () => (_root || (_root = libraryRoot()));
 const TASK_DIR = () => (_dir || (_dir = path.join(ROOT(), '_录题')));
 const SCHEMA = 'glimmernote.ingest-task/v1';
+const INGEST_MODES = ['quick', 'immediate'];
+
+/** 老任务没有模式字段时保留原来的立即复核契约；只有新建任务默认快录。 */
+export function ingestModeOf(task) {
+  return task && task.ingestMode === 'quick' ? 'quick' : 'immediate';
+}
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const nowLocal = () => {
@@ -97,9 +103,10 @@ export function loadTask(id) {
 
 /** 写一条任务记录（导出给 `_配方.mjs 组装 --task` 用） */
 export function createTask(rec) {
-  fs.mkdirSync(TASK_DIR(), { recursive: true });
   const taskId = rec.taskId || newTaskId();
   const text = String(rec.taskText || '');
+  const ingestMode = rec.ingestMode === undefined ? 'quick' : rec.ingestMode;
+  if (!INGEST_MODES.includes(ingestMode)) throw new Error('ingestMode 只接受 quick 或 immediate');
   /* ★ 2026-11-03（批次 1 收尾 · D-4）：`image.rel` 与 `image.sha256` 必须**同生同灭**。
      有 rel 没有 sha 的记录（"勾了图却没拿到 sha"）第二层永远无从核对 —— 契约 §四 对该层是
      **无条件**表述，那种记录只会产一条"永远对不上"的空壳。写入口 fail-closed。
@@ -118,6 +125,7 @@ export function createTask(rec) {
     cards: rec.cards || [],
     image,
     subject: rec.subject || null,
+    ingestMode,
     /* ★ 2026-11-15（对外开放 v2 / A-3）：学生化名随任务落盘——页面在生成前已选学生，
        指引第 6 步入库命令与工作单都直接引用它。CLI 不传为 null（行为不变）。 */
     student: rec.student || null,
@@ -125,12 +133,20 @@ export function createTask(rec) {
     taskDigest: sha256(text),
     taskText: text,
   };
-  writeJsonAtomic(taskFile(taskId), doc, { indent: 1 });
+  const release = acquireLibLock(ROOT(), { label: '_录题任务 新 ' + taskId });
+  try {
+    fs.mkdirSync(TASK_DIR(), { recursive: true });
+    /* 新建不能覆盖已有任务：已有记录可能已经附带复核租约或入库结果。 */
+    if (fs.existsSync(taskFile(taskId))) throw new Error('任务已存在，拒绝覆盖：' + taskId);
+    writeJsonAtomic(taskFile(taskId), doc, { indent: 1 });
+  } finally { release(); }
   return doc;
 }
 
 /* ---------- 新 ---------- */
 function cmdNew() {
+  const mode = val('ingest-mode', 'quick');
+  if (!INGEST_MODES.includes(mode) || opt['ingest-mode'] === true) { console.error('--ingest-mode 只接受 quick 或 immediate'); return 2; }
   const inFile = val('in', '');
   if (!inFile || !fs.existsSync(path.resolve(inFile))) { console.error('用法：新 --recipe <id> --in <任务单.md> …（--in 必填且须存在）'); return 2; }
   const text = fs.readFileSync(path.resolve(inFile), 'utf8');
@@ -150,6 +166,7 @@ function cmdNew() {
   const doc = createTask({
     recipe: { id: val('recipe'), version: val('recipe-ver'), fingerprint: val('fingerprint') },
     subject: val('subject') || null,
+    ingestMode: mode,
     student: val('student') || null,
     image: { sha256: imgSha.toLowerCase() || null, rel: imgRel || null },
     cards: cardsRaw ? cardsRaw.split(',').map(s => s.trim()).filter(Boolean).map(s => {
@@ -183,7 +200,7 @@ function cmdList() {
   const all = allTasks();
   const rows = all.slice(0, limit).map(j => ({
     taskId: j.taskId, createdAt: j.createdAt, recipe: (j.recipe && j.recipe.id) || null,
-    subject: j.subject, image: (j.image && j.image.sha256) ? j.image.sha256.slice(0, 12) : null,
+    subject: j.subject, ingestMode: ingestModeOf(j), image: (j.image && j.image.sha256) ? j.image.sha256.slice(0, 12) : null,
     student: j.student || null, confirmed: !!j.confirmedAt,
     confirmedBy: j.confirmedBy || (j.confirmedAt ? 'human' : null),
   }));
@@ -205,6 +222,7 @@ function cmdShow() {
   console.log('  配方：' + ((j.recipe && j.recipe.id) || '?') + ' v' + ((j.recipe && j.recipe.version) || '?') +
     '  指纹=' + ((j.recipe && j.recipe.fingerprint) || '?'));
   console.log('  学科：' + (j.subject || '?'));
+  console.log('  录题模式：' + ingestModeOf(j) + (ingestModeOf(j) === 'quick' ? '（初判入库后待深入复核）' : '（入库后立即双路复核）'));
   console.log('  原图：' + ((j.image && j.image.sha256) || '(未记录)') + ((j.image && j.image.rel) ? '  ' + j.image.rel : ''));
   console.log('  卡：' + (j.cards && j.cards.length ? j.cards.map(c => (c.packId ? c.packId + '/' : '') + c.cardId + (c.version ? '@' + c.version : '')).join(', ') : '(无，仅内置配方)'));
   console.log('  学生：' + (j.student || '(未记录)'));
@@ -223,19 +241,23 @@ function cmdShow() {
 const CONFIRM_BY = ['human', 'agent'];
 function cmdConfirm() {
   const id = positional[0] || val('task', '');
-  const j = loadTask(id);
-  if (!j) { console.error('任务不存在：' + (id || '(未给 taskId)')); return 2; }
   const by = val('by', 'human');
   if (!CONFIRM_BY.includes(by)) {
     console.error('✖ --by 只接受 ' + CONFIRM_BY.join(' 或 ') + '，收到：' + by);
     return 2;
   }
-  j.confirmedAt = nowLocal();
-  j.confirmedBy = by;
-  j.confirmNote = val('note', '') || null;
-  writeJsonAtomic(taskFile(j.taskId), j, { indent: 1 });
-  console.log('已确认任务 ' + j.taskId + '：' + j.confirmedAt + '（' + by + '）' + (j.confirmNote ? '（' + j.confirmNote + '）' : ''));
-  return 0;
+  const release = acquireLibLock(ROOT(), { label: '_录题任务 确认 ' + id });
+  try {
+    /* 与领取/续租复核共用库锁，必须在锁内重读，不能覆盖别的进程刚写入的 review。 */
+    const j = loadTask(id);
+    if (!j) { console.error('任务不存在：' + (id || '(未给 taskId)')); return 2; }
+    j.confirmedAt = nowLocal();
+    j.confirmedBy = by;
+    j.confirmNote = val('note', '') || null;
+    writeJsonAtomic(taskFile(j.taskId), j, { indent: 1 });
+    console.log('已确认任务 ' + j.taskId + '：' + j.confirmedAt + '（' + by + '）' + (j.confirmNote ? '（' + j.confirmNote + '）' : ''));
+    return 0;
+  } finally { release(); }
 }
 
 /* ---------- 绑定校验（三层） ---------- */
@@ -432,7 +454,7 @@ function cmdWorksheet() {
        工作单是派给 AGENT 的执行书，指着不存在的文件 ⇒ AGENT 只能自己找路。
        改成指向**任务记录 JSON**（它一定存在，且 `taskText` 里存着任务单全文）。 */
     return '| ' + (i + 1) + ' | ' + r.taskId + ' | ' + (abs || '（任务记录无原图）') + ' | ' +
-      ((r.image && r.image.sha256) ? r.image.sha256.slice(0, 12) : '(无指纹)') + ' | _录题\\' + r.taskId + '.json |';
+      ((r.image && r.image.sha256) ? r.image.sha256.slice(0, 12) : '(无指纹)') + ' | ' + ingestModeOf(r) + ' | _录题\\' + r.taskId + '.json |';
   });
   /* ★ 2026-11-19（零选择 / ingest-auto）：配方合一后口径只有一条，工作单按 auto 口径写。
      老 ingest-page / ingest-independent 任务重放时仍如实标注它们的配方名与含义。 */
@@ -458,24 +480,29 @@ function cmdWorksheet() {
     '## 1. 环境（本机明文）',
     '- dataRoot：' + ROOT(),
     '- 工具目录：' + TOOL_DIR + '　·　所有命令带 --data ' + ROOT(),
-    '- AGENT 技能：glimmer-agent-ingest-batch（SOP：取图→转录→校验→代确认→入库→双路盲解→异议→汇总）',
+    '- AGENT 技能：glimmer-agent-ingest-batch；工序以每条任务的 ingestMode 与 taskText 为准，旧技能的「逐张做完双路再下一张」不适用于 quick',
     '- 读某一单的完整任务单（含配方正文）：`node "' + toolPath('_录题任务.mjs') + '" 看 <taskId> --json`，取 `taskText` 字段',
     '',
     '## 1·5 本批判卷口径',
     '- 本批配方：' + recipeLine,
     '- **收录口径只有一条**（auto）：你独立解出答案 → 与孩子作答比对 → **判错即收**。',
     '  红笔只是旁证（原样进 `teacherAnswer`，不作定案标准）；卷面没红笔也一样判。',
-    '- **0 卡 = 真·全对**（合法闭环，登记 `landedZeroAt` 后该照片自动从待处理清单消失）。',
+    '- **0 卡只表示本页没有已收录错题**。只有 judgedRight===totalQuestions 且没有真实跳过项才可声明全对；未知项需保留 pageSummary/skipped，后续复判原图。',
     '  ⚠ 但**卷面有红笔而 `cards` 为空** ⇒ `skipped` 必须逐条交代红笔标的每道题为什么没收——不许静默吞掉批改信号。',
     '  （2026-11-17 真实事故：未批改的期中卷 6 页被全判 0 卡，孩子真正的错题一道没进。）',
     '',
     '## 2. 任务清单（逐张处理；一张失败不影响下一张）',
     '',
-    '| # | taskId | 原图（本机绝对路径） | sha 前12 | 任务记录 |',
-    '|---|---|---|---|---|',
+    '| # | taskId | 原图（本机绝对路径） | sha 前12 | 模式 | 任务记录 |',
+    '|---|---|---|---|---|---|',
     ...tasks,
     '',
     '## 3. 作业指引',
+    '- quick 先整页通读并立即报告逐题「初判对 / 初判错 / 无法判断」，只为初判错题补完整 cards；正确题不写详细解析、不逐题新开会话',
+    '- quick（快录）：逐题初判、转录、脱敏搜题、校验、代确认、入库后立即报告卡号和「未深入双路复核」，再处理下一张；双路/异议留给持久复核队列',
+    '- quick 脱敏搜题每题至多一次；超时/未命中如实记录，再独立判卷；详细检索与复杂异议延后，未能确认的卡不能进正式池',
+    '- immediate（立即复核）：按原完整八步执行；老任务无 ingestMode 字段也按 immediate，不改历史任务单',
+    '- 本批先完成所有 quick 任务的初判入库并回报，再执行 immediate；不把未判定或跳过的题说成已确认全对',
     '- 每张的完整契约=对应任务记录里的 `taskText`（任务单第六节=八步工序全文，配方正文在「二、任务指令」）',
     '- 已知坑：双路独立 / 改题干同步 blindFingerprint / 顶层工具只认 CTB_DATA / 红字只作参考 / 不许手改 JSON',
     '',
@@ -517,7 +544,7 @@ function main() {
         '用法：',
         '  node src\\tools\\_录题任务.mjs 新 --recipe <id> --recipe-ver <v> --fingerprint <h> --subject <学科> --in <任务单.md>',
         '                                [--image <库内相对路径>] [--image-sha <64hex>] [--contract-digest <h>] [--cards <包/卡@版本,…>]',
-        '                                [--student <学生化名>]',
+        '                                [--student <学生化名>] [--ingest-mode quick|immediate]（新任务默认 quick）',
         '  node src\\tools\\_录题任务.mjs 列 [--limit N] [--json]',
         '  node src\\tools\\_录题任务.mjs 看 <taskId> [--json]',
         '  node src\\tools\\_录题任务.mjs 确认 <taskId> [--by human|agent] [--note <一句话>]  # 第三层：缺省 human；agent=代理代确认（可审计）',

@@ -22,7 +22,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { readJsonStrict, writeTextAtomic, acquireLibLock } from './_安全写.mjs';
+import { readJsonStrict, writeBytesAtomic, acquireLibLock } from './_安全写.mjs';
 import { libraryRoot } from './_库根.mjs';
 
 /* ★ 2026-10-23 程序与数据分家：ROOT 是**库根**（数据 + 库所在的 git 仓库），不是工具目录。
@@ -350,7 +350,7 @@ if (args.includes('--restore')) {
     /* 恢复走到哪一步都要有收尾行：正常结束记 done，校验失败自动退回记 reverted（exit 钩子里写，覆盖所有 process.exit 路径） */
     process.on('exit', (code) => { try { audit({ status: code === 0 ? 'done' : 'reverted', source: srcDesc, exitCode: code }); } catch { } });
   }
-  const isText = !/\.json$/i.test(abs);
+  const isText = /\.(?:md|html?|csv|txt|jsonl|log|svg)$/i.test(abs);
   const weight = buf => (buf ? buf.toString('utf8').replace(/^\uFEFF/, '').replace(/\s+/g, '').length : 0);
   let textBase = 0;
   if (isText) {
@@ -359,8 +359,19 @@ if (args.includes('--restore')) {
       try { textBase = Math.max(textBase, weight(gitBin('show', h.full + ':' + rel))); } catch { }
     }
   }
-  /* 安全网 2：原子写（不半截） */
-  writeTextAtomic(abs, content.toString('utf8'));
+  /* 安全网 2：原子写并逐字节核对。撤卡留档含图片，不能经 UTF-8 解码再编码。 */
+  try {
+    writeBytesAtomic(abs, content);
+    if (!fs.readFileSync(abs).equals(content)) throw new Error('写回字节与恢复来源不一致');
+  } catch (e) {
+    console.error('  ✖ 恢复写入或字节校验失败：' + e.message);
+    if (preCopy) {
+      try { writeBytesAtomic(abs, preCopy); console.error('  ✔ 已自动退回恢复前版本（文件内容已还原）'); }
+      catch (e2) { console.error('  ✖ 退回也失败：' + e2.message + '（请手动从 _备份-真源\\ 恢复）'); }
+    }
+    process.exit(1);
+  }
+  console.log('  ✔ 恢复字节校验通过（' + content.length + ' 字节与来源完全一致）');
   if (isText) {
     const nowW = weight(content);
     let why = '';
@@ -369,7 +380,7 @@ if (args.includes('--restore')) {
     if (why && !forceRestore) {
       console.error('  ✖ 恢复内容未通过校验：' + why + '。若这是**有意**恢复的旧小版本，加 --force-restore --confirm-force=' + path.basename(abs) + '。');
       if (preCopy) {
-        try { writeTextAtomic(abs, preCopy); console.error('  ✔ 已自动退回恢复前版本（文件内容已还原）'); }
+        try { writeBytesAtomic(abs, preCopy); console.error('  ✔ 已自动退回恢复前版本（文件内容已还原）'); }
         catch (e2) { console.error('  ✖ 退回也失败：' + e2.message + '（请手动从 _备份-真源\\ 恢复）'); }
       } else {
         try { fs.unlinkSync(abs); } catch { }
@@ -493,7 +504,7 @@ if (args.includes('--restore')) {
     } catch (e) {
       console.error('  ✖ 恢复内容未通过校验：' + e.message);
       if (preCopy) {
-        try { writeTextAtomic(abs, preCopy); console.error('  ✔ 已自动退回恢复前版本（文件内容已还原）'); }
+        try { writeBytesAtomic(abs, preCopy); console.error('  ✔ 已自动退回恢复前版本（文件内容已还原）'); }
         catch (e2) { console.error('  ✖ 退回也失败：' + e2.message + '（请手动从 _备份-真源\\ 恢复）'); }
       } else console.error('  （无恢复前留档可退回，请人工核对）');
       process.exit(1);

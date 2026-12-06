@@ -456,6 +456,14 @@ if (mode === 'fixture') {
     ['neg-student-workflows.cjs', '录题归属快照与待办范围隔离（合成 DOM + 内存变异）'],
     ['neg-transaction-recovery-block.cjs', '恢复失败阻断新写、提交失败保全恢复材料（隔离故障注入）'],
     ['neg-ingest-write-integrity.cjs', '零卡演练零写、锁内任务幂等与机器输出失败状态（隔离 CLI）'],
+    ['neg-ingest-quick.cjs', '快录任务分阶段、旧任务兼容与门禁失败幂等恢复'],
+    ['neg-ingest-quick-ui.cjs', '快录初判/复核状态、学生隔离与已入库事实（合成 DOM）'],
+    ['neg-review-queue.cjs', '复核租约、五进程互斥、旧回执拒绝和真实门禁完成'],
+    ['neg-multi-index-grading.cjs', '分学科索引批改与撤批选对题库'],
+    ['neg-mastery-last-result.cjs', '最新错/半对不能被历史答对判为掌握'],
+    ['neg-withdraw-flat.cjs', '撤卡从平铺索引实际移除而非仅修改副本'],
+    ['neg-withdraw-transaction.cjs', '撤卡多文件事务、目录搬移与强杀恢复'],
+    ['neg-snapshot-binary-restore.cjs', '快照按字节恢复图片并验证占用重试'],
     ['repo-hygiene.cjs', '全仓内部痕迹机检（真实化名/内部根名 tracked 0 命中，B-09）'],
     ['neg-v2-smoke.cjs', 'v2 纯函数回归（污染/净化/fig 兜底）'],
     ['neg-review-counts.cjs', '复习计数同池：合成 46/14、121 正常退出、学生隔离与内存源码变异（零库依赖）'],
@@ -673,6 +681,15 @@ async function waitPort(ms) {
 }
 
 let worst = 0;
+/* full 的版本资源与源码用例也依赖最新 exe，不能等单元跑完才重编。 */
+if (mode === 'full') {
+  const exclusive = require('./_开发壳登记.cjs').claimExclusiveShell();
+  console.log('\n全量前置：' + exclusive.note);
+  const build = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+    path.join(ROOT, 'src', 'shell', 'build.ps1')], { cwd: ROOT, encoding: 'utf8', timeout: 120000 });
+  process.stdout.write(String(build.stdout || '') + String(build.stderr || ''));
+  if (build.status !== 0) { console.log('✖ 全量前置重编失败，不使用旧 exe 继续测试'); process.exit(1); }
+}
 /* ════════ 目录级判据的**阴性自证**（2026-11-03 新增）════════
  * 为什么要（本仓老坑：判据自身零用例守 ⇒ 它宽到什么程度都没人知道）：
  *   补目录级判据的起因是 `tests\neg-server-bom.cjs` 每轮 quick 都在真库根建一次 `_probe\`，
@@ -902,6 +919,14 @@ const unitTests = [
   ['neg-student-workflows.cjs'],
   ['neg-transaction-recovery-block.cjs'],
   ['neg-ingest-write-integrity.cjs'],
+  ['neg-ingest-quick.cjs'],
+  ['neg-ingest-quick-ui.cjs', ['--browser']],
+  ['neg-review-queue.cjs'],
+  ['neg-multi-index-grading.cjs'],
+  ['neg-mastery-last-result.cjs'],
+  ['neg-withdraw-flat.cjs'],
+  ['neg-withdraw-transaction.cjs'],
+  ['neg-snapshot-binary-restore.cjs'],
   ['neg-workspace-layout.cjs'],     // 独立合成库服务 + Edge，双主题、三个视口、全部视图
   ['neg-due-counts-converge.cjs'],   // 到期/在册口径统一（唯一真源 + 恒等式 + 差额说明）
   ['neg-tool-convergence.cjs'],      // 工具链收敛（判据单一真源 / 超时杀树 / 空真判据）
@@ -1606,9 +1631,9 @@ const unitTests = [
    上面那几道数据侧工具门禁保持 fail-fast：它们不过时界面**真的印坏东西**，且是界面回归的前置；
    单元级用例各自自带 %TEMP% 夹具、互不依赖，跑完再汇总没有副作用。 */
 const unitFailures = [];
-for (const [name] of unitTests) {
+for (const [name, args = []] of unitTests) {
   {
-    const rc = run(name);
+    const rc = run(name, args);
     worst = Math.max(worst, rc);
     if (rc !== 0) unitFailures.push(name);
   }

@@ -316,6 +316,10 @@
       ((f.q.trim() || f.code || f.kp) ? '<button class="btn sm" data-a="clearQ">只清搜索/错因代码/考点</button>' : '') +
       '</div></div></div>';
   }
+  function reviewPending(c) {
+    const a = M.admitOf(c), fresh = M.blindFreshOf(c);
+    return (a && a.ok === false && /快录严谨复核/.test(a.why || '')) || (fresh !== undefined && fresh !== '有效');
+  }
   function row(x) {
     const c = x.card, d = M.dueInfo(c), st = stateOf(c);
     const bm = M.blindCls(c);
@@ -327,7 +331,11 @@
       '<span class="' + layerCls(c.causeLayer) + '" title="错因三层">' + U.esc((c.causeLayer || '') + (c.causeCode || '')) + (c.causeConfirmed === false ? ' ⚠' : '') + '</span>' +
       '<span class="diff-' + U.esc(c.difficulty) + ' diff-tag">' + U.esc(c.difficulty || '') + '</span>' +
       '<span class="tag ' + ({ '到期': 'bad', '待批改': 'warn', '已掌握': 'ok', '已归档': 'gray', '未复习': 'gray', '复习中': 'info' }[st]) + '">' + st + (d.code === 'due' ? '·' + d.label : '') + '</span>' +
-      (bm.ok === true ? '<span class="tag ok" title="盲解已通过">盲✓</span>' : '<span class="tag bad" title="盲解未过：组卷会被工具拦">盲✗</span>') +
+      (bm.ok === true && reviewPending(c) ? '<span class="tag warn" title="历史盲解通过，当前复核未完成或证据已变化；暂不能正式组卷">复核待完成</span>'
+        : bm.ok === true ? '<span class="tag ok" title="盲解已通过">盲✓</span>'
+        : (c.blindStatus === '未盲解' || c.blindStatus === '待双路')
+          ? '<span class="tag warn" title="答案仍是初判，独立双路复核通过后才能正式组卷">初判待复核</span>'
+          : '<span class="tag bad" title="盲解未过：组卷会被工具拦">盲✗</span>') +
       (c.errorCount > 1 ? '<span class="tag bad num" title="重做再错次数">错×' + c.errorCount + '</span>' : '') +
       '<button class="btn xs ghost" data-print="' + U.esc(x.key) + '" title="打印版预览（这题印出来什么样）">🖨</button>' +
       '<button class="btn xs' + (inBasket ? ' ok' : '') + '" data-basket="1" data-key="' + U.esc(x.key) + '" title="勾选/移出组卷篮">' + (inBasket ? '✓ 在篮' : '🧾 入篮') + '</button>' +
@@ -372,7 +380,9 @@
            同一块里其它字段都过了 U.esc，只有这两处漏了 —— 这正是"逐个字段手写转义"的结构性风险；
            本文件的新增字段一律先 U.esc 再接字符串（判据见 tests\neg-meta-escape.cjs）。 */
         kv('下次建议', U.esc(c.nextDue || '—') + (c.lastReviewedAt ? '（上次 ' + U.esc(c.lastReviewedAt) + '）' : '')) +
-        kv('盲解', U.esc(c.blindStatus || '未盲解') + (c.blindSolveAt ? '（' + U.esc(c.blindSolveAt) + '）' : '') + (blindFresh ? ' · 指纹' + U.esc(blindFresh) : '')) +
+        kv('盲解', U.esc(c.blindStatus || '未盲解') + (c.blindSolveAt ? '（' + U.esc(c.blindSolveAt) + '）' : '') + (blindFresh ? ' · 指纹' + U.esc(blindFresh) : '') +
+          (reviewPending(c) ? '<div class="small muted">复核待完成：历史盲解状态不代表当前证据仍有效，严谨复核完成后才能正式组卷。</div>'
+            : (c.blindStatus === '未盲解' || c.blindStatus === '待双路') ? '<div class="small muted">初判待复核：答案尚未完成独立双路复核，暂不能正式组卷。</div>' : '')) +
         kv('配图', fig ? U.esc(fig.state || '—') : '未登记') +
         '</dl></div>' +
         '<div class="sect"><h4>复习流水</h4>' +

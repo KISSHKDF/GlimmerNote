@@ -191,9 +191,9 @@ try {
 
   const faultMarker = 'INGEST_INTEGRITY_GATE_FAILURE';
   const failing = engine('gate-failure', src => {
-    const anchor = '    const runGate = (label, script, args) => {\n      try {\n';
+    const anchor = '  const runGate = (label, script, args) => {\n';
     return replaceOnce(src, anchor, anchor +
-      "        if (script === '_配图门禁.mjs') { const injected = new Error('" + faultMarker + "'); injected.status = 23; injected.stderr = Buffer.from('" + faultMarker + "'); throw injected; }\n");
+      "    if (script === '_配图门禁.mjs') { const injected = {label, ok:false, code:23, out:'" + faultMarker + "'}; gates.push(injected); return injected; }\n");
   });
   const jf = fixture('gate-json', { nonempty: true }), tf = fixture('gate-text', { nonempty: true });
   const jr = run(failing, jf), tr = run(failing, tf, { json: false });
@@ -207,7 +207,7 @@ try {
   const oldDry = engine('old-zero-dry', src => {
     const digest = src.indexOf('    const digest0 = sha256(');
     const start = src.indexOf('    const root = ROOT();', digest);
-    const end = src.indexOf("    console.log('✔ 已登记：整页无错题（0 卡）——' + taskId);", start);
+    const end = src.indexOf("    if (JSON_OUT) { process.stdout.write(JSON.stringify({ ...zeroResult, hint:", start);
     if (digest < 0 || start < digest || end < start) throw new Error('0 卡旧行为变异锚点缺失');
     return src.slice(0, start) + [
       '    if (task.landedDigest === digest0) return 0;',

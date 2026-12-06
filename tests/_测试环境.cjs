@@ -399,6 +399,9 @@ const TMP_PREFIXES = [
   'gn-synth-state-', // 合成库真实工具准备的事务状态
   'gn-stem-backfill-', // 补题干真实CLI回归
   'gn-ingest-integrity-', // 录题完整性故障注入
+  'gn-ingest-quick-', // 快录分阶段合成库
+  'gn-review-queue-', // 租约与当前版本准入合成库
+  'gn-quick-ui-', // 快录浏览器几何与主题验收
   'ctb-txn-recovery-', // 事务恢复阻断故障注入
   'gn-layout-profile-', // 双主题浏览器布局验收
   'gn-paper-repeat-', // 独立防重复组卷合成库

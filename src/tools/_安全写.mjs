@@ -183,7 +183,7 @@ export function writeBytesAtomic(file, buf) {
     fs.writeFileSync(fd, buf);
     fs.fsyncSync(fd);
     fs.closeSync(fd); fd = null;
-    fs.renameSync(tmp, file);
+    renameWithRetry(tmp, file);
   } catch (e) {
     if (fd !== null) { try { fs.closeSync(fd); } catch { } }
     try { fs.unlinkSync(tmp); } catch { }
@@ -559,10 +559,26 @@ export function openTransaction(root, { label = '' } = {}) {
     writeJournal(journalPath, journal);
   }
 
+  /** 同一事务支持一次目录搬移。先持久化源目录身份，再 rename；崩溃后可据此反向搬回。 */
+  function move(from, to) {
+    if (done) throw new Error('[事务] 已结束的事务不能再写');
+    if (journal.entries.some(e => e.move)) throw new Error('[事务] 一次事务只支持一次目录搬移');
+    const src = path.resolve(String(from)), dst = path.resolve(String(to));
+    const nested = (a, b) => { const rel = path.relative(a, b); return !rel || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)); };
+    if (nested(src, dst) || nested(dst, src)) throw new Error('[事务] 搬移源与目标不能重叠');
+    const identity = directoryIdentity(src);
+    if (directoryExists(dst)) throw new Error('[事务] 搬移目标已存在：' + dst);
+    journal.entries.push({ move: { from: src, to: dst, identity } });
+    writeJournal(journalPath, journal);
+    renameWithRetry(src, dst);
+    return dst;
+  }
+
   return {
     id: txId,
     snapshot,
     trackDir,
+    move,
     mkdir(dir) { trackDir(dir); fs.mkdirSync(dir, { recursive: true }); return dir; },
     writeJson(file, obj, opts) { snapshot(file); return writeJsonAtomic(file, obj, opts); },
     writeText(file, text, opts) { snapshot(file); return writeTextAtomic(file, text, opts); },
@@ -579,7 +595,7 @@ export function openTransaction(root, { label = '' } = {}) {
     rollback() {
       if (done) return null;
       done = true;
-      const r = rollbackJournal(journal);
+      const r = rollbackJournal(journal, journalPath);
       /* ★ 2026-10-31（codex B01，实测复现）：**回滚自身失败时绝不能删日志与留档**。
          原实现无条件 unlink 日志 + rm 留档，于是"A 恢复成功、B 恢复失败（占用/权限/磁盘）"
          这一现场变成：A 已是旧值、B 仍是新值，而能支撑下次重试的材料被自己删光了 ——
@@ -602,13 +618,59 @@ export function openTransaction(root, { label = '' } = {}) {
 }
 
 function writeJournal(journalPath, journal) {
-  // 日志本身也必须原子：半截日志比没有日志更危险（回滚时读不出 → 只能放弃回滚）
+  // 日志先 fsync 再原子替换；搬目录前必须已有可持久恢复的记录。
   const tmp = journalPath + '.tmp-' + process.pid;
-  fs.writeFileSync(tmp, JSON.stringify(journal, null, 1), 'utf8');
-  renameWithRetry(tmp, journalPath);
+  let fd = null;
+  try {
+    fd = fs.openSync(tmp, 'w');
+    fs.writeFileSync(fd, JSON.stringify(journal, null, 1), 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd); fd = null;
+    renameWithRetry(tmp, journalPath);
+  } catch (e) {
+    if (fd !== null) { try { fs.closeSync(fd); } catch { } }
+    try { fs.unlinkSync(tmp); } catch { }
+    throw e;
+  }
 }
 
-function rollbackJournal(j) {
+function directoryExists(p) {
+  try { fs.lstatSync(p); return true; } catch (e) { if (e.code === 'ENOENT') return false; throw e; }
+}
+function directoryIdentity(p) {
+  const st = fs.lstatSync(p, { bigint: true });
+  if (!st.isDirectory() || st.isSymbolicLink() || !st.ino) throw new Error('[事务] 不能可靠识别待搬移目录：' + p);
+  return { dev: String(st.dev), ino: String(st.ino) };
+}
+function moveLocation(m) {
+  const src = directoryExists(m.from), dst = directoryExists(m.to);
+  if (src === dst) throw new Error('[事务搬移] 源与目标同时' + (src ? '存在' : '不存在') + '，拒绝猜测：' + m.from + ' ⇄ ' + m.to);
+  const actual = directoryIdentity(src ? m.from : m.to);
+  if (actual.dev !== m.identity.dev || actual.ino !== m.identity.ino) throw new Error('[事务搬移] 目录身份不符，路径可能被替换或对调，拒绝自动恢复：' + (src ? m.from : m.to));
+  return src ? 'before' : 'after';
+}
+/** 搬移回滚严格逆序并逐项持久化进度，避免搬回后重试又在留档路径创建文件。 */
+function rollbackMovedJournal(j, journalPath) {
+  const r = { txId: j.txId, label: j.label, restored: 0, removed: 0, failed: [] };
+  try {
+    for (const e of j.entries) if (e.move) moveLocation(e.move);
+    while (j.entries.length) {
+      const e = j.entries[j.entries.length - 1];
+      if (e.move) {
+        if (moveLocation(e.move) === 'after') { renameWithRetry(e.move.to, e.move.from); r.restored++; }
+      } else if (e.dir) {
+        try { fs.rmdirSync(e.dir); r.removed++; } catch (de) { if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(de.code)) throw de; }
+      } else if (e.snap) { restoreFileAtomic(e.snap, e.file); r.restored++; }
+      else if (fs.existsSync(e.file)) { fs.unlinkSync(e.file); r.removed++; }
+      const undone = j.entries.pop();
+      try { writeJournal(journalPath, j); } catch (err) { j.entries.push(undone); throw err; }
+    }
+  } catch (e) { r.failed.push(e.message); }
+  return r;
+}
+
+function rollbackJournal(j, journalPath) {
+  if ((j.entries || []).some(e => e.move)) return rollbackMovedJournal(j, journalPath);
   let restored = 0, removed = 0, failed = [];
   for (const e of (j.entries || []).slice().reverse()) {
     try {
@@ -653,7 +715,7 @@ function recoverTransactionsIn(dir, root) {
     return '发现读不出来或形状异常的事务日志，已保留日志与快照，无法自动回滚；请先核对该库最近的真源改动';
   }
   if (Number(j.pid) === process.pid) return '';       // 同一进程内的上一次事务（理论上不会留）
-  const r = rollbackJournal(j);
+  const r = rollbackJournal(j, journalPath);
   /* ★ 2026-10-31（codex B01）：回滚有失败项时**不删日志/留档**，并明确要求人工介入。
      原实现无论成败都 unlink+rm ⇒ 失败现场连"下次再试"的机会都没有。 */
   if (r.failed.length) {
@@ -673,6 +735,12 @@ function recoverTransactionsIn(dir, root) {
 function validJournalEntry(e) {
   const absolute = p => typeof p === 'string' && !!p.trim() && path.isAbsolute(p);
   if (!e || typeof e !== 'object' || Array.isArray(e)) return false;
+  if (Object.prototype.hasOwnProperty.call(e, 'move')) {
+    const m = e.move;
+    return !!m && typeof m === 'object' && absolute(m.from) && absolute(m.to) && m.from.toLowerCase() !== m.to.toLowerCase() &&
+      !!m.identity && /^\d+$/.test(m.identity.dev) && /^[1-9]\d*$/.test(m.identity.ino) &&
+      !['dir', 'file', 'snap'].some(k => Object.prototype.hasOwnProperty.call(e, k));
+  }
   if (Object.prototype.hasOwnProperty.call(e, 'dir')) return absolute(e.dir) && !Object.prototype.hasOwnProperty.call(e, 'file') && !Object.prototype.hasOwnProperty.call(e, 'snap');
   return absolute(e.file) && Object.prototype.hasOwnProperty.call(e, 'snap') && (e.snap === null || absolute(e.snap));
 }

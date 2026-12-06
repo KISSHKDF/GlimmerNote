@@ -114,7 +114,7 @@ A('ingest.js：0 卡分支不触发状态包重建（没有新卡，重建无意
     /* 判据改为"zeroCard 分支的**闭合 else 之前**没有 regenBackground"：
        旧写法用固定窗宽 1200，注释变长后 N 卡分支的重建会被误卷进来（假红）。 */
     const i = INGEST.indexOf('const zeroCard');
-    const j = INGEST.indexOf('if (S.regenBackground)');
+    const j = INGEST.indexOf('if (S.regenBackground)', i);
     const k = INGEST.indexOf('} else {', i);
     return i >= 0 && k > 0 && j > k;
   })());
