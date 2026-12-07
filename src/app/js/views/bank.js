@@ -4,7 +4,12 @@
   const V = CTB.views.bank = {};
 
   const DEFAULT = { q: '', subject: '全部', diff: '全部', layer: '全部', stage: '全部', state: '全部', blind: '全部', code: '', kp: '', hasImg: false, sort: 'new' };
-  let f = Object.assign({}, DEFAULT, U.lsGet('ctb2.filters', {}));
+  const savedFilters = U.lsGet('ctb2.filters', {});
+  let f = Object.assign({}, DEFAULT);
+  if (savedFilters && typeof savedFilters === 'object' && !Array.isArray(savedFilters)) {
+    for (const k of Object.keys(DEFAULT)) if (typeof savedFilters[k] === typeof DEFAULT[k]) f[k] = savedFilters[k];
+  }
+  if (!['new', 'old', 'err', 'id', 'due'].includes(f.sort)) f.sort = DEFAULT.sort;
   let mdRequest = 0;
   const save = () => U.lsSet('ctb2.filters', f);
 
@@ -67,8 +72,8 @@
     if (b.duePending) parts.push('等批改 <b class="num">' + b.duePending + '</b>');
     if (!parts.length) return '';
     return '<div class="small muted" style="margin-top:6px">ℹ 账面到期 <b class="num">' + b.dueAll + '</b> 题；' +
-      '本页「状态」筛选是**互斥划分**（一张卡只落一个桶），所以「状态=到期」筛出的数更少：' +
-      parts.join('、') + ' 这两类会落进别的桶。</div>';
+      '本页「状态」筛选按互斥划分显示，每题只显示一种状态：' +
+      parts.join('、') + (b.dueBlocked ? '、暂不可练 <b class="num">' + b.dueBlocked + '</b>' : '') + '。</div>';
   }
 
   V.render = function (el) {
@@ -86,9 +91,9 @@
       '<div class="card bk-filters">' +
       '<div class="bk-searchrow">' +
       '<span class="bk-search"><span class="bk-search-ic">🔍</span>' +
-      '<input id="bkQ" type="text" class="bk-q" placeholder="搜题干 / 编号 / 知识点 / 来源（模糊）" value="' + U.esc(f.q) + '"></span>' +
-      '<button class="chip bk-imgchip' + (f.hasImg ? ' on' : '') + '" role="button" tabindex="0" data-k="hasImg" title="只留有原卷截图的题">🖼 只有图</button>' +
-      '<select id="bkSort" class="bk-sort">' + opt([['new', '最新入册'], ['old', '最早入册'], ['due', '到期最优先'], ['err', '错得最多'], ['id', '按编号']], f.sort) + '</select>' +
+      '<input id="bkQ" type="text" class="bk-q" aria-label="搜索题干、编号、知识点或来源" placeholder="搜题干 / 编号 / 知识点 / 来源" value="' + U.esc(f.q) + '"></span>' +
+      '<button class="chip bk-imgchip' + (f.hasImg ? ' on' : '') + '" aria-pressed="' + f.hasImg + '" data-k="hasImg" title="只留有原卷截图的题">🖼 只有图</button>' +
+      '<select id="bkSort" class="bk-sort" aria-label="题目排序">' + opt([['new', '最新入册'], ['old', '最早入册'], ['due', '到期最优先'], ['err', '错得最多'], ['id', '按编号']], f.sort) + '</select>' +
       '<button class="btn sm ghost bk-reset" id="bkReset">重置筛选</button></div>' +
       '<div class="bk-frows">' +
       row('学科', chipRow('subject', subjects, f.subject)) +
@@ -96,8 +101,8 @@
       '<details class="advanced-options"' + (advancedN ? ' open' : '') + '><summary>更多筛选' + (advancedN ? ' · 已启用 ' + advancedN + ' 项' : ' · 难度、错因与考点') + '</summary><div class="stack" style="gap:8px">' +
       row('难度', chipRow('diff', ['全部'].concat(M.DIFFS), f.diff)) +
       row('错因', '<div class="chips">' +
-        '<span class="chip' + (f.layer === '全部' ? ' on' : '') + '" role="button" tabindex="0" data-k="layer" data-v="全部">全部</span>' +
-        ['K', 'L', 'S'].map(k => '<span class="chip' + (f.layer === k ? ' on' : '') + '" role="button" tabindex="0" data-k="layer" data-v="' + k + '" title="' + M.LAYER[k].name + '"><span class="chip-dot" style="background:' + M.LAYER[k].color + '"></span>' + k + ' ' + M.LAYER[k].name + '</span>').join('') + '</div>') +
+        '<button class="chip' + (f.layer === '全部' ? ' on' : '') + '" aria-pressed="' + (f.layer === '全部') + '" data-k="layer" data-v="全部">全部</button>' +
+        ['K', 'L', 'S'].map(k => '<button class="chip' + (f.layer === k ? ' on' : '') + '" aria-pressed="' + (f.layer === k) + '" data-k="layer" data-v="' + k + '" title="' + M.LAYER[k].name + '"><span class="chip-dot" style="background:' + M.LAYER[k].color + '"></span>' + k + ' ' + M.LAYER[k].name + '</button>').join('') + '</div>') +
       /* ★ 2026-11-13（批次 4 / 错因阶段维）：'未填' 是显式选项 —— 点它就是要一份"还没定阶段的清单"。
          title 里写清这一维与 K/L/S 正交，免得用户以为它是错因层的别名。 */
       row('阶段', chipRow('stage', ['全部', '审题', '转化', '求解', '书写', '未填'], f.stage,
@@ -107,17 +112,26 @@
       '</div></details></div></div>' +
       stateGapNote() +
       '<div class="row bk-bar"><span class="small muted" id="bkCount">' + countHtml(fn) + '</span>' +
-      '<span class="small muted">· 点击行看详情；勾选进组卷篮</span>' +
-      '<span class="tb-sp"></span><button class="btn sm" id="bkAddBasket">➕ 把筛选结果全选进组卷篮（上限 30）</button>' +
-      '<button class="btn sm primary" id="bkReviewSel">🔁 用筛选结果开复习会话</button></div>' +
-      '<div id="bkList"></div>';
+      '<span class="small muted">点题目看详情，点「选入试卷」选题</span>' +
+      '<span class="tb-sp"></span><button class="btn sm" id="bkAddBasket">＋ 选入筛选结果（前 30 题）</button>' +
+      '<button class="btn sm" id="bkReviewSel">🔁 练习筛选结果</button></div>' +
+      '<div id="bkList"></div>' +
+      '<div class="selection-summary" aria-label="已选题目"><div><b id="bkSelected" role="status" aria-live="polite"></b>' +
+      '<div class="small muted">按当前学生分别保存选题，可组卷打印，也可在屏幕上复习；移出不会删除卡片。</div></div>' +
+      '<span class="tb-sp"></span><button class="btn sm" id="bkReviewBasket">用已选题复习</button>' +
+      '<button class="btn primary" id="bkOpenSelected">查看已选题 →</button></div>';
 
     if (f.code) {
       el.insertAdjacentHTML('afterbegin', '<div class="row bk-codebar"><span class="tag info">错因代码筛选：<b>' + U.esc(f.code) + '</b></span><button class="btn xs ghost" id="clrCode">✕ 取消此筛选</button></div>');
       U.$id('clrCode').onclick = () => { f.code = ''; save(); S.render(); };
     }
     renderList();
-    U.$id('bkQ').oninput = U.debounce(e => { f.q = e.target.value; save(); renderList(); }, 200);
+    const search = U.$id('bkQ');
+    const refreshSearch = U.debounce(() => {
+      if (U.$id('bkQ') !== search) return;  // 离页或重绘后，旧输入不能再碰新视图
+      renderList(); S.refreshSub();
+    }, 200);
+    search.oninput = e => { f.q = String(e.target.value || ''); save(); refreshSearch(); };
     U.$id('bkSort').onchange = e => { f.sort = e.target.value; save(); renderList(); };
     /* 考点下拉（2026-11-09）：改动走 renderList 不整页重绘（与排序/搜索同口径）；来源面板词汇按频次排。 */
     const kpEl = U.$id('bkKp');
@@ -128,18 +142,14 @@
       c.onclick = () => {
         const k = c.dataset.k;
         if (k === 'hasImg') f.hasImg = !f.hasImg; else f[k] = c.dataset.v;
+        const v = c.dataset.v;
         save(); S.render();
+        const next = Array.from(document.querySelectorAll('.chip[data-k]')).find(x => x.dataset.k === k && x.dataset.v === v);
+        if (next) next.focus({ preventScroll: true });
       };
-      c.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); c.click(); } };
     });
-    /* 空态里的下一步（bank 的筛选是模块私有，只能从视图内部改） */
-    el.querySelectorAll('[data-a]').forEach(b => b.onclick = () => {
-      const a = b.dataset.a;
-      if (a === 'reset') { f = Object.assign({}, DEFAULT); save(); S.render(); }
-      else if (a === 'clearQ') { f.q = ''; f.code = ''; f.kp = ''; save(); S.render(); }
-      else if (a === 'allStu') { M.student('全部'); S.render(); }
-      else if (a === 'reload') { S.reload(); }
-    });
+    U.$id('bkOpenSelected').onclick = () => S.route('paper', { reset: true });
+    U.$id('bkReviewBasket').onclick = () => startReview(M.basketCards().filter(x => M.canGroup(x.card)));
     U.$id('bkReviewSel').onclick = () => {
       /* ⚠ BUG-15（中）：此前直接 `startSession(filtered())` **没过准入门禁** ——
          同文件 :263 的"单题复习"有门禁，三条入口只有这条漏了
@@ -193,14 +203,25 @@
         }
         return S.toast('这 ' + all.length + ' 题全被拦：' + brief + '。' + probe + ' 先补门禁/点⟳重刷，或换筛选范围', 'warn', 12000);
       }
-      M.startSession(interleave(list)); S.route('review');
+      startReview(interleave(list));
     };
     U.$id('bkAddBasket').onclick = () => {
       const cur = new Set(M.basket());
       for (const x of filtered().slice(0, 30)) cur.add(x.kid + '|' + x.card.id);
-      M.basketSet([...cur]); S.toast('已并入组卷篮（现 ' + M.basket().length + ' 题）', 'ok');
+      const before = M.basketCount();
+      M.basketSet([...cur]);
+      renderList();
+      S.toast('新选入 ' + (M.basketCount() - before) + ' 题，已选共 ' + M.basketCount() + ' 题', 'ok');
     };
   };
+  function startReview(list) {
+    if (M.session) {
+      S.toast('上次复习还在，已打开原进度。请先继续、保存或结束本场，再开始新练习。', 'warn', 7000);
+      S.closeDrawer(); S.route('review'); return;
+    }
+    if (!list.length) return S.toast('已选题里暂时没有可练的题，请先查看题目的复核状态。', 'warn');
+    M.startSession(list); S.closeDrawer(); S.route('review');
+  }
   V.onParam = function (p) {
     if (!p) return;
     if (p.code) { f.code = p.code; save(); S.render(); return; }
@@ -226,7 +247,7 @@
     const freq = {};
     for (const x of all) for (const k of (x.card.kpoints || [])) { if (k) freq[k] = (freq[k] || 0) + 1; }
     const entries = Object.entries(freq).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh'));
-    return '<select id="bkKp" class="bk-sort"><option value=""' + (f.kp ? '' : ' selected') + '>全部考点</option>' +
+    return '<select id="bkKp" class="bk-sort" aria-label="按考点筛选"><option value=""' + (f.kp ? '' : ' selected') + '>全部考点</option>' +
       entries.map(([k, n]) => '<option value="' + U.esc(k) + '"' + (k === f.kp ? ' selected' : '') + '>' + U.esc(k) + '（' + n + '）</option>').join('') +
       '</select>';
   }
@@ -236,7 +257,7 @@
     /* F-48：`v`（学科名/状态名，来自 _索引.json）此前**两处都未 esc** —— 既进 data-v 属性位，也进文本位。
        学科名含 `"` 会属性逃逸 + 点该 chip 还会把半截值写进 f.subject。
        F-RB-7：补 role/tabindex，让 chip 能 Tab 到、回车/空格可激活。 */
-    return '<div class="chips">' + vals.map(v => '<span class="chip' + (v === cur ? ' on' : '') + '" role="button" tabindex="0" data-k="' + U.esc(key) + '" data-v="' + U.esc(v) + '">' + (lb ? lb(v) : U.esc(v)) + '</span>').join('') + '</div>';
+    return '<div class="chips">' + vals.map(v => '<button class="chip' + (v === cur ? ' on' : '') + '" aria-pressed="' + (v === cur) + '" data-k="' + U.esc(key) + '" data-v="' + U.esc(v) + '">' + (lb ? lb(v) : U.esc(v)) + '</button>').join('') + '</div>';
   }
   /* 错因层白名单（F-47）：causeLayer 只许进白名单类名，非法值既不进 class 也不显示 */
   function layerCls(v) { return M.LAYER[v] ? 'tag ' + v : 'tag gray'; }
@@ -255,10 +276,17 @@
   }
   function renderList() {
     const box = U.$id('bkList');
+    if (!box) return;
     const list = filtered();
     const cEl = U.$id('bkCount'); if (cEl) cEl.innerHTML = countHtml(list.length);   // F-RB-11：计数跟列表同步
-    if (!list.length) { box.innerHTML = emptyBox(); return; }
-    box.innerHTML = list.map(x => row(x)).join('');
+    box.innerHTML = list.length ? list.map(x => row(x)).join('') : emptyBox();
+    const selected = U.$id('bkSelected');
+    const picked = M.basketCards(), ready = picked.filter(x => M.canGroup(x.card)).length;
+    if (selected) selected.textContent = '已选 ' + M.basketCount() + ' 题' + (ready !== picked.length ? ' · 可练 ' + ready + ' 题，待处理 ' + (picked.length - ready) + ' 题' : '');
+    const rev = U.$id('bkReviewBasket'); if (rev) rev.disabled = ready === 0;
+    const bulk = U.$id('bkAddBasket'); if (bulk) bulk.disabled = list.length === 0;
+    const study = U.$id('bkReviewSel'); if (study) study.disabled = list.length === 0;
+    if (S.refreshNavSummary) S.refreshNavSummary(); else S.refreshSub();
     /* 键盘可达（F-RB-7）：行此前是裸 div（实测 202/202 不可 Tab），键盘用户只能看不能用。
        绑定走**事件委托**：逐行绑定是 202 行 × 2 = 404 个监听器，委托后只剩 1 组，
        行为等价（先判行内按钮，再判行本体）。
@@ -267,10 +295,26 @@
     const byKey = new Map(list.map(x => [x.key, x]));
     box.onclick = e => {
       const t = e.target;
+      const action = t.closest && t.closest('[data-a]');
+      if (action) {
+        const a = action.dataset.a;
+        if (a === 'reset') { f = Object.assign({}, DEFAULT); save(); S.render(); }
+        else if (a === 'clearQ') { f.q = ''; f.code = ''; f.kp = ''; save(); S.render(); }
+        else if (a === 'allStu') { M.student('全部'); S.render(); }
+        else if (a === 'reload') S.reload();
+        else if (a === 'ingest') S.route('ingest');
+        return;
+      }
       const pb = t.closest && t.closest('[data-print]');
       if (pb) { const x = byKey.get(pb.dataset.print); if (x) CTB.views.paper.singlePreview(x); return; }
       const bb = t.closest && t.closest('[data-basket]');
-      if (bb) { M.basketToggle(M.cards.find(c => c.key === bb.dataset.key)); renderList(); return; }
+      if (bb) {
+        const key = bb.dataset.key;
+        M.basketToggle(byKey.get(key)); renderList();
+        const next = Array.from(box.querySelectorAll('[data-basket]')).find(b => b.dataset.key === key);
+        if (next) next.focus({ preventScroll: true });
+        return;
+      }
       const r = t.closest && t.closest('.lrow');
       if (r) { const x = byKey.get(r.dataset.k); if (x) openCard(x); }
     };
@@ -293,8 +337,9 @@
     if (!total) {
       return '<div class="card"><div class="empty ready"><div class="e-ic">📚</div><b>这个范围还没有错题卡</b>' +
         '<div class="e-sub">不是筛选挡掉的——当前学生档里本来就没有卡（全库共 <b class="num">' + M.cards.length + '</b> 张）。' +
-        '先切到有数据的学生；若确实刚导入，点「重读数据」让界面重新取一次状态包。</div>' +
-        '<div class="e-act"><button class="btn sm primary" data-a="allStu">看全部学生</button>' +
+        '可以录入新错题；若确实刚导入，点「重读数据」刷新。</div>' +
+        '<div class="e-act"><button class="btn sm primary" data-a="ingest">录入第一道题</button>' +
+        (M.cards.length ? '<button class="btn sm" data-a="allStu">看全部学生</button>' : '') +
         '<button class="btn sm" data-a="reload">⟳ 重读数据</button></div></div></div>';
     }
     /* 有数据的 0：说清「本范围 N 题，被哪些筛选挡掉」，并给最省事的一步 */
@@ -311,7 +356,7 @@
     if (f.hasImg) active.push('只有图');
     return '<div class="card"><div class="empty ready"><div class="e-ic">🔍</div><b>筛选把 ' + total + ' 题全挡掉了</b>' +
       '<div class="e-sub">这个范围<b>有</b> <b class="num">' + total + '</b> 张卡，是下面这 <b class="num">' + active.length + '</b> 个条件同时生效筛成了 0 条：' +
-      active.join(' ＋ ') + '。放宽任意一条就会重新出现。</div>' +
+      active.join(' ＋ ') + '。试试清除搜索或重置筛选。</div>' +
       '<div class="e-act"><button class="btn sm primary" data-a="reset">重置全部筛选</button>' +
       ((f.q.trim() || f.code || f.kp) ? '<button class="btn sm" data-a="clearQ">只清搜索/错因代码/考点</button>' : '') +
       '</div></div></div>';
@@ -337,8 +382,8 @@
           ? '<span class="tag warn" title="答案仍是初判，独立双路复核通过后才能正式组卷">初判待复核</span>'
           : '<span class="tag bad" title="盲解未过：组卷会被工具拦">盲✗</span>') +
       (c.errorCount > 1 ? '<span class="tag bad num" title="重做再错次数">错×' + c.errorCount + '</span>' : '') +
-      '<button class="btn xs ghost" data-print="' + U.esc(x.key) + '" title="打印版预览（这题印出来什么样）">🖨</button>' +
-      '<button class="btn xs' + (inBasket ? ' ok' : '') + '" data-basket="1" data-key="' + U.esc(x.key) + '" title="勾选/移出组卷篮">' + (inBasket ? '✓ 在篮' : '🧾 入篮') + '</button>' +
+      '<button class="btn xs ghost" data-print="' + U.esc(x.key) + '" title="打印版预览（这题印出来什么样）" aria-label="预览 ' + U.esc(c.id) + ' 的打印版">🖨</button>' +
+      '<button class="btn xs' + (inBasket ? ' ok' : '') + '" data-basket="1" data-key="' + U.esc(x.key) + '" aria-pressed="' + inBasket + '" title="' + (inBasket ? '移出试卷' : '选好后到已选题预览、打印') + '">' + (inBasket ? '✓ 已选入' : '＋ 选入试卷') + '</button>' +
       '</div>';
   }
 
@@ -403,7 +448,7 @@
         (c.img || c.stem ? '<button class="btn sm" id="dvImg">🔍 大图看原卷</button>' : '') +
         '<button class="btn sm" id="dvPrint">🖨 打印版预览</button>' +
         (c.md ? '<button class="btn sm" id="dvMd">📄 错题记录.md</button>' : '') +
-        '<button class="btn sm' + (M.basketHas(x) ? ' ok' : '') + '" id="dvBasket">🧾 ' + (M.basketHas(x) ? '移出组卷篮' : '加入组卷篮') + '</button>' +
+        '<button class="btn sm' + (M.basketHas(x) ? ' ok' : '') + '" id="dvBasket" aria-pressed="' + M.basketHas(x) + '">🧾 ' + (M.basketHas(x) ? '移出试卷' : '选入试卷') + '</button>' +
         (M.canGroup(c) ? '<button class="btn sm primary" id="dvReview">🔁 单题复习</button>' : '<span class="small muted" style="margin-left:auto">' + U.esc(M.admitWhy(c) || '盲解未过') + '，组卷/复习会被工具拦</span>'),
       onMount: d => {
         const bP = d.querySelector('#dvPrint'); if (bP) bP.onclick = () => CTB.views.paper.singlePreview(x);
@@ -418,7 +463,7 @@
         const bImg = d.querySelector('#dvImg'); if (bImg) bImg.onclick = () => S.lightbox([lbItem(c.img || c.stem, c.id + ' 原卷大图')]);
         const bMd = d.querySelector('#dvMd'); if (bMd) bMd.onclick = () => showMd(c, owner);
         const bB = d.querySelector('#dvBasket'); if (bB) bB.onclick = () => { M.basketToggle(x); S.closeDrawer(); S.render(); };
-        const bR = d.querySelector('#dvReview'); if (bR) bR.onclick = () => { M.startSession([x]); S.closeDrawer(); S.route('review'); };
+        const bR = d.querySelector('#dvReview'); if (bR) bR.onclick = () => startReview([x]);
         d.querySelectorAll('[data-pend]').forEach(p => p.onclick = () => { S.closeDrawer(); S.route('pending', { anchor: 'pd-' + p.dataset.pend }); });
       },
     });

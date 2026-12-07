@@ -53,22 +53,22 @@ r = run(f, tool, undoArgs);
 A('英语撤批真实回退流水及派生字段', r.code === 0 && undone(f), 'exit=' + r.code);
 A('撤批没有重写另一学科的索引', fs.readFileSync(f.math, 'utf8') === f.mathBefore);
 
-const call = 'findIndexFile(b.student, { subject: b.subject, ids: b.items })';
-A('批改与撤批两个修复接点均存在', source.split(call).length - 1 === 2);
+const call = 'findBatchIndexFile(b)';
+A('批改与撤批均按批次题卡证据解析目标索引', source.split(call).length - 1 === 2);
 const gradeMutant = path.join(tools, '_批改去修复.mjs');
 const oldGrade = source.replace(call, 'findIndexFile(b.student)');
 fs.writeFileSync(gradeMutant, oldGrade);
-A('批改变异实际移除了索引选择参数', oldGrade !== source);
+A('批改变异实际退回按学生首索引查找', oldGrade !== source);
 const fg = fixture('mut-grade');
 r = run(fg, gradeMutant, gradeArgs);
-A('去修复负例：英语批改被旧的首索引行为拦下', r.code !== 0 && /编号 E0001 不在/.test(r.err), 'exit=' + r.code);
+A('去修复负例：英语批改被旧的首索引行为拦下', r.code !== 0 && /编号 E0001 不在/.test(r.out + r.err), 'exit=' + r.code);
 A('去修复负例没有伪造批改成功', read(fg.english).items[0].reviews.length === 0 && read(path.join(fg.root, '_组卷台账.json')).batches[0].status === '待批改');
 
 const undoMutant = path.join(tools, '_撤批去修复.mjs');
 const boundary = source.indexOf("case '撤批': {");
 const oldUndo = source.slice(0, boundary) + source.slice(boundary).replace(call, 'findIndexFile(b.student)');
 fs.writeFileSync(undoMutant, oldUndo);
-A('撤批变异实际移除了索引选择参数', boundary >= 0 && oldUndo !== source);
+A('撤批变异实际退回按学生首索引查找', boundary >= 0 && oldUndo !== source);
 const fu = fixture('mut-undo', true);
 r = run(fu, undoMutant, undoArgs);
 A('去修复负例：exit0删批但遗留英语流水，业务判据必红', r.code === 0 && !undone(fu) && read(path.join(fu.root, '_组卷台账.json')).batches.length === 0 && read(fu.english).items[0].reviews.length === 1);

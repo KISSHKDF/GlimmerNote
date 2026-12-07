@@ -131,7 +131,7 @@ export function writeJsonAtomic(file, obj, { backup = false, keep = DEFAULT_KEEP
   try {
     fd = fs.openSync(tmp, 'wx');
     fs.writeFileSync(fd, data, 'utf8');
-    try { fs.fsyncSync(fd); } catch { }             // 有些文件系统不支持 fsync，不阻断
+    fs.fsyncSync(fd);
     fs.closeSync(fd); fd = null;
     if (backup) backupJson(file, { keep });
     renameWithRetry(tmp, file);
@@ -152,7 +152,7 @@ export function writeTextAtomic(file, text, { encoding = 'utf8' } = {}) {
   try {
     fd = fs.openSync(tmp, 'wx');
     fs.writeFileSync(fd, text, encoding);
-    try { fs.fsyncSync(fd); } catch { }
+    fs.fsyncSync(fd);
     fs.closeSync(fd); fd = null;
     renameWithRetry(tmp, file);
   } catch (e) {

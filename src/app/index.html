@@ -39,7 +39,13 @@
   </div>
   <div id="paletteWrap" class="palette-wrap" hidden>
     <div class="palette-mask" id="paletteMask"></div>
-    <div class="palette"><input id="paletteInput" placeholder="搜索题目 / 输命令（&gt; 前缀执行命令）"><div id="paletteList" class="palette-list"></div></div>
+    <section class="palette" id="paletteDialog" role="dialog" aria-modal="true" aria-labelledby="paletteTitle" tabindex="-1">
+      <div class="palette-head"><label id="paletteTitle" for="paletteInput">搜索题目与功能</label><button class="iconbtn" id="paletteClose" aria-label="关闭搜索">✕</button></div>
+      <input id="paletteInput" type="text" role="combobox" aria-autocomplete="list" aria-controls="paletteList" aria-expanded="false" aria-describedby="paletteHint" autocomplete="off" placeholder="输入题干、编号或功能名称">
+      <p class="palette-hint" id="paletteHint">↑↓ 选择 · 回车打开 · Esc 关闭；输入 &gt; 只找功能</p>
+      <div id="paletteList" class="palette-list" role="listbox" aria-label="搜索结果"></div>
+      <div class="sr-only" id="paletteStatus" role="status" aria-live="polite" aria-atomic="true"></div>
+    </section>
   </div>
   <div id="lightbox" class="lightbox" hidden></div>
   <div id="toasts" class="toasts" role="status" aria-live="polite" aria-atomic="false"></div>

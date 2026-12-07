@@ -453,6 +453,12 @@ if (mode === 'fixture') {
     ['neg-shell-drawer-owner.cjs', '确认队列替换、面板归属和快捷键隔离（合成内存 DOM）'],
     ['neg-review-event-integrity.cjs', '跳过/速测身份/跨学生恢复/历史判分与失败重试（合成卡）'],
     ['neg-workspace-actions.cjs', '题库异步读取与跨学生关联、纸卷刷新、批量回录表单恢复'],
+    ['neg-selection-flow.cjs', '选题即时反馈、搜索离页、原复习保护和纸卷并发保存'],
+    ['neg-interface-polish.cjs', '导航、输入焦点与搜索面板的可访问性和主题契约'],
+    ['neg-model-resilience.cjs', '复习草稿完整校验，坏快照保留且不半恢复'],
+    ['neg-review-lifecycle.cjs', '撤卷保留新题首次复习日，多索引归档与撤归档'],
+    ['neg-elo-replay.cjs', '估计起点兼容、重复评分幂等、更正撤批重放与事务恢复'],
+    ['neg-atomic-flush.cjs', '磁盘flush失败拒绝覆盖并保留旧文件，真实故障注入'],
     ['neg-student-workflows.cjs', '录题归属快照与待办范围隔离（合成 DOM + 内存变异）'],
     ['neg-transaction-recovery-block.cjs', '恢复失败阻断新写、提交失败保全恢复材料（隔离故障注入）'],
     ['neg-ingest-write-integrity.cjs', '零卡演练零写、锁内任务幂等与机器输出失败状态（隔离 CLI）'],
@@ -916,6 +922,12 @@ const unitTests = [
   ['neg-shell-drawer-owner.cjs'],
   ['neg-review-event-integrity.cjs'],
   ['neg-workspace-actions.cjs'],
+  ['neg-selection-flow.cjs'],
+  ['neg-interface-polish.cjs'],
+  ['neg-model-resilience.cjs'],
+  ['neg-review-lifecycle.cjs'],
+  ['neg-elo-replay.cjs'],
+  ['neg-atomic-flush.cjs'],
   ['neg-student-workflows.cjs'],
   ['neg-transaction-recovery-block.cjs'],
   ['neg-ingest-write-integrity.cjs'],
@@ -928,6 +940,7 @@ const unitTests = [
   ['neg-withdraw-transaction.cjs'],
   ['neg-snapshot-binary-restore.cjs'],
   ['neg-workspace-layout.cjs'],     // 独立合成库服务 + Edge，双主题、三个视口、全部视图
+  ['neg-selection-browser.cjs'],    // 四个视口双主题，真实选择/保存层级/焦点/IME与派生缓存对账
   ['neg-due-counts-converge.cjs'],   // 到期/在册口径统一（唯一真源 + 恒等式 + 差额说明）
   ['neg-tool-convergence.cjs'],      // 工具链收敛（判据单一真源 / 超时杀树 / 空真判据）
   ['neg-lost-verify.cjs'],          // 素材灭失显式豁免（机械复核 + 找回自动解除）

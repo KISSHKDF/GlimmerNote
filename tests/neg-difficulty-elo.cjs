@@ -71,10 +71,11 @@ console.log('测试环境：' + E.describe());
     M.initialEloOf('') === 1500 && M.initialEloOf(undefined) === 1500, '');
   A('★★ `_标记复习.mjs` **没有**写 `it.difficulty`（人工标注不许被算法改）',
     !/it\.difficulty\s*=/.test(MARK), '');
-  A('★ 落库时只加两个字段：`it.elo` 与 `json.ability`',
-    /it\.elo = upd\.elo;/.test(MARK) && /json\.ability = upd\.ability;/.test(MARK), '');
-  A('★ 更新点在判分落库处（errorCount 之后），既有判据一行未动',
-    /it\.errorCount = Math\.max\(1, num\(it\.errorCount\) - 1\);\s*\n[\s\S]{0,900}applyElo\(/.test(MARK), '');
+  A('★ Elo与能力仍由冻结基线和有效判分前向重放投影',
+    typeof M.recordEloResult === 'function' && typeof M.replayElo === 'function' &&
+    /restore\(index, 'ability', ability\)/.test(simSrc) && /restore\(item, 'elo', r\)/.test(simSrc), '');
+  A('★ 判分登记事件后统一重放，持久化仍走原索引写入路径',
+    /recordEloResult\(json,/.test(MARK) && /if \(log\.length\) replayElo\(json\);/.test(MARK), '');
   A('`_难度.mjs` 是零副作用模块（不解析 argv、不读库根）', (() => {
     const c = simSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
     return !/process\.argv/.test(c) && !/libraryRoot\s*\(/.test(c);

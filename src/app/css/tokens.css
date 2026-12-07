@@ -16,9 +16,7 @@
   /* 字 */
   --text:#22262e;           /* 主文本：墨青 */
   --text2:#5b6069;          /* 次文本 */
-  --text3:#6b7280;          /* 弱文本：2026-10-11 由 #8b9099 调深。
-                               原值在 --surface:#fffefb 上对比只有 3.2:1，正文/说明文字不达 WCAG AA(4.5:1)；
-                               现值 4.8:1。弱≠看不清，「弱」只能靠字号/字重表达。 */
+  --text3:#606875;          /* 辅助说明在卡片、表头与凹陷底上都要可读；层级同时靠字号与留白表达。 */
   /* 主行动 */
   --brand:#4353c9;
   --brand-2:#5b6be0;
@@ -52,16 +50,17 @@
   --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:24px; --s6:32px;
   /* 字号阶梯（6 档）——KPI 大数字 / 卡头 / 正文 / 辅助 / 说明 / 微标 层级分明。
      之前正文 13~15.5px 混排，12/12.3/12.5/12.8/13.5 五种「小字」彼此差不到 1px。 */
-  --fs-xxl:1.75rem; --fs-xl:1.25rem; --fs-lg:1rem; --fs-md:0.875rem; --fs-sm:0.8125rem; --fs-xs:0.75rem;
+  --fs-xxl:1.75rem; --fs-xl:1.25rem; --fs-lg:1rem; --fs-md:0.9375rem; --fs-sm:0.875rem; --fs-xs:0.8125rem;
   /* ★ 2026-11-12（批次 3 / 可访问性）：字号一律用 **rem**（基准 = 浏览器/系统的根字号，通常 16px）。
      逐值换算后**视觉与改前完全一致**（28/16=1.75 等），但用户把系统字号调大时**整页跟着放大**。
      用 px 写死的字号是"用户改不动"的字号 —— 最常被无视的一类无障碍缺陷。 */
   /* 焦点环（键盘可达性的唯一可见凭据，见 app.css 的 :focus-visible 段） */
   --focus:var(--brand-2);
-  --shadow-s:0 1px 2px rgba(40,35,20,.06), 0 2px 8px -4px rgba(40,35,20,.10);
-  --shadow-m:0 2px 4px rgba(40,35,20,.06), 0 12px 32px -14px rgba(40,35,20,.22);
+  --shadow-s:0 1px 2px rgba(40,35,20,.04), 0 2px 8px -4px rgba(40,35,20,.08);
+  --shadow-m:0 2px 4px rgba(40,35,20,.05), 0 8px 24px -12px rgba(40,35,20,.18);
   --shadow-l:0 4px 12px rgba(40,35,20,.10), 0 28px 64px -20px rgba(40,35,20,.30);
   --top-h:64px; --side-w:208px; --drawer-w:600px;
+  --control-h:2.75rem; --control-sm-h:2.25rem; --control-xs-h:2rem; --status-h:2.25rem;
   --font-ui:'Microsoft YaHei UI','Segoe UI Variable Text','Segoe UI','PingFang SC','Hiragino Sans GB','Source Han Sans SC','Noto Sans CJK SC',system-ui,-apple-system,sans-serif;
   --font-num:'Consolas','JetBrains Mono','Segoe UI',var(--font-ui);
   --ease:cubic-bezier(.2,.7,.3,1);
@@ -77,7 +76,7 @@ html[data-theme="dark"]{
   --line2:#3c4557;
   --text:#e7eaf2;
   --text2:#aab3c4;
-  --text3:#7d8798;
+  --text3:#9ca8bc;
   --brand:#7b88ee;
   --brand-2:#8f9bf5;
   --brand-soft:#232a4a;
@@ -102,7 +101,7 @@ html,body{margin:0;padding:0;height:100%}
 body{
   background:var(--bg-grad) fixed,var(--bg);
   color:var(--text);
-  font:0.9375rem/1.7 var(--font-ui);
+  font:0.9375rem/1.75 var(--font-ui);
   -webkit-font-smoothing:antialiased;
   overflow:hidden;
 }

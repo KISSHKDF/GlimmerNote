@@ -182,7 +182,7 @@ console.log('\n═══ ④ 合并录入抽屉：题号连排 / 分节不重置
   A('★ 分节标题只带学科名，不带题号（题号连排不重置）', /'── ' \+ \(batches\[k\]\.subject \|\| ''\)/.test(paper), '');
   A('★ 提交按题回查所属批次（ownerOf 拆分）', /const ownerOf = \{\}/.test(paper) && /ownerOf\[p\.split\('=' \)\[0\]\]/.test(paper.replace(/\s+/g, ' ')) || /ownerOf\[/.test(paper), '');
   A('★ 逐批落库仍走唯一写入口 H.mark（\'批改\'）', /H\.mark\('批改', \{ paper: j\.paper/.test(paper), '');
-  A('★ 任一批失败响亮报错（不吞批）', /回录失败/.test(paper) && /已批改（' \+ jobs\.length \+ ' 批）/.test(paper), '');
+  A('★ 任一批失败响亮报错（不吞批）', /录入对错失败/.test(paper) && /已批改（' \+ jobs\.length \+ ' 批）/.test(paper), '');
   A('★ 合并模式说明写进抽屉（按纸上顺序一次录完）', /同一次打印拆成的 ' \+ batches\.length \+ ' 个批次/.test(paper), '');
   A('★ CSS 有分节标题样式（.lg-gsec）', /\.lg-gsec\{/.test(css), '');
 

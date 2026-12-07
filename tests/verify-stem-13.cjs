@@ -149,7 +149,8 @@ async function main() {
   A('还原后问题清零且无mtime告警', restored.ok && restored.problems.length === 0 && !restored.meta.mtimeSuspect);
   for (const c of cases) A(c.label + ' 还原后逐张恢复有效', restored.cards[c.key] === '有效');
   const floor = require('./断言基线.json').quick[path.basename(__filename)];
-  A('实际逐断言数不低于保留的旧下限', total >= floor, `${total} >= ${floor}`);
+  const finalTotal = total + 1;  // 基线是 RESULT 的总数，包含下面这条预算检查本身
+  A('实际逐断言数不低于保留的旧下限', finalTotal >= floor, `${finalTotal} >= ${floor}`);
 }
 
 main().catch(e => A('测试执行完整', false, e.stack || String(e))).finally(() => {

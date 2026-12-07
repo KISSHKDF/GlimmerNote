@@ -138,8 +138,8 @@ A('shell.js 的 ROUTES 里 paper 的 badge 用 basketCount()',
   /badge:\s*\(\)\s*=>\s*M\.basketCount\(\)/.test(shellSrc));
 A('shell.js 里不再出现 basket().length 当角标',
   !/badge:\s*\(\)\s*=>\s*M\.basket\(\)\.length/.test(shellSrc));
-A('paper.js 的副标题（篮里 N 题）用 basketCount()',
-  /'篮里 '\s*\+\s*M\.basketCount\(\)/.test(paperSrc));
+A('paper.js 的副标题（已选 N 题）用 basketCount()',
+  /'已选 '\s*\+\s*M\.basketCount\(\)/.test(paperSrc));
 A('model.js 提供 basketCount 且实现为 basketCards().length',
   /M\.basketCount\s*=\s*function\s*\(\)\s*\{\s*return M\.basketCards\(\)\.length;\s*\}/.test(rd('src/app/js/model.js')));
 
@@ -196,9 +196,9 @@ A('页头 hint 说清这页干什么用', /录入对错/.test(paperSrc) && /印�
  * 每条判据都"改前必红"（删掉 guard / 删掉壳模式条件，立刻为假）。 */
 console.log('\n═══ ⑤ 未入账就打印必须当场警告 ═══');
 {
-  A('卷面上方有常驻警告条（未入账时）', /这张卷还没入账/.test(paperSrc));
+  A('卷面上方常驻说明先保存再打印，且仅打印不保存记录', /先点「保存到待批改」，再打印/.test(paperSrc) && /仅打印不会保存复习记录/.test(paperSrc));
   A('警告条只在桌面壳里出现（浏览器模式没有入账能力，不该误报）',
-    /H\.mode === 'shell' && !allCommitted \?/.test(paperSrc));
+    /H\.mode === 'shell' && !allCommitted && !fromBatch \?/.test(paperSrc));
   A('三个打印按钮都过 printGuard（漏一个就等于没护栏）',
     /printGuard\(\); doPdf\('paper'/.test(paperSrc) &&
     /printGuard\(\); doPrint\('paper'\)/.test(paperSrc) &&
@@ -206,14 +206,14 @@ console.log('\n═══ ⑤ 未入账就打印必须当场警告 ═══');
   A('printGuard 用 allCommitted 判（与「已入账 ✓」同口径，不另立第二套判据）',
     /if \(H\.mode !== 'shell' \|\| allCommitted\) return;/.test(paperSrc));
   A('printGuard 只提示不硬拦（先打一份看版式是合理需求）',
-    /S\.toast\('⚠ 这张卷还没入账/.test(paperSrc));
+    /S\.toast\('这张卷还未保存/.test(paperSrc) && /仅打印不会创建复习记录/.test(paperSrc));
 
   /* 阴性自证：把护栏真的删掉，判据必须变假（否则这些断言是恒真摆设）。
      做法＝把三条"纸面判据"抽成同一个谓词，再喂三个"改坏"变形的源码，逐个断言为假。 */
   const predGuardCalls = s => /printGuard\(\); doPdf\('paper'/.test(s) &&
     /printGuard\(\); doPrint\('paper'\)/.test(s) &&
     /printGuard\(\); doPdf\('ans'/.test(s);
-  const predShellCond = s => /H\.mode === 'shell' && !allCommitted \?/.test(s);
+  const predShellCond = s => /H\.mode === 'shell' && !allCommitted && !fromBatch \?/.test(s);
   const predGuardBody = s => /if \(H\.mode !== 'shell' \|\| allCommitted\) return;/.test(s);
 
   A('前置（样本）：现版源码三条谓词**全真**（判据不是恒假）',
@@ -223,7 +223,7 @@ console.log('\n═══ ⑤ 未入账就打印必须当场警告 ═══');
   A('自证 · 变形A（删掉全部 printGuard 调用）谓词①立刻为假', !predGuardCalls(mutA),
     '残留 printGuard() 调用=' + (mutA.match(/printGuard\(\);/g) || []).length);
 
-  const mutB = paperSrc.replace(/H\.mode === 'shell' && !allCommitted \?/g, '(false ?');  // 变形B：去掉壳模式条件
+  const mutB = paperSrc.replace(/H\.mode === 'shell' && !allCommitted && !fromBatch \?/g, '(false ?');  // 变形B：去掉壳模式条件
   A('自证 · 变形B（去掉「只在壳模式」条件）谓词②立刻为假', !predShellCond(mutB));
 
   const mutC = paperSrc.replace(/if \(H\.mode !== 'shell' \|\| allCommitted\) return;/, '');  // 变形C：掏空判断体
@@ -383,7 +383,7 @@ console.log('\n═══ ⑦ 台账能找回当初那张卷 ═══');
   A('入口在卷面页接上复原逻辑（点 data-open → batchToSheet/groupToSheet → preview）',
     /querySelectorAll\('\[data-open\]'\)/.test(paperSrc) && /V\.batchToSheet\(/.test(paperSrc) && /V\.groupToSheet\(/.test(paperSrc));
   A('复原卷的返回键回台账而不是回编卷（编卷屏是空篮子，会让人以为卷丢了）',
-    /fromBatch \? '← 回台账'/.test(paperSrc) && /if \(fromBatch\) mode = 'ledger'/.test(paperSrc));
+    /fromBatch \? '← 历史试卷'/.test(paperSrc) && /if \(fromBatch\) mode = 'ledger'/.test(paperSrc));
 
   /* 阴性自证：用"想当然的旧写法"（缺卡直接 **跳过**）跑同一条判据，必须变红。
      这条对照比正则改源码更硬：它就是任何人第一版会写出来的实现（map+filter(Boolean)），
@@ -416,7 +416,7 @@ console.log('\n═══ ⑧ 卷面操作条吸顶 ═══');
 
   A('★ 卷面操作条挂上吸顶类 pv-bar', predBarCls(paperSrc));
   A('★ 返回键升级为普通按钮（不再 sm ghost 小号——用户原话「按钮很小，不容易发现」）', predBackBtn(paperSrc));
-  A('返回键文案仍是「← 回台账」（复原态）/「← 回编卷」（新组卷）', /fromBatch \? '← 回台账' : '← 回编卷'/.test(paperSrc));
+  A('返回键明确区分「← 历史试卷」和「← 返回选题」', /fromBatch \? '← 历史试卷' : '← 返回选题'/.test(paperSrc));
   A('★ CSS 里真的 sticky 钉在 #view 滚动容器顶端（参照系必须是 #view，不是 window）', predCss(cssSrc));
   A('吸顶条有不透明底色（否则滚动时卷面文字会从缝里穿过去）', /#view \.pv-bar\{[^}]*background:var\(--bg\)/.test(cssSrc));
 

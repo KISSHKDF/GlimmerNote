@@ -176,7 +176,7 @@
   "neg-v2-smoke.cjs": 23,
   "neg-review-counts.cjs": 120,
   "neg-review-requeue-undo.cjs": 20,
-  "neg-due-counts-converge.cjs": 30,
+  "neg-due-counts-converge.cjs": 36,
   "neg-tool-convergence.cjs": 89,
   "neg-health-summary.cjs": 27,
   "neg-ledger-preservation.cjs": 52,
@@ -239,7 +239,13 @@
   "neg-mastery-last-result.cjs": 11,
   "neg-withdraw-flat.cjs": 32,
   "neg-withdraw-transaction.cjs": 19,
-  "neg-snapshot-binary-restore.cjs": 13
+  "neg-snapshot-binary-restore.cjs": 13,
+  "neg-selection-flow.cjs": 22,
+  "neg-interface-polish.cjs": 49,
+  "neg-model-resilience.cjs": 45,
+  "neg-review-lifecycle.cjs": 25,
+  "neg-elo-replay.cjs": 41,
+  "neg-atomic-flush.cjs": 75
  },
  "_legacyNote": "旧扁平格式的基线（2026-12-02 之前）；分档后不再参与对账",
  "quick": {
@@ -381,7 +387,7 @@
   "e2e-pending-conflict-ruling.mjs": 16,
   "neg-print-preview-close-latency.cjs": 20,
   "neg-review-requeue-undo.cjs": 20,
-  "neg-due-counts-converge.cjs": 30,
+  "neg-due-counts-converge.cjs": 36,
   "neg-tool-convergence.cjs": 89,
   "neg-lost-verify.cjs": 24,
   "neg-recyclebin-recovery.cjs": 10,
@@ -410,7 +416,14 @@
   "neg-mastery-last-result.cjs": 11,
   "neg-withdraw-flat.cjs": 32,
   "neg-withdraw-transaction.cjs": 19,
-  "neg-snapshot-binary-restore.cjs": 13
+  "neg-snapshot-binary-restore.cjs": 13,
+  "neg-selection-flow.cjs": 22,
+  "neg-interface-polish.cjs": 49,
+  "neg-model-resilience.cjs": 45,
+  "neg-review-lifecycle.cjs": 25,
+  "neg-elo-replay.cjs": 41,
+  "neg-atomic-flush.cjs": 75,
+  "neg-selection-browser.cjs": 262
  },
  "full": {
   "chunk-roundtrip.cjs": 25,
@@ -584,7 +597,7 @@
   "neg-ink-conflict-false-positive.cjs": 61,
   "e2e-pending-conflict-ruling.mjs": 16,
   "neg-review-requeue-undo.cjs": 20,
-  "neg-due-counts-converge.cjs": 30,
+  "neg-due-counts-converge.cjs": 36,
   "neg-tool-convergence.cjs": 89,
   "neg-lost-verify.cjs": 24,
   "neg-recyclebin-recovery.cjs": 10,
@@ -613,6 +626,13 @@
   "neg-mastery-last-result.cjs": 11,
   "neg-withdraw-flat.cjs": 32,
   "neg-withdraw-transaction.cjs": 19,
-  "neg-snapshot-binary-restore.cjs": 13
+  "neg-snapshot-binary-restore.cjs": 13,
+  "neg-selection-flow.cjs": 22,
+  "neg-interface-polish.cjs": 49,
+  "neg-model-resilience.cjs": 45,
+  "neg-review-lifecycle.cjs": 25,
+  "neg-atomic-flush.cjs": 75,
+  "neg-elo-replay.cjs": 41,
+  "neg-selection-browser.cjs": 262
  }
 }

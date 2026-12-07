@@ -16,7 +16,7 @@
  *   ③ `M.inBookCount` 是「在册」的唯一口径（不含已归档），状态条与首页共用。
  *
  * 本用例覆盖：
- *   A 合成库上复算三个口径的数，验证它们的关系（差额 = 已掌握 + 等批改）；
+ *   A 合成库上复算三个口径的数（差额 = 已掌握 + 准入阻塞 + 等批改），含阻塞且待批改；
  *   B 三个界面模板里的到期数**都来自 dueBuckets**，不再各数一遍（源码静态断言）；
  *   C 界面必须写出差额说明（否则用户仍会以为数据在丢）；
  *   D 在册数口径统一（状态条与首页都用 inBookCount）；
@@ -72,16 +72,19 @@ function buildState() {
     mkCard('F01', { nextDue: dayAhead(4) }),                                    // 未到期
     mkCard('N01', { nextDue: '' }),                                               // 未复习
     mkCard('A01', { nextDue: dayAgo(1), status: '已归档' }),                  // 已归档
+    mkCard('B01', { nextDue: dayAgo(1), blindStatus: '未盲解' }),             // 到期·盲解阻塞
+    mkCard('B02', { nextDue: dayAgo(1), reviewStatus: '复习中·待批改' }),      // 到期·准入阻塞且待批改
+    mkCard('B03', { nextDue: dayAhead(2) }),                                 // 非到期·准入阻塞
   ];
   const items = cards;
   return {
     data: [{ name: '甲生', subjects: [{ name: '数学', items }] }],
-    admit: {}, blindFresh: {}, figState: {},
+    admit: { '甲生|B02': { ok: false, why: '答案来源未核实' }, '甲生|B03': { ok: false, why: '答案来源未核实' } }, blindFresh: {}, figState: {},
     pending: { items: [] },
   };
 }
 
-function makeEnv(state) {
+function makeEnv(state, source = read('model.js')) {
   const CTB = { host: { mode: 'shell', root: 'https://fixture.invalid/' } };
   const ctx = {
     CTB, console, setTimeout, clearTimeout, setInterval, clearInterval, Date, Math, JSON, Promise,
@@ -92,7 +95,7 @@ function makeEnv(state) {
   ctx.document = { addEventListener() { }, removeEventListener() { }, documentElement: {}, body: {}, createElement: () => ({ style: {}, addEventListener() { }, appendChild() { } }) };
   vm.createContext(ctx);
   vm.runInContext(read('util.js'), ctx, { filename: 'util.js' });
-  vm.runInContext(read('model.js'), ctx, { filename: 'model.js' });
+  vm.runInContext(source, ctx, { filename: 'model.js' });
   const M = CTB.model;
   M.applyState(state);
   return { M, CTB };
@@ -103,27 +106,31 @@ console.log('== A · 合成库上复算三个口径 ==');
   const env = makeEnv(buildState());
   const M = env.M;
   const b = M.dueBuckets(M.cardsOf());
-  /* 合成库预期：账面到期 = D01/D02/D03/M01/M02/P01 = 6（不含已归档 A01）
+   /* 合成库预期：账面到期 = D01/D02/D03/M01/M02/P01/B01/B02 = 8（不含已归档 A01）
      复习流到期池（duePool，含等批改，因为 reviewPool 不排除它）= D01/D02/D03/P01 = 4
      现在就能练（duePractice，扣掉等批改）= D01/D02/D03 = 3
-     已掌握待清 = 2；等批改 = 1；已归档 = 1；在册 = 8（9 张减 1 张已归档） */
-  A('A1 账面到期 = 6（含已掌握与待批改）', b.dueAll === 6, 'dueAll=' + b.dueAll);
+      已掌握待清 = 2；可练等批改 = 1；到期准入阻塞 = 2；已归档 = 1；在册 = 11 */
+  A('A1 账面到期 = 8（含已掌握、待批改与准入阻塞）', b.dueAll === 8, 'dueAll=' + b.dueAll);
   A('★ A2 复习流到期池 = 4（含等批改，与 reviewPool 同源）', b.duePool === 4, 'duePool=' + b.duePool);
   A('★ A3 现在就能练 = 3（扣掉等批改）', b.duePractice === 3, 'duePractice=' + b.duePractice);
   A('A4 到期但已掌握 = 2', b.dueMastered === 2, 'dueMastered=' + b.dueMastered);
   A('A5 到期且等批改 = 1', b.duePending === 1, 'duePending=' + b.duePending);
-  A('★ A6 三个数能互相印证：dueAll = duePractice + dueMastered + duePending',
-    b.dueAll === b.duePractice + b.dueMastered + b.duePending,
-    `${b.dueAll} vs ${b.duePractice}+${b.dueMastered}+${b.duePending}`);
+  A('★ A6 账面到期 = 现在可练 + 已掌握 + 可练等批改 + 准入阻塞',
+    b.dueAll === b.duePractice + b.dueMastered + b.duePending + b.dueBlocked,
+    `${b.dueAll} vs ${b.duePractice}+${b.dueMastered}+${b.duePending}+${b.dueBlocked}`);
   A('★ A7 复习流口径 = 现在就能练 + 等批改', b.duePool === b.duePractice + b.duePending,
     `${b.duePool} vs ${b.duePractice}+${b.duePending}`);
-  A('A8 在册 = 8（不含已归档）', b.inBook === 8, 'inBook=' + b.inBook);
+  A('A8 在册 = 11（不含已归档）', b.inBook === 11, 'inBook=' + b.inBook);
   A('A9 已归档 = 1', b.archived === 1, 'archived=' + b.archived);
   A('★ A10 inBookCount 与 dueBuckets.inBook 一致（同一口径）', M.inBookCount() === b.inBook,
     M.inBookCount() + ' vs ' + b.inBook);
   /* ⚠ 逾期天数：合成库的到期日是 2026-11-30，今天 2026-12-01 ⇒ 逾期 1 天。
      `overdueMax` 取自 `pool.due`（复习流口径，含等批改那批）⇒ 也是 1 天。 */
   A('A11 最长逾期天数取自复习流到期池（到期日=昨天 ⇒ 逾期 1 天）', b.overdueMax === 1, 'overdueMax=' + b.overdueMax);
+  A('A12 到期准入阻塞含被拦的待批改题，不含未来阻塞题', b.dueBlocked === 2 && b.blocked === 3, JSON.stringify(b));
+  A('A13 待批改总量保留准入阻塞题，可练到期待批改另计', b.pendingReview === 2 && b.duePending === 1, JSON.stringify(b));
+  const ready = M.reviewPool().due.filter(x => x.card.reviewStatus !== '复习中·待批改');
+  A('A14 现在可练数与真实复习池扣掉待批改后的集合一致', b.duePractice === ready.length, 'ready=' + ready.length);
 }
 
 console.log('\n== B · 三个界面都从 dueBuckets 取数（不再各数一遍）==');
@@ -189,9 +196,9 @@ console.log('\n== D · 阴性自证：判据必须真的会红 ==');
     const M2 = CTB.model;
     M2.applyState(buildState());
     const b2 = M2.dueBuckets(M2.cardsOf());
-    const converged = b2.dueAll === b2.duePractice + b2.dueMastered + b2.duePending;
+    const converged = b2.dueAll === b2.duePractice + b2.dueMastered + b2.duePending + b2.dueBlocked;
     A('★★ D2 坏版本下三个数不再互相印证（= A6 判据会红）', !converged,
-      `${b2.dueAll} vs ${b2.duePractice}+${b2.dueMastered}+${b2.duePending}`);
+      `${b2.dueAll} vs ${b2.duePractice}+${b2.dueMastered}+${b2.duePending}+${b2.dueBlocked}`);
   }
   /* 变异2：把「等批改」那一桶去掉（duePending 恒 0）⇒ 「复习流口径 = 现在就能练 + 等批改」这条恒等式破。 */
   {
@@ -219,6 +226,15 @@ console.log('\n== D · 阴性自证：判据必须真的会红 ==');
         b3.duePool !== b3.duePractice + b3.duePending,
         `${b3.duePool} vs ${b3.duePractice}+${b3.duePending}`);
     }
+  }
+  const oldBlocked = model.replace('      if (!M.canGroup(c)) { b.dueBlocked++; continue; }', '');
+  A('D8 准入阻塞旧行为锚点可唯一移除', oldBlocked !== model && model.split('      if (!M.canGroup(c)) { b.dueBlocked++; continue; }').length === 2);
+  if (oldBlocked !== model) {
+    const old = makeEnv(buildState(), oldBlocked).M;
+    const counts = old.dueBuckets();
+    const ready = old.reviewPool().due.filter(x => x.card.reviewStatus !== '复习中·待批改').length;
+    A('D9 旧行为虚报现在可练且把准入阻塞待批改混入可练等批改', counts.duePractice > ready && counts.duePending === 2, JSON.stringify(counts));
+    A('D10 旧行为破坏复习池口径恒等式', counts.duePool !== counts.duePractice + counts.duePending, JSON.stringify(counts));
   }
   /* 变异3：把状态条的 inBookCount 换回 M.cards.length */
   const shelljs = read('shell.js');

@@ -241,7 +241,7 @@
          86 = 账面到期（建议日已到，只排除已归档）—— 含已掌握、含「复习中·待批改」
          34 = 复习流到期池（再排除已掌握、准入不过）—— **含**「等批改」（reviewPool 不排除它）
          20 = 现在就能练（到期、可练、且**不是**「等批改」；题库状态筛选是互斥划分，待批改优先）
-       三者的差是**有名字的**：差额来自「已掌握但没清建议日」与「印过卷等家长批改」。
+        三者的差是**有名字的**：差额来自已掌握待清、准入阻塞与已过准入但等批改。
      本函数是**唯一口径真源**：各界面报数从这里取，并在界面上说清自己报的是哪一个。
       ⚠ 不许各界面再自己数一遍（那正是本缺陷的成因）。
       ⚠ 口径钉死（真库实测恒等式，2026-12-01）：
@@ -249,8 +249,11 @@
         「等批改」是**独立一桶**：印过卷、等家长批改的题，题库状态筛选里「待批改」优先于「到期」，
         所以它不进「状态=到期」那一桶（20）；而复习流的 `reviewPool` **不排除**它
         （既有契约，`tests\neg-review-counts.cjs` 钉着）⇒ 复习流那个数（34）含这 14 张。
-        ⇒ 本函数把几个口径**分开报**（duePool = 复习流口径 / duePractice = 现在就能练），
-        界面自己挑要报哪个，并说明差额去哪。 */
+         ⇒ 本函数把几个口径**分开报**（duePool = 复习流口径 / duePractice = 现在就能练）。
+         常规复习准入阻塞的到期题另计 dueBlocked（包括此类待批改题），不能算作现在可练：
+           dueAll = duePractice + duePending + dueMastered + dueBlocked
+           duePool = duePractice + duePending
+         pendingReview 仍是所有待批改题的总量，不与 duePending 混用。 */
   M.dueBuckets = function (all = M.cardsOf()) {
     const b = {
       total: 0,                    // 在册题总数（含已归档）
@@ -260,7 +263,8 @@
       duePool: 0,                  // 复习流到期池的数（含等批改，因为 reviewPool 不排除它）
       mastered: 0, archived: 0, blocked: 0, pendingReview: 0,
       dueMastered: 0,              // 到期但已掌握（账面到期里"练不了"的部分）
-      duePending: 0,               // 到期且在等批改（印过卷、等家长批改）
+      duePending: 0,               // 到期且准入通过、在等批改
+      dueBlocked: 0,               // 到期且常规复习准入阻塞（不在册或准入失败；含待批改题）
       overdueMax: 0,
     };
     const pool = M.reviewPool(all);
@@ -280,6 +284,7 @@
       if (arch || M.dueInfo(c).code !== 'due') continue;
       b.dueAll++;
       if (M.mastered(c)) { b.dueMastered++; continue; }
+      if (!M.canGroup(c)) { b.dueBlocked++; continue; }
       if (c.reviewStatus === '复习中·待批改') { b.duePending++; continue; }
       b.duePractice++;
     }
@@ -450,10 +455,73 @@
       refs: (s.queue || []).map(r => ({ kid: r.kid, subject: r.subject, id: r.card.id, key: r.key || (r.kid + '|' + r.subject + '|' + r.card.id), _rq: r._rq || 0 })),
     });
   };
-  /** 启动恢复：把上次没落完的会话接回来。返回 {restored, dropped}（供 UI 提示）。 */
+  /* 恢复草稿先验结构，任何失败都保留原始存储与现有会话；不把坏记录当作已删卡丢弃。 */
+  function invalidSession(field) {
+    throw new Error('复习会话恢复失败：草稿字段「' + field + '」无效。原草稿已保留，现有会话未改动。');
+  }
+  function validateSessionSnapshot(saved) {
+    const object = x => !!x && typeof x === 'object' && !Array.isArray(x);
+    const text = x => typeof x === 'string' && x.trim().length > 0;
+    if (!object(saved)) invalidSession('快照');
+    if (!Array.isArray(saved.refs) || !saved.refs.length) invalidSession('refs');
+    const refKey = r => r.kid + '|' + r.subject + '|' + r.id;
+    function checkRef(r, field) {
+      if (!object(r) || !text(r.kid) || !text(r.subject) || !text(r.id)) invalidSession(field);
+    }
+    saved.refs.forEach((r, i) => {
+      checkRef(r, 'refs[' + i + ']');
+      if (r._rq !== undefined && r._rq !== 0 && r._rq !== 1) invalidSession('refs[' + i + ']._rq');
+    });
+    const refs = new Set(saved.refs.map(refKey));
+    const queueKeys = new Set(saved.refs.flatMap(r => [r.kid + '|' + r.id, refKey(r)]));
+    if (saved.idx !== undefined && (!Number.isInteger(saved.idx) || saved.idx < 0 || saved.idx > saved.refs.length)) invalidSession('idx');
+    if (saved.quick !== undefined && typeof saved.quick !== 'boolean') invalidSession('quick');
+    if (saved.startedAt !== undefined && !text(saved.startedAt)) invalidSession('startedAt');
+    for (const name of ['results', 'skipped', 'committed']) {
+      if (saved[name] !== undefined && !object(saved[name])) invalidSession(name);
+    }
+    function checkResult(r, field) {
+      checkRef(r, field);
+      if (!refs.has(refKey(r)) || !['对', '半对', '错'].includes(r.res)) invalidSession(field);
+      for (const name of ['date', 'by', 'note']) {
+        if (r[name] !== undefined && typeof r[name] !== 'string') invalidSession(field + '.' + name);
+      }
+      if (r.causeConfirmedByNote !== undefined && typeof r.causeConfirmedByNote !== 'boolean') invalidSession(field + '.causeConfirmedByNote');
+    }
+    for (const [key, r] of Object.entries(saved.results || {})) {
+      checkResult(r, 'results.' + key);
+      if (key !== refKey(r)) invalidSession('results.' + key + '.key');
+    }
+    for (const [key, group] of Object.entries(saved.committed || {})) {
+      if (!object(group) || !text(group.paperId) || !Array.isArray(group.list)) invalidSession('committed.' + key);
+      group.list.forEach((r, i) => {
+        checkResult(r, 'committed.' + key + '.list[' + i + ']');
+        if (key !== r.kid + '|' + r.subject) invalidSession('committed.' + key + '.key');
+      });
+    }
+    for (const [key, value] of Object.entries(saved.skipped || {})) {
+      if (!queueKeys.has(key) || (value !== 0 && value !== 1 && typeof value !== 'boolean')) invalidSession('skipped.' + key);
+    }
+    if (saved.gradeLog !== undefined && !Array.isArray(saved.gradeLog)) invalidSession('gradeLog');
+    (saved.gradeLog || []).forEach((ev, i) => {
+      const field = 'gradeLog[' + i + ']';
+      if (!object(ev) || !Number.isInteger(ev.idxBefore) || ev.idxBefore < -1 || ev.idxBefore > saved.refs.length) invalidSession(field);
+      if (ev.kind === 'skip') {
+        if (!queueKeys.has(ev.key)) invalidSession(field + '.key');
+      } else {
+        checkResult(ev, field);
+        if ((ev.kind !== undefined && ev.kind !== 'grade') || ev.key !== refKey(ev)) invalidSession(field + '.key');
+      }
+    });
+  }
+  /** 启动恢复：返回 {restored, dropped}。坏草稿抛错保留原件；合法全撤卡沿用清键契约。 */
   M.restoreSession = function () {
-    const saved = U.lsGet(M.SESSION_KEY, null);
-    if (!saved || !Array.isArray(saved.refs) || !saved.refs.length) return { restored: false, dropped: 0 };
+    let raw;
+    try { raw = localStorage.getItem(M.SESSION_KEY); } catch (_) { invalidSession('存储不可读'); }
+    if (raw == null) return { restored: false, dropped: 0 };
+    let saved;
+    try { saved = JSON.parse(raw); } catch (_) { invalidSession('JSON'); }
+    validateSessionSnapshot(saved);
     const queue = [];
     let dropped = 0;
     const positions = [];
@@ -464,7 +532,7 @@
     }
     positions[saved.refs.length] = queue.length;
     if (!queue.length) { U.lsDel(M.SESSION_KEY); return { restored: false, dropped }; }
-    M.session = {
+    const candidate = {
       queue,
       idx: positions[U.clamp(Number(saved.idx) || 0, 0, saved.refs.length)],
       quick: saved.quick === true,
@@ -477,9 +545,9 @@
     /* 老会话（2026-12-01 之前落盘的）没有 gradeLog ⇒ 从 results 反推一条事件栈，
        否则撤销会把那条判定直接抹掉（退化成修前的老行为）。反推只能恢复"每卡最后一次"，
        老会话本来也没有"同一张卡判两次"的历史（那是修后才有的形态），所以无损失。 */
-    if (!M.session.gradeLog.length && Object.keys(M.session.results).length) {
-      const n = Object.keys(M.session.results).length;
-      M.session.gradeLog = Object.values(M.session.results).map(r => ({
+    if (!candidate.gradeLog.length && Object.keys(candidate.results).length) {
+      const n = Object.keys(candidate.results).length;
+      candidate.gradeLog = Object.values(candidate.results).map(r => ({
         key: r.kid + '|' + r.subject + '|' + r.id, id: r.id, kid: r.kid, subject: r.subject,
         res: r.res, date: r.date || U.today(), by: r.by || '', note: r.note || '',
         causeConfirmedByNote: !!r.causeConfirmedByNote,
@@ -488,22 +556,23 @@
         idxBefore: -1,
       }));
       /* 让这些事件的 idxBefore 呈递减序：最后一次判定对应最近的 idx */
-      M.session.gradeLog.forEach((ev, i) => { ev.idxBefore = Math.max(0, M.session.idx - (n - i)); });
+      candidate.gradeLog.forEach((ev, i) => { ev.idxBefore = Math.max(0, candidate.idx - (n - i)); });
     }
     /* 被剔除的卡（已撤/已改号）其判定一并清掉 —— 判定跟着卡走，卡没了判定留着
        会在结算屏变成"幽灵条目"（落库时对不上号）。 */
     const alive = new Set(queue.map(r => r.kid + '|' + r.subject + '|' + r.card.id));
     const aliveRefs = new Set(queue.map(r => r.key));
     const committedKeys = new Set();
-    for (const group of Object.values(M.session.committed)) {
+    for (const group of Object.values(candidate.committed)) {
       group.list = (Array.isArray(group.list) ? group.list : []).filter(r => alive.has(r.kid + '|' + r.subject + '|' + r.id));
       group.list.forEach(r => committedKeys.add(r.kid + '|' + r.subject + '|' + r.id));
     }
-    M.session.gradeLog = M.session.gradeLog.filter(ev => ev && (ev.kind === 'skip' ? aliveRefs.has(ev.key) : alive.has(ev.key) && !committedKeys.has(ev.key)));
-    if (dropped) M.session.gradeLog.forEach(ev => { ev.idxBefore = positions[U.clamp(Number(ev.idxBefore) || 0, 0, saved.refs.length)]; });
-    M.session.results = rebuildResults(M.session);
-    for (const key of Object.keys(M.session.skipped)) if (!aliveRefs.has(key)) delete M.session.skipped[key];
-    M.session.idx = Math.min(M.session.idx, M.session.queue.length);
+    candidate.gradeLog = candidate.gradeLog.filter(ev => ev && (ev.kind === 'skip' ? aliveRefs.has(ev.key) : alive.has(ev.key) && !committedKeys.has(ev.key)));
+    if (dropped) candidate.gradeLog.forEach(ev => { ev.idxBefore = positions[U.clamp(Number(ev.idxBefore) || 0, 0, saved.refs.length)]; });
+    candidate.results = rebuildResults(candidate);
+    for (const key of Object.keys(candidate.skipped)) if (!aliveRefs.has(key)) delete candidate.skipped[key];
+    candidate.idx = Math.min(candidate.idx, candidate.queue.length);
+    M.session = candidate;
     sessionSave();
     return { restored: true, dropped };
   };

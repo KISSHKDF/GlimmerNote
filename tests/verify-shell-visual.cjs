@@ -227,32 +227,24 @@ class Cdp {
   A('★ 提示文案不重复（同 key 只累加 ×N，不新增节点）', PR.visible === 1 && PR.uniq === 1,
     `可见 ${PR.visible} 条 / 去重后 ${PR.uniq} 条 / 文案 ${JSON.stringify(PR.texts)}`);
 
-  /* ④ 截图 + 切换断言。
-     ⚠ 两版口径说明：①文档里**没有 h1/h2**，顶栏是 `header`（class 为空）内含一个带 🏠 的视图名元素；
-     ②侧栏也**没有被选中的类**（无 `.on/.active/[aria-current]`）。所以"当前视图"只能从 header 文本里取视图名。
-     第一版用 `.topbar h1` 取标题，全返回空串 ⇒ 四条 navOk 全 ✘（**探针口径错，不是切页失败**）。
-     现在改为从 `header` 文本里匹配四个视图名，并且**切换后必须匹配到目标视图名**才算过。 */
-  const VIEWS = ['今日总览', '复习流', '题库浏览', '组卷工作台', '待办工作台', '统计分析'];
+  /* ④ 截图 + 切换断言。按稳定 data-r 点击真实导航，同时验证路由、活动导航与用户可见标题。
+     旧探针以文案寻找按钮，菜单改名后根本没点击，还把上一页截图误挂到下一页名称下。 */
+  const VIEWS = { dash: '今日总览', review: '开始复习', bank: '题库浏览', paper: '组卷打印', pending: '待办工作台', stats: '统计分析' };
   const curView = () => c.evalJs(`(function(){
-    var h=document.querySelector('header,#topbar'); if(!h) return '';
-    var t=(h.textContent||'').replace(/\\s+/g,'');
-    var names=${JSON.stringify(VIEWS)};
-    for (var i=0;i<names.length;i++) if (t.indexOf(names[i])>=0) return names[i];
-    return '';
+    var title=document.querySelector('.tb-title'), active=document.querySelector('#sidebar .nav-item[aria-current="page"]');
+    return {route:window.CTB&&CTB.shell&&CTB.shell.currentRoute(), title:title?(title.textContent||'').trim():'', active:active?active.dataset.r:''};
   })()`);
-  async function go(kw) {
+  async function go(id) {
     const before = await curView();
     const how = await c.evalJs(`(function(){
-      var items=[].slice.call(document.querySelectorAll('.side a,.side button,.side li,nav a,nav button,aside a,aside button'));
-      var hit=items.filter(function(e){return (e.textContent||'').indexOf(${JSON.stringify(kw)})>=0})[0];
+      var hit=document.querySelector('#sidebar .nav-item[data-r="'+${JSON.stringify(id)}+'"]');
       if(hit){hit.click();return 'sidebar';}
-      if(window.CTB&&CTB.app&&CTB.app.go){CTB.app.go(${JSON.stringify(kw)});return 'app.go';}
       return 'none';
     })()`);
     await sleep(900);
     const after = await curView();
-    console.log(`   切「${kw}」：${before || '(空)'} → ${after || '(空)'}  [${how}]`);
-    return after === kw;
+    console.log(`   切「${VIEWS[id]}」：${before.title || '(空)'} → ${after.title || '(空)'}  [${how}]`);
+    return how === 'sidebar' && after.route === id && after.active === id && after.title.includes(VIEWS[id]);
   }
   async function theme(t) { try { await c.evalJs(`(function(){document.documentElement.setAttribute('data-theme', ${JSON.stringify(t)}); try{localStorage.setItem('ctb2.theme', ${JSON.stringify(t)})}catch(e){} return 1})()`); } catch (e) { } await sleep(500); }
 
@@ -263,7 +255,7 @@ class Cdp {
      修法：量之前**先切回首页**（用同一个 go()，它已带"切换后必须匹配到目标视图名"的校验），
      切不过去就在那条上红，而不是把"页面不对"算成"标题样式坏了"。
      ⚠ 这段必须放在 go/curView 定义**之后**（const/函数声明不提升，提前调用会 ReferenceError）。 */
-  const homeOk = await go('今日总览');
+  const homeOk = await go('dash');
   A('★ 量「学科盘面」前先切回首页（否则量的是别的视图，空真/假红都不可信）', homeOk,
     '切回首页=' + (homeOk ? '✔' : '✘'));
   const grid = await c.evalJs(`(function(){
@@ -283,13 +275,13 @@ class Cdp {
 
   const shots = [];
   const navOk = [];
-  await go('今日总览'); await theme('light'); shots.push(await c.shot('shell-1-dash-light.png')); navOk.push(['今日总览', (await curView()) === '今日总览']);
+  const dashOk = await go('dash'); await theme('light'); shots.push(await c.shot('shell-1-dash-light.png')); navOk.push([VIEWS.dash, dashOk]);
   await theme('dark'); shots.push(await c.shot('shell-2-dash-dark.png'));
   await theme('light');
-  for (const [kw, name] of [['题库浏览', 'shell-3-bank.png'], ['复习流', 'shell-4-review.png'], ['组卷工作台', 'shell-5-paper.png'], ['待办工作台', 'shell-6-pending.png'], ['统计分析', 'shell-7-stats.png']]) {
-    const ok = await go(kw); shots.push(await c.shot(name)); navOk.push([kw, ok]);
+  for (const [id, name] of [['bank', 'shell-3-bank.png'], ['review', 'shell-4-review.png'], ['paper', 'shell-5-paper.png'], ['pending', 'shell-6-pending.png'], ['stats', 'shell-7-stats.png']]) {
+    const ok = await go(id); shots.push(await c.shot(name)); navOk.push([VIEWS[id], ok]);
   }
-  await go('今日总览'); await theme('light');
+  await go('dash'); await theme('light');
   A('★ 视图切换都真的生效（不是同一页反复截图）', navOk.every(x => x[1]), navOk.map(x => `${x[0]}:${x[1] ? '✔' : '✘'}`).join(' '));
 
   /* ⑤ 真壳里不得有 JS 异常 */

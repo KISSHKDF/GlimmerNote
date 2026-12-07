@@ -72,10 +72,10 @@ async function gradeRound(paper, answer) {
     const e = boot(); e.M.student('学生甲'); e.M.basketSet(['学生甲|M0001']); e.S.render();
     e.$('ppTitle').value = '合成专练'; e.$('ppAns').checked = false;
     e.$('ppClear').click();
-    A('清空后篮子数字和预览按钮同步变为空', e.M.basketCount() === 0 && /选题篮（0）/.test(e.document.view.innerHTML) && e.$('ppPrev').disabled);
+    A('清空后已选题数和预览按钮同步变为空', e.M.basketCount() === 0 && /已选题（0）/.test(e.document.view.innerHTML) && e.$('ppPrev').disabled);
     A('清空仍保留编辑中的卷名和选项', e.$('ppTitle').value === '合成专练' && !e.$('ppAns').checked);
     e.document.view.querySelector('[data-auto="due"]').click();
-    A('快捷圈题后重新显示实际题数并启用预览', e.M.basketCount() === 3 && /选题篮（3）/.test(e.document.view.innerHTML) && !e.$('ppPrev').disabled);
+    A('快速选题后重新显示实际题数并启用预览', e.M.basketCount() === 3 && /已选题（3）/.test(e.document.view.innerHTML) && !e.$('ppPrev').disabled);
     A('快捷圈题仍保留卷名', e.$('ppTitle').value === '合成专练');
   }
   const yes = await gradeRound(paperSource, true);

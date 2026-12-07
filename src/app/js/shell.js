@@ -6,11 +6,11 @@
 
   const ROUTES = [
     { id: 'dash', ic: '🏠', name: '今日总览', group: '学习' },
-    { id: 'review', ic: '🔁', name: '复习流', badge: () => dueCount() },
+    { id: 'review', ic: '🔁', name: '开始复习', badge: () => dueCount() },
     { id: 'bank', ic: '📚', name: '题库浏览' },
     /* ⚠ 2026-10-12：badge 走 `M.basketCount()`（配卷屏同口径），此前用 `basket().length`
        数 localStorage 键数，与配卷屏的「能配成卷的题数」分叉（同屏 5 vs 0）。 */
-    { id: 'paper', ic: '🧾', name: '组卷工作台', badge: () => M.basketCount(), gray: true },
+    { id: 'paper', ic: '🧾', name: '组卷打印', badge: () => M.basketCount(), gray: true },
     /* ★ 2026-10-27 新增「录题」：程序不带大脑，但把「怎么把照片变成错题卡」随包交付。
        放在题库之后、组卷之前 —— 用户的实际顺序是「录进来 → 挑题组卷」。
        badge 走内存里的收件箱数（进过本页才知道）；没进过就不显示角标，不额外起进程。 */
@@ -23,6 +23,7 @@
     { id: 'packs', ic: '📦', name: '经验包' },
   ];
   let route = 'dash', routeParam = null, renderGeneration = 0;
+  let paletteReturnFocus = null, paletteInertTargets = [];
   S.currentRoute = () => route;
   S.routeParam = () => routeParam;
   S.route = function (id, param) {
@@ -56,6 +57,7 @@
     const r = ROUTES.find(x => x.id === route);
     const seg = ['全部'].concat(M.students());
     const cur = M.student();
+    const dark = S.theme() === 'dark', nextTheme = dark ? '浅色' : '深色';
     return '<div class="tb-title">' + (r ? r.ic + ' ' + r.name : '拾光小册') + '</div>' +
       '<div class="tb-sub" id="tbSub"></div>' +
       '<div class="tb-sp"></div>' +
@@ -64,7 +66,7 @@
          有学生时它是"再加一个孩子"的入口（家长两个孩子很常见）。 */
       '<button class="iconbtn" id="btnNewStu" title="新建学生" aria-label="新建学生">＋</button></div>' +
       '<button class="search" id="btnPalette" aria-label="搜索题目或命令" aria-keyshortcuts="Control+k Meta+k"><span aria-hidden="true">🔍</span><span class="search-label">搜索题目或命令</span><kbd>Ctrl K</kbd></button>' +
-      '<button class="iconbtn" id="btnTheme" title="切换深浅主题" aria-label="切换深浅主题">◐</button>' +
+      '<button class="iconbtn" id="btnTheme" title="切换到' + nextTheme + '主题" aria-label="切换到' + nextTheme + '主题" aria-pressed="' + dark + '">◐</button>' +
       '<button class="iconbtn" id="btnRefresh" title="重刷数据（从磁盘重读，不动文件）" aria-label="重读数据">⟳</button>' +
       '<button class="iconbtn" id="btnHelp" title="帮助与快捷键（?）" aria-label="帮助与快捷键">?</button>';
   }
@@ -79,6 +81,7 @@
 
   /* ================= 侧栏 ================= */
   function sidebar() {
+    const mini = document.documentElement.dataset.side === 'mini';
     U.$id('sidebar').innerHTML =
       '<div class="brand"><div class="brand-logo">拾</div><div class="brand-txt"><b>拾光小册</b><i>' + (CTB.version || '') + '</i></div></div>' +
       ROUTES.map(r => {
@@ -88,10 +91,19 @@
           '<span class="ic">' + r.ic + '</span><span class="side-label">' + r.name + '</span>' +
           (n ? '<span class="nav-badge' + (r.gray ? ' gray' : '') + '">' + n + '</span>' : '') + '</button>';
       }).join('') +
-      '<button class="nav-item" id="btnSide" title="收起/展开侧栏" aria-label="收起或展开主导航"><span class="ic">⇄</span><span class="side-label">收起侧栏</span></button>' +
+      '<button class="nav-item" id="btnSide" title="' + (mini ? '展开主导航' : '收起主导航') + '" aria-label="' + (mini ? '展开主导航' : '收起主导航') + '" aria-expanded="' + (!mini) + '"><span class="ic" aria-hidden="true">⇄</span><span class="side-label">' + (mini ? '展开导航' : '收起导航') + '</span></button>' +
       '<div class="side-foot" id="sideFoot"></div>';
     document.querySelectorAll('.nav-item[data-r]').forEach(b => b.onclick = () => S.route(b.dataset.r));
-    U.$id('btnSide').onclick = () => { const on = document.documentElement.dataset.side === 'mini'; document.documentElement.dataset.side = on ? '' : 'mini'; U.lsSet('ctb2.side', on ? 'full' : 'mini'); };
+    U.$id('btnSide').onclick = () => {
+      const expand = document.documentElement.dataset.side === 'mini';
+      document.documentElement.dataset.side = expand ? '' : 'mini';
+      U.lsSet('ctb2.side', expand ? 'full' : 'mini');
+      const toggle = U.$id('btnSide');
+      toggle.setAttribute('aria-expanded', String(expand));
+      toggle.setAttribute('aria-label', expand ? '收起主导航' : '展开主导航');
+      toggle.title = expand ? '收起主导航' : '展开主导航';
+      const label = toggle.querySelector('.side-label'); if (label) label.textContent = expand ? '收起导航' : '展开导航';
+    };
   }
 
   /* ================= 状态条 ================= */
@@ -101,6 +113,7 @@
     const modeTxt = { shell: ['ok', '数据保存在本机'], server: ['ok', '本机浏览模式'], offline: ['off', '尚未读取数据'], boot: ['off', '连接中'] }[H.mode] || ['', H.mode];
     const gen = M.state && M.state.generatedAt ? new Date(M.state.generatedAt).toLocaleString('zh-CN', { hour12: false }) : '—';
     const bad = M.healthBad();
+    const basketN = M.basketCount();
     /* ★ 2026-10-30 B01：服务端数据降级必须**在界面上看得见**。
        起因：`GET /api/state` 读不出磁盘 `_状态.json`（写坏/被删/权限）时，服务端改前静默返回
        旧内存快照 + 200，界面上一切正常 —— 用户看到的"今日总览"可能早于磁盘上的最新改动。
@@ -117,6 +130,7 @@
       '<span><i class="dot ' + modeTxt[0] + '"></i>' + modeTxt[1] + '</span>' +
       '<span>在册 <b class="num">' + inBookN + '</b> 题' +
         (archN ? '<span class="muted">（已归档 ' + archN + '）</span>' : '') + '</span>' +
+      (basketN ? '<span class="sb-selection">已选入试卷 <b class="num">' + basketN + '</b> 题</span>' : '') +
       '<span class="sb-detail">未办结待办 <b class="num">' + M.pendingInScope().length + '</b></span>' +
       (bad.length ? '<span class="sb-bad" title="' + U.esc(M.healthText()) + '">⚠ 门禁降级 ' + bad.length + ' 项</span>' : '') +
       (hd ? '<span class="sb-bad" title="' + U.esc(hd.detail || '') + '">⚠ 数据可能不是最新（' + U.esc(hd.code) + '）</span>' : '') +
@@ -164,6 +178,13 @@
   S.applyTheme = function (t) {
     document.documentElement.dataset.theme = t;
     U.lsSet('ctb2.theme', t);
+    const b = U.$id('btnTheme');
+    if (b) {
+      const next = t === 'dark' ? '浅色' : '深色';
+      b.setAttribute('aria-pressed', String(t === 'dark'));
+      b.setAttribute('aria-label', '切换到' + next + '主题');
+      b.title = '切换到' + next + '主题';
+    }
   };
   S.toggleTheme = function () { S.applyTheme(S.theme() === 'dark' ? 'light' : 'dark'); S.render(); };
 
@@ -193,9 +214,32 @@
   S.maskStyle = () => (U.lsGet('gn.maskStyle', 'full') === 'blur' ? 'blur' : 'full');
   S.toggleMaskStyle = function () { U.lsSet('gn.maskStyle', S.maskStyle() === 'blur' ? 'full' : 'blur'); S.render(); };
 
+  /* 同页重绘后把焦点还给同一控件；对话框的新焦点优先，不恢复已消失的题目。 */
+  function rememberFocus() {
+    const active = document.activeElement;
+    if (!active || !active.closest) return null;
+    const host = active.closest('#topbar,#sidebar,#view');
+    if (!host || host === active) return null;
+    const attrs = ['data-r', 'data-s', 'data-k', 'data-v', 'data-key', 'data-basket', 'data-print', 'data-auto', 'data-a', 'data-go'];
+    const signature = attrs.filter(k => active.hasAttribute(k)).map(k => [k, active.getAttribute(k)]);
+    if (!active.id && !signature.length) return null;
+    return { active, host: host.id, id: active.id, tag: active.tagName, signature };
+  }
+  function restoreFocus(saved) {
+    if (!saved || saved.active.isConnected !== false) return;
+    if (!U.$id('drawerWrap').hidden || !U.$id('paletteWrap').hidden || !U.$id('lightbox').hidden) return;
+    const current = document.activeElement;
+    if (current && current !== document.body && current !== document.documentElement) return;
+    const host = U.$id(saved.host); if (!host) return;
+    const target = saved.id ? U.$id(saved.id) : [...host.querySelectorAll(saved.tag)].find(node =>
+      saved.signature.every(([key, value]) => node.getAttribute(key) === value));
+    if (target && !target.disabled && host.contains(target) && target.focus) target.focus({ preventScroll: true });
+  }
+
   /* ================= 渲染主流程 ================= */
   S.render = function () {
     const generation = ++renderGeneration;
+    const savedFocus = rememberFocus();
     try {
       sidebar();
       U.$id('topbar').innerHTML = topbar();
@@ -278,6 +322,7 @@
     renderHealth();
     try { statusbar(); } catch (e) { console.error(e); }
     refreshSub();
+    restoreFocus(savedFocus);
   };
 
   /* 顶栏副标题（2026-10-30 抽出成函数，供视图在**数据异步到位之后**再刷一次）。
@@ -292,6 +337,25 @@
     tbs.textContent = sub ? (typeof sub === 'function' ? sub() : sub) : '';
   }
   S.refreshSub = refreshSub;
+  /* 选题等页内操作只刷新派生摘要，不重建视图，也不移动当前焦点。 */
+  S.refreshNavSummary = function () {
+    document.querySelectorAll('#sidebar .nav-item[data-r]').forEach(button => {
+      const r = ROUTES.find(item => item.id === button.dataset.r);
+      if (!r || !r.badge) return;
+      const count = r.badge();
+      let badge = button.querySelector('.nav-badge');
+      if (count) {
+        if (!badge) {
+          badge = U.h('span', { class: 'nav-badge' + (r.gray ? ' gray' : '') });
+          button.appendChild(badge);
+        }
+        badge.textContent = String(count);
+      } else if (badge) badge.remove();
+      button.setAttribute('aria-label', r.name + (r.id === 'paper' ? '，已选 ' + count + ' 题' : count ? '，' + count + ' 项待处理' : ''));
+    });
+    refreshSub();
+    try { statusbar(); } catch (e) { console.error(e); }
+  };
 
   /* ================= 数据重载 ================= */
   S.reload = async function (silent) {
@@ -959,15 +1023,23 @@
   /* ================= 命令面板 ================= */
   S.palette = function (q0) {
     const wrap = U.$id('paletteWrap');
+    if (wrap.hidden) {
+      paletteReturnFocus = document.activeElement;
+      const app = U.$id('app');
+      paletteInertTargets = (app && app.children ? [...app.children] : []).filter(el => el.id !== 'paletteWrap').map(el => [el, el.inert]);
+      paletteInertTargets.forEach(([el]) => { el.inert = true; });
+    }
     wrap.hidden = false;
     const input = U.$id('paletteInput'), list = U.$id('paletteList');
+    input.setAttribute('aria-expanded', 'true');
     input.value = q0 || '';
     input.focus();
+    const close = U.$id('paletteClose'); if (close) close.onclick = S.closePalette;
     const cmds = [
-      { t: '→ 今日总览', run: () => S.route('dash') }, { t: '→ 复习流', run: () => S.route('review') },
-      { t: '→ 题库浏览', run: () => S.route('bank') }, { t: '→ 组卷工作台', run: () => S.route('paper') },
+      { t: '→ 今日总览', run: () => S.route('dash') }, { t: '→ 开始复习', run: () => S.route('review') },
+      { t: '→ 题库浏览', run: () => S.route('bank') }, { t: '→ 组卷打印', run: () => S.route('paper') },
       { t: '→ 待办工作台', run: () => S.route('pending') }, { t: '→ 统计分析', run: () => S.route('stats') },
-      { t: '→ 录题（配方任务单）', run: () => S.route('ingest') }, { t: '→ 经验包（方法卡）', run: () => S.route('packs') },
+      { t: '→ 录题（整理错题照片）', run: () => S.route('ingest') }, { t: '→ 经验包（方法卡）', run: () => S.route('packs') },
       { t: '🎨 切换深浅主题', run: () => S.toggleTheme() },
       { t: '⟳ 重刷数据（只读重进）', run: () => S.reload() },
       { t: '🔧 全量重建（重跑生成器，慢）', run: () => S.regen() },
@@ -994,6 +1066,13 @@
         }
       }
       list.innerHTML = html || '<div class="p-sect">无匹配</div>';
+      const options = [...list.querySelectorAll('.p-item[data-i],.p-item[data-card]')];
+      options.forEach((el, i) => {
+        el.id = 'paletteOption' + i;
+        el.setAttribute('role', 'option');
+        el.setAttribute('aria-selected', String(el.classList.contains('on')));
+        el.tabIndex = -1;
+      });
       list.querySelectorAll('.p-item[data-i]').forEach(el => el.onclick = () => { const c = cmds[+el.dataset.i]; S.closePalette(); c && c.run(); });
       list.querySelectorAll('.p-item[data-card]').forEach(el => el.onclick = () => { S.closePalette(); S.route('bank', { openKey: el.dataset.card }); });
       /* F-51：`draw()` 原来只在 `>` 命令分支给第一项加 `.on`，非 `>` 分支不加 ⇒
@@ -1001,29 +1080,64 @@
          统一在 draw() 末尾给首个可选项补 `.on`。 */
       const first = list.querySelector('.p-item[data-i], .p-item[data-card]');
       if (first && !list.querySelector('.p-item.on')) first.classList.add('on');
+      const active = list.querySelector('.p-item.on[data-i],.p-item.on[data-card]');
+      options.forEach(el => el.setAttribute('aria-selected', String(el === active)));
+      if (active) input.setAttribute('aria-activedescendant', active.id);
+      else input.removeAttribute('aria-activedescendant');
+      const status = U.$id('paletteStatus');
+      if (status) status.textContent = options.length
+        ? '找到 ' + options.length + ' 项' + (active ? '，当前选中：' + active.textContent.trim() : '')
+        : (q ? '没有匹配结果' : '没有可用命令');
     }
     input.oninput = draw;
     input.onkeydown = e => {
+      if (e.isComposing) return;
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); S.closePalette(); return; }
       const items = [...list.querySelectorAll('.p-item[data-i],.p-item[data-card]')];
       const on = list.querySelector('.p-item.on');
       let i = items.indexOf(on);
+      if (e.key === 'Enter') { if (on) { e.preventDefault(); on.click(); } return; }
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      if (!items.length) return;
       if (e.key === 'ArrowDown') { e.preventDefault(); i = Math.min(items.length - 1, i + 1); }
       else if (e.key === 'ArrowUp') { e.preventDefault(); i = Math.max(0, i - 1); }
-      else if (e.key === 'Enter') { if (on) on.click(); return; }
-      else if (e.key === 'Escape') { S.closePalette(); return; }
       items.forEach(el => el.classList.remove('on'));
-      if (items[i]) { items[i].classList.add('on'); items[i].scrollIntoView({ block: 'nearest' }); }
+      if (items[i]) {
+        items[i].classList.add('on');
+        items[i].setAttribute('aria-selected', 'true');
+        items.forEach(el => { if (el !== items[i]) el.setAttribute('aria-selected', 'false'); });
+        input.setAttribute('aria-activedescendant', items[i].id);
+        const status = U.$id('paletteStatus'); if (status) status.textContent = '找到 ' + items.length + ' 项，当前选中：' + items[i].textContent.trim();
+        items[i].scrollIntoView({ block: 'nearest' });
+      }
     };
     U.$id('paletteMask').onclick = S.closePalette;
     draw();
   };
-  S.closePalette = function () { U.$id('paletteWrap').hidden = true; };
+  S.closePalette = function () {
+    const wrap = U.$id('paletteWrap');
+    if (!wrap || wrap.hidden) return;
+    wrap.hidden = true;
+    const input = U.$id('paletteInput'); if (input) { input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); }
+    paletteInertTargets.forEach(([el, wasInert]) => { if (el) el.inert = wasInert; });
+    paletteInertTargets = [];
+    const ret = paletteReturnFocus; paletteReturnFocus = null;
+    const target = (ret && ret.isConnected !== false ? ret : ret && ret.id ? U.$id(ret.id) : null) || U.$id('btnPalette') || U.$id('view');
+    if (target && !target.disabled && target.focus) target.focus({ preventScroll: true });
+  };
 
   /* ================= 帮助 ================= */
   S.help = function () {
     S.drawer({
-      title: '帮助 · 快捷键 · 2.0 更新了什么（' + (CTB.version || '') + '）',
+      title: '使用帮助与快捷键',
       body: '<div class="mdv" style="font-size:13.8px">' +
+        '<h3 style="margin-top:0">常用流程</h3><ol>' +
+        '<li><b>开始使用：</b>先新建学生，再到「录题」放入照片并生成任务包。</li>' +
+        '<li><b>屏幕复习：</b>选好题源后开始，先独立做题，再翻答案并如实判分，结束后保存本次复习。</li>' +
+        '<li><b>组卷打印：</b>在题库把题选入试卷，回到组卷预览；保存后可在台账录入对错。</li>' +
+        '<li><b>记录疑问：</b>到待办工作台记下问题，补充结论后确认办结。</li>' +
+        '</ol><p>「选入试卷」只把题加入本机的临时选题列表；预览不等于保存，保存试卷后才能回看和录入对错。</p>' +
         '<h3 style="margin-top:0">键盘</h3><table class="tbl"><tbody>' +
         '<tr><td><kbd>Ctrl</kbd><kbd>K</kbd></td><td>命令面板：搜题 / 跳页 / 执行命令</td></tr>' +
         '<tr><td><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd>（复习中）</td><td>判定：对 / 半对 / 错（空格=翻开答案）</td></tr>' +
@@ -1031,18 +1145,10 @@
         '<tr><td><kbd>Esc</kbd></td><td>关闭抽屉/灯箱/面板</td></tr>' +
         '<tr><td><kbd>?</kbd></td><td>本页</td></tr>' +
         '</tbody></table>' +
-        '<h3>2.0 新在哪（对照 1.x 首页）</h3><ul>' +
-        '<li><b>复习流</b>：到期题/勾选题屏幕重做，答→判→自动组卷入账（走 <code>_标记复习.mjs</code> 唯一入口，连对 2 次=已掌握）。</li>' +
-        '<li><b>题库浏览</b>：多维筛选（学科/题型/难度/错因层/状态/盲解/有图）+ 全文搜索 + 详情抽屉（错题记录、复习史、原卷定位）。</li>' +
-        '<li><b>组卷工作台</b>：勾选/自动抽题（到期优先）→ A4 试卷 + 答案册 两件套，一键打印（泄答案防线：只出印刷题干与裁净的题干图）。</li>' +
-        '<li><b>待办工作台</b>：按「问谁」分区，证据图带高亮框定位，页内办结直落库，可导出办结包。</li>' +
-        '<li><b>统计分析</b>：错因三层矩阵、知识点弱项榜、入册/复习热力、逾期风险表、双孩子对比。</li>' +
-        '<li><b>界面</b>：纸墨双主题、侧栏信息架构、命令面板、快捷键、状态条——不再是单页长墙。</li>' +
-        '</ul>' +
-        '<h3>数据规矩（与 1.x 完全相同）</h3><ul>' +
-        '<li>磁盘唯一真源；网页只做临时台账，任何落库都走既有工具（复习=<code>_标记复习.mjs</code>，待办=<code>_待确认.mjs</code>）。</li>' +
-        '<li>不排期、不推送、不强制（a2）；组卷重做走纸质（b1）；错题永不删行；组卷必过盲解门禁。</li>' +
-        '<li>老版本的程序与 <code>首页.html</code> 一个字节都不会被改动。</li>' +
+        '<h3>数据与离线使用</h3><ul>' +
+        '<li>数据保存在本机。桌面版可保存学习记录；浏览器模式可查看和模拟练习，判分不会写入记录。</li>' +
+        '<li>试卷与答案册分别打印，答案册供家长批改使用。</li>' +
+        '<li>深浅主题可从右上角切换；按 <kbd>Ctrl</kbd><kbd>K</kbd> 可搜索题目或打开功能。</li>' +
         '</ul></div>',
     });
   };
@@ -1050,11 +1156,20 @@
   /* ================= 全局快捷键 ================= */
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
-      if (!U.$id('lightbox').hidden) return S.closeLightbox();
       if (!U.$id('paletteWrap').hidden) return S.closePalette();
+      if (!U.$id('lightbox').hidden) return S.closeLightbox();
       if (!U.$id('drawerWrap').hidden) return S.closeDrawer();
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (U.$id('paletteWrap').hidden) S.palette(); else S.closePalette(); return; }
+    if (e.key === 'Tab' && !U.$id('paletteWrap').hidden) {
+      const dialog = U.$id('paletteDialog');
+      const focusable = [...dialog.querySelectorAll('button:not([disabled]),input:not([disabled])')].filter(x => x.getClientRects().length);
+      const first = focusable[0], last = focusable[focusable.length - 1];
+      if (!first) { e.preventDefault(); dialog.focus(); }
+      else if (e.shiftKey && (document.activeElement === first || document.activeElement === dialog)) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && (document.activeElement === last || document.activeElement === dialog)) { e.preventDefault(); first.focus(); }
+      return;
+    }
     if (e.key === 'Tab' && !U.$id('drawerWrap').hidden) {
       const dialog = U.$id('drawer');
       const focusable = dialog.querySelectorAll ? [...dialog.querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex="0"]')].filter(x => x.getClientRects().length) : [];
@@ -1064,6 +1179,7 @@
       else if (!e.shiftKey && (document.activeElement === last || document.activeElement === dialog)) { e.preventDefault(); first.focus(); }
       return;
     }
+    if (!U.$id('paletteWrap').hidden) return;
     if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
     if (e.target && (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || e.target.isContentEditable)) return;
     if (!U.$id('paletteWrap').hidden || !U.$id('lightbox').hidden) return;
@@ -1088,5 +1204,16 @@
       if (a) { e.preventDefault(); S.route(a.dataset.go); }
     });
     S.render();
+    /* 固定状态条可能因字号或窄窗换行，粘底操作条跟随其真实高度留出位置。 */
+    if (typeof ResizeObserver === 'function') {
+      const bar = U.$id('statusbar');
+      const observer = new ResizeObserver(entries => {
+        const entry = entries[0];
+        if (!entry) return;
+        const height = entry.target.getBoundingClientRect().height;
+        if (height > 0) document.documentElement.style.setProperty('--status-h', Math.ceil(height) + 'px');
+      });
+      if (bar) observer.observe(bar);
+    }
   };
 })();

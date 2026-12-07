@@ -58,7 +58,7 @@
       '<div class="today-actions">' +
       (!M.students().length ? '<button class="btn primary" data-a="newStu">＋ 新建学生</button>' :
         !cards.length ? '<button class="btn primary" data-a="ingest">📥 录入第一道题</button>' :
-          due ? '<button class="btn primary" data-a="revDue">开始今日复习（到期 ' + due + '） →</button>' : '<button class="btn primary" data-a="revPick">进入复习流 →</button>') +
+          due ? '<button class="btn primary" data-a="revDue">开始今日复习（到期 ' + due + '） →</button>' : '<button class="btn primary" data-a="revPick">开始复习 →</button>') +
       (M.students().length && cards.length ? '<div class="today-secondary"><button class="btn ghost sm" data-a="ingest">录入新错题</button><button class="btn ghost sm" data-a="paper">组卷打印</button></div>' : '') +
       '</div></section>' +
 
@@ -101,7 +101,7 @@
       '</div><div class="row" style="margin-top:16px">' +
       (due ? '<button class="btn sm" data-a="revDue">只练到期（' + due + '）</button>' : '') +
       '<button class="btn sm" data-a="revPick">自选范围复习</button>' +
-      (toDo ? '<span class="small muted">' + toDo + ' 题在组卷池等批改 → <a data-a="paper">去回录</a></span>' : '') +
+      (toDo ? '<span class="small muted">' + toDo + ' 题等待批改 → <button class="btn xs ghost" data-a="paper">录入对错</button></span>' : '') +
       '</div></div></div>' +
 
       '<div class="grid g-21 today-insights">' +

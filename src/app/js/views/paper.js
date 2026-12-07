@@ -5,9 +5,9 @@
   const V = CTB.views.paper = {};
   let sheet = null;           // {title, refs:[x], opts}
   let mode = 'compose';       // compose | preview | ledger
-  let composeDraft = null, gradeGeneration = 0;
+  let composeDraft = null, gradeGeneration = 0, commitBusy = false;
 
-  V.sub = () => mode === 'ledger' ? '台账与回录' : (sheet ? '卷「' + sheet.title + '」' + sheet.refs.length + ' 题' : '篮里 ' + M.basketCount() + ' 题');
+  V.sub = () => mode === 'ledger' ? '历史试卷与录入对错' : (sheet ? '卷「' + sheet.title + '」' + sheet.refs.length + ' 题' : '已选 ' + M.basketCount() + ' 题');
 
   V.onParam = function (p) { if (p && p.reset) { mode = 'compose'; sheet = null; composeDraft = null; } };
 
@@ -16,6 +16,10 @@
     if (mode === 'preview' && sheet) return previewView(el);
     composeView(el);
   };
+  function steps(current) {
+    return '<ol class="workflow-steps" aria-label="组卷步骤">' + ['选题', '预览试卷', '保存记录', '打印', '录入对错'].map((name, i) =>
+      '<li' + (i === current ? ' aria-current="step"' : i < current ? ' class="done"' : '') + '>' + name + '</li>').join('') + '</ol>';
+  }
 
   /* ---------- 配卷 ---------- */
   function composeView(el) {
@@ -26,50 +30,52 @@
     const draft = composeDraft && composeDraft.scope === M.student() ? composeDraft : {};
     const defTitle = (kids.join('、') || M.student()) + '错题重做卷 ' + U.today();   /* 默认卷名跟篮子走，不缓存旧学生 */
     el.innerHTML =
-      '<div class="grid g-12">' +
-      '<div class="card" style="align-self:start"><div class="card-h"><b>🧾 组卷选项</b></div>' +
+      steps(0) + '<div class="paper-layout">' +
+      '<div class="card paper-options" style="align-self:start"><div class="card-h"><b>🧾 试卷设置</b></div>' +
       '<div class="stack" style="gap:12px">' +
-      '<div class="opt-item" style="flex-wrap:wrap">卷名 <input type="text" id="ppTitle" style="flex:1;min-width:180px" value="' + U.esc(draft.title == null ? defTitle : draft.title) + '"></div>' +
-      '<div class="opt-item" style="flex-wrap:wrap"><span style="white-space:nowrap">出题形态</span> <select id="ppForm" style="flex:1"><option value="stem">' + '重排题干（优先印刷版）' + '</option><option value="img">裁净题干图（题干.jpg，缺则自动降级重排题干）</option></select></div>' +
-      '<label class="opt-item"><input type="checkbox" id="ppAns" checked> 附带答案册（单独一页，家长批改用）</label>' +
-      '<label class="opt-item"><input type="checkbox" id="ppInter" checked> 学科内按难度打乱（防位置记忆；生成预览时洗一次，此后入账/打印/答案册/回录都用这一份顺序）</label>' +
-      '<div class="small muted" style="border-top:1px dashed var(--line);padding-top:10px">排卷规则：选择/判断不留作答区；填空有坑就地写（坑宽 ≈31mm），无坑留 90px 答题条；计算/解答按难度留 180/280px。</div>' +
+      '<label class="opt-item" style="flex-wrap:wrap" for="ppTitle">试卷名称 <input type="text" id="ppTitle" style="flex:1;min-width:0;width:100%" value="' + U.esc(draft.title == null ? defTitle : draft.title) + '"></label>' +
+      '<label class="opt-item" style="flex-wrap:wrap" for="ppForm">题面样式 <select id="ppForm" style="min-width:0;width:100%"><option value="stem">清晰印刷版（推荐）</option><option value="img">干净题干图片（缺图时用印刷版）</option></select></label>' +
+      '<label class="opt-item"><input type="checkbox" id="ppAns" checked> 准备独立答案册，供家长批改</label>' +
+      '<label class="opt-item"><input type="checkbox" id="ppInter" checked> 打乱同学科题目顺序</label>' +
+      '<details class="paper-guidance"><summary>排版与题序说明</summary><p>按题型自动留答题区。题序只在生成预览时打乱一次，试卷、答案册和录入对错保持一致。</p></details>' +
       '</div></div>' +
 
-      '<div class="card"><div class="card-h"><b>🎯 选题篮（' + basket.length + '）</b>' +
-      '<span class="hint">在「题库浏览」点 🧾入篮；也可下面快捷圈题</span>' +
+      '<div class="card paper-selection"><div class="card-h"><b>🎯 已选题（' + basket.length + '）</b>' +
+      '<span class="hint">从题库点「选入试卷」，或用下方按钮快速选题</span>' +
       '<span class="card-act">' +
-      (H.mode === 'shell' ? '' : '<span class="small" style="color:var(--warn)">⚠ 需桌面壳才能落账</span>') +
-      '<button class="btn sm ghost" id="ppClear">清空</button>' +
-      '<button class="btn sm primary" id="ppPrev"' + (basket.length ? '' : ' disabled') + '>👁 生成试卷预览（打印按钮在预览页右上）</button></span></div>' +
+      (H.mode === 'shell' ? '' : '<span class="small muted">浏览模式：试卷可预览、打印，复习记录需桌面版保存</span>') +
+      '<button class="btn sm ghost" id="ppClear"' + (basket.length ? '' : ' disabled') + '>清空选择</button>' +
+      '<button class="btn sm" id="ppPrev"' + (basket.length ? '' : ' disabled') + '>预览试卷</button></span></div>' +
 
       '<div class="stack" style="gap:10px">' +
       '<div id="ppRepeat"></div>' +
-      (blocked.length ? '<div class="pp-note">⚠ ' + blocked.length + ' 题没过准入（盲解/答案来源），落账时工具会拦：' + blocked.map(x => U.esc(x.card.id) + (M.admitWhy(x.card) ? '（' + U.esc(M.admitWhy(x.card)) + '）' : '')).join('、') + '</div>' : '') +
-      '<div class="row"><span class="small muted">快捷圈题：</span>' +
+      (blocked.length ? '<div class="pp-note">⚠ ' + blocked.length + ' 题还需复核，暂不能保存到待批改：' + blocked.map(x => U.esc(x.card.id) + (M.admitWhy(x.card) ? '（' + U.esc(M.admitWhy(x.card)) + '）' : '')).join('、') + '</div>' : '') +
+      '<div class="row"><span class="small muted">快速选题：</span>' +
       '<button class="btn xs" data-auto="due">全部到期题</button>' +
       '<button class="btn xs" data-auto="err">错2次以上的</button>' +
       subjects.map(s => '<button class="btn xs" data-auto="sj:' + U.esc(s) + '">' + U.esc(s) + '未复习</button>').join('') +
-      '<span class="small muted">（进复习流的题走「复习流」直接判分，不进这里）</span></div>' +
+      '</div><div class="small muted">按当前学生分别保存选题。清空或移出只取消选择，不会删除题库卡片。</div>' +
       (basket.length ? '<div class="pp-lines">' + basket.map((x, i) => line(x, i)).join('') + '</div>'
-        : '<div class="empty"><div class="e-ic">🧺</div><b>篮子是空的</b>去题库浏览勾选，或点上面「快捷圈题」</div>' +
+        : '<div class="empty"><div class="e-ic">🧾</div><b>还没有选题</b><div class="e-sub">去题库点「选入试卷」，或点上面的快速选题。选好后即可预览。</div></div>' +
         '<div class="row"><button class="btn" data-go="bank">📚 去题库选题</button></div>') +
       '</div></div></div>' +
 
       /* 底部操作条（rc.5 找回 v1 的浮动条：下一步去哪，永远摆在眼前） */
       '<div class="card pp-basket" style="margin-top:16px"><div class="row">' +
       '<b style="font-size:16px">已选 <span class="num" style="color:var(--brand)">' + basket.length + '</span> 题</b>' +
-      '<span class="small muted">跨学科会自动拆成多个批次记账（台账里同一次打印的几批仍显示为一张卷）；被盲解/答案来源门禁拦的题入账时可剔除</span>' +
+      '<span class="small muted">下一步先看题面和答案册，再保存、打印</span>' +
       '<span class="tb-sp"></span>' +
-      '<button class="btn ghost" id="pbClear2"' + (basket.length ? '' : ' disabled') + '>清空</button>' +
-      '<button class="btn" id="pbLedger2">📒 台账 / 回录</button>' +
-      '<button class="btn primary" style="font-size:15px;padding:12px 22px" id="pbPrev2"' + (basket.length ? '' : ' disabled') + '>🖨 下一步：生成试卷预览并打印 →</button>' +
+      '<button class="btn ghost" id="pbClear2"' + (basket.length ? '' : ' disabled') + '>清空选择</button>' +
+      '<button class="btn" id="pbLedger2">📒 历史试卷 / 录入对错</button>' +
+      '<button class="btn primary" id="pbPrev2"' + (basket.length ? '' : ' disabled') + '>下一步：预览试卷 →</button>' +
       '</div></div>';
 
     U.$id('ppForm').value = draft.form || 'stem';
     U.$id('ppAns').checked = draft.ans !== false;
     U.$id('ppInter').checked = draft.inter !== false;
     const remember = () => { composeDraft = { scope: M.student(), title: U.$id('ppTitle').value, form: U.$id('ppForm').value, ans: U.$id('ppAns').checked, inter: U.$id('ppInter').checked }; };
+    U.$id('ppTitle').oninput = remember;
+    ['ppForm', 'ppAns', 'ppInter'].forEach(id => { U.$id(id).onchange = remember; });
     U.$id('ppClear').onclick = () => { remember(); M.basketClear(); sheet = null; S.render(); };
     el.querySelectorAll('[data-auto]').forEach(b => b.onclick = () => {
       const v = b.dataset.auto;
@@ -77,8 +83,9 @@
       if (v === 'due') list = M.cardsOf().filter(x => M.dueInfo(x.card).code === 'due' && M.canGroup(x.card));
       else if (v === 'err') list = M.cardsOf().filter(x => (x.card.errorCount || 1) >= 2 && M.canGroup(x.card));
       else { const sj = v.slice(3); list = M.cardsOf().filter(x => x.subject === sj && !x.card.reviewCount && M.canGroup(x.card)); }
+      const before = M.basketCount();
       const cur = new Set(M.basket()); list.forEach(x => cur.add(x.kid + '|' + x.card.id)); M.basketSet([...cur]);
-      S.toast('圈入 ' + list.length + ' 题（现 ' + M.basket().length + '）', 'ok');
+      S.toast('新选入 ' + (M.basketCount() - before) + ' 题，已选共 ' + M.basketCount() + ' 题', 'ok');
       remember(); S.render();
     });
     U.$id('ppPrev').onclick = goPreview;
@@ -86,6 +93,7 @@
     U.$id('pbClear2').onclick = () => { remember(); M.basketClear(); sheet = null; S.render(); };
     U.$id('pbLedger2').onclick = () => { mode = 'ledger'; S.render(); };
     function goPreview() {
+      remember();
       /* 2026-10-16（P20261015-01 事故根因之一）：preview 模式下再次 goPreview 会**重新洗牌**——
          同一张卷预览一次、入账一次，中间任何一次重进预览都可能换序 ⇒ 卷面/答案册/台账三序分裂。
          现在：同一份 sheet 已存在且**题目集合**没变时，保留既有顺序（比集合不比顺序——洗牌后
@@ -96,7 +104,7 @@
       if (sameSet) {
         sheet.title = U.$id('ppTitle').value.trim() || defTitle;
         sheet.form = U.$id('ppForm').value; sheet.ans = U.$id('ppAns').checked;
-        S.toast('卷序沿用已生成的这份（不重洗；要换序请改篮子或清空重选）', 'ok');
+        S.toast('沿用这份试卷的题序，修改选题后可重新生成。', 'ok');
         mode = 'preview'; S.render(); return;
       }
       const refs = now;
@@ -105,10 +113,10 @@
          照着这句去逐题核对盲解，只会越核对越糊涂（与 2026-10-25 那次同族：把一类原因
          说成另一类）。现在按真实构成分三种话说，并直接引用门禁给出的人话理由。 */
       if (!refs.length) {
-        if (!basket.length) return S.toast('篮子是空的，先去「题库浏览」勾题', 'warn');
+        if (!basket.length) return S.toast('还没有选题，先去「题库浏览」点「选入试卷」', 'warn');
         const why = M.admitWhy(blocked[0] && blocked[0].card);
         const ids = blocked.map(x => x.card.id);
-        return S.toast('篮里 ' + basket.length + ' 题全没过准入' + (why ? '（' + why + '）' : '') +
+        return S.toast('已选 ' + basket.length + ' 题暂不能组卷' + (why ? '（' + why + '）' : '') +
           '，见上方黄条 · ' + ids.slice(0, 6).join('、') + (ids.length > 6 ? '…' : ''), 'warn', 9000);
       }
       if (U.$id('ppInter').checked) shuffleWithin(refs);
@@ -156,9 +164,9 @@
     const nd = x && x.card && x.card.nextDue;
     return !!nd && String(nd) <= U.today();
   }
-  function repeatOfBasket() {
+  function repeatOfBasket(refs = M.basketCards()) {
     const m = recentPrinted();
-    return M.basketCards().filter(x => m[x.kid + '|' + x.card.id] && !isDueCard(x));
+    return refs.filter(x => m[x.kid + '|' + x.card.id] && !isDueCard(x));
   }
   function paintRepeat() {
     const box = U.$id('ppRepeat');
@@ -170,12 +178,12 @@
       const r = m[x.kid + '|' + x.card.id];
       return U.esc(x.card.id) + '（' + U.esc(r.date) + ' ' + U.esc(r.paperId) + '）';
     }).join('、');
-    box.innerHTML = '<div class="pp-note" style="border-left:4px solid var(--bad)">⚠ <b>篮里有 ' + rep.length + ' 题最近 ' + REPEAT_DAYS + ' 天已经印过卷</b>（' + detail + '）。' +
+    box.innerHTML = '<div class="pp-note" style="border-left:4px solid var(--bad)">⚠ <b>已选题中有 ' + rep.length + ' 题最近 ' + REPEAT_DAYS + ' 天已经保存过试卷</b>（' + detail + '）。' +
       '同一套题短期内重印，孩子是照答案默写，这次判的「对」不代表掌握，会污染连对与建议复习日。' +
       '（建议复习日<b>已到期</b>的题不算重复，会自动放行——到期就是该练了。）' +
-      '<br>纸卷丢了要原样重印 → 去台账点「👁 看这张卷」直接重印当初那张，<b>不新建批次</b>。' +
-      '<div class="row" style="margin-top:8px"><button class="btn sm" id="ppDropRep">从篮里剔除这 ' + rep.length + ' 题</button>' +
-      '<span class="small muted">留着也能继续，但入账时工具会硬拦（需 --force 才放行）</span></div></div>';
+      '<br>纸卷丢了要原样重印 → 去「历史试卷」点「👁 看这张卷」，<b>不创建新的练习记录</b>。' +
+      '<div class="row" style="margin-top:8px"><button class="btn sm" id="ppDropRep">取消选择这 ' + rep.length + ' 题</button>' +
+      '<span class="small muted">保留这些题可继续预览；再次保存前仍会提示确认。</span></div></div>';
     const b = U.$id('ppDropRep');
     if (b) b.onclick = () => {
       const drop = new Set(rep.map(x => x.kid + '|' + x.card.id));
@@ -201,7 +209,7 @@
       '<span class="small num">' + U.esc(x.card.id) + '</span>' +
       '<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + U.esc(x.card.question) + '</span>' +
       '<span class="diff-' + U.esc(x.card.difficulty) + ' small strong">' + U.esc(x.card.difficulty || '') + '</span>' +
-      '<button class="btn xs ghost" data-rm="' + U.esc(x.kid + '|' + x.card.id) + '">✕</button></div>';
+      '<button class="btn xs ghost" data-rm="' + U.esc(x.kid + '|' + x.card.id) + '" title="移出试卷" aria-label="移出试卷：' + U.esc(x.card.id) + '">✕</button></div>';
   }
   function bindLines() {
     document.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => {
@@ -228,19 +236,19 @@
       /* 操作条吸顶（2026-10-24 用户报障：「回台账的按钮很小，不容易发现；更关键的是往下拉一段屏幕后这个按钮没跟下来」）：
          卷面很长（30 题），滚到第 11 题时顶部按钮已经滚出视野 ⇒ 想回台账只能一路滚回顶部。
          .pv-bar 用 position:sticky 钉在 #view 的滚动容器顶端，任何位置都能回退。 */
-      '<div class="row pv-bar">' +
-      '<button class="btn" id="pvBack">' + (fromBatch ? '← 回台账' : '← 回编卷') + '</button>' +
+      steps(fromBatch || allCommitted ? 3 : 1) + '<div class="row pv-bar">' +
+      '<button class="btn" id="pvBack">' + (fromBatch ? '← 历史试卷' : '← 返回选题') + '</button>' +
       '<span class="tb-sp"></span>' +
-      '<button class="btn sm" id="pvLedger">📒 查看组卷台账 / 回录</button>' +
+      '<button class="btn sm" id="pvLedger">📒 历史试卷 / 录入对错</button>' +
       (fromBatch ? '<span class="small muted">已在台账 ' + U.esc(sheet.batch) + ' ✓</span>'
-        : H.mode === 'shell' ? '<button class="btn sm' + (allCommitted ? '' : ' primary') + '" id="pvCommit"' + (allCommitted ? ' disabled' : '') + '>💾 ' + (allCommitted ? '已入账 ✓' : '组卷入账（生成待批改批）') + '</button>' : '<span class="small" style="color:var(--warn)">⚠ 入账需桌面壳</span>') +
+        : H.mode === 'shell' ? '<button class="btn sm' + (allCommitted ? '' : ' primary') + '" id="pvCommit"' + (allCommitted || commitBusy ? ' disabled' : '') + '>💾 ' + (commitBusy ? '正在保存…' : allCommitted ? '已保存 ✓' : '保存到待批改') + '</button>' : '<span class="small muted">保存复习记录需桌面版</span>') +
       /* 2026-10-11 定版（按本机实测取舍，见 ISSUES I-031）：
          · **主按钮 = 打印（生成 PDF → 交给系统打印）** —— 唯一被证明能出纸的路：
            `PrintToPdfAsync` 出真 PDF，再用 shell 的 print 动词打印；
            **实测打印机自身计数器 7965→7968（真印了 3 页）**。用户要的「像 Word/WPS 点一下就出纸」就是它。
          · 预览按钮保留（Edge 打印预览，用户喜欢它的界面）。
          · WebView2 的 PrintAsync（不弹框直打）在本机恒定 OtherError + 0 字节空作业 ⇒ 不用。 */
-      '<button class="btn sm primary" id="pvPrint">🖨 打印试卷（直接出纸）</button>' +
+      '<button class="btn sm' + (H.mode !== 'shell' || allCommitted || fromBatch ? ' primary' : '') + '" id="pvPrint"' + (commitBusy ? ' disabled' : '') + '>🖨 打印试卷（直接出纸）</button>' +
       '<button class="btn sm" id="pvPreview">👁 打印预览</button>' +
       (sheet.ans ? '<button class="btn sm" id="pvPrintAns">🖨 打印答案册（直接出纸）</button>' : '') +
       '</div>' +
@@ -248,11 +256,11 @@
          **打印与入账是两个独立按钮，打印不会建批次**。当时只点了打印（壳日志该时段 0 次 op=mark），
          台账里于是从来没有这张卷 ⇒「📒 台账/回录」空白 ⇒ 无处置结果。
          ⇒ 未入账就打印，必须在卷面上方**当场**警告：这是唯一能拦住"打完才发现没入账"的地方。 */
-      (H.mode === 'shell' && !allCommitted ? '<div class="pp-note" style="margin-bottom:14px;border-left:4px solid var(--warn)">⚠ <b>这张卷还没入账</b>：现在打出来的纸，台账里<b>查不到</b>，孩子做完也没地方录对错。请先点上面的「💾 组卷入账（生成待批改批）」，再打印。</div>' : '') +
+      (H.mode === 'shell' && !allCommitted && !fromBatch ? '<div class="pp-note" style="margin-bottom:14px">先点「保存到待批改」，再打印。保存后可在「历史试卷」录入对错；仅打印不会保存复习记录。</div>' : '') +
       /* 从台账复原时要说清"这就是当初那张卷"，否则用户会以为是新组的一张 */
       (fromBatch ? '<div class="pp-note" style="margin-bottom:14px;border-left:4px solid var(--ok)">📒 这是台账批次 <b>' + U.esc(sheet.batch) + '</b> 的卷面复原（' + U.esc(sheet.title) + ' · ' + refs.length + ' 题）——题序就是当初印出去的那张，可直接打印/重印或对答案册。'
         + (sheet.missing ? '其中 <b>' + sheet.missing + '</b> 题的卡已不在题库（题号照旧占位，不会串号）。' : '') + '要换题请回台账或重新组卷。</div>' : '') +
-      '<div class="pp-note" style="margin-bottom:14px">流程：<b>① 入账</b>（生成台账批次，孩子名下的「复习中·待批改」）→ <b>② 打印</b> 给孩子纸面重做 → <b>③ 孩子做完</b> 对照答案册批改 → <b>④ 回录</b>（台账/回录里按题给 对/半对/错，状态自动爬档）。预览只呈现「干净题干 + 作答区」，原卷图（黑笔错解+红笔订正）<b>绝不</b>上重做卷。<b>打印是分开的两个单元</b>：试卷按钮只印试卷，答案册按钮只印答案册（别把答案印给孩子）。</div>' +
+      '<details class="paper-guidance"><summary>打印与批改说明</summary><p>保存到待批改 → 打印试卷给孩子重做 → 对照答案册批改 → 在「历史试卷」录入对错。试卷只印干净题面和答题区，答案册须单独打印，交给家长保管。</p></details>' +
       '<div class="sheets" id="pvSheets"></div>';
     U.$id('pvSheets').innerHTML = renderSheets();
     /* 复原卷的「返回」回台账（而不是回编卷：编卷屏是空白篮子，会让人以为卷子丢了） */
@@ -263,7 +271,7 @@
        **只提示不硬拦**：先打一份看看版式是合理需求，硬拦会挡住正常操作。 */
     const printGuard = () => {
       if (H.mode !== 'shell' || allCommitted) return;
-      S.toast('⚠ 这张卷还没入账！打印后台账里查不到它，孩子做完也没法回录。请先点「💾 组卷入账」。', 'warn', 15000);
+      S.toast('这张卷还未保存。要记录孩子的对错，请先点「保存到待批改」；仅打印不会创建复习记录。', 'warn', 10000);
     };
     U.$id('pvPrint').onclick = () => { printGuard(); doPdf('paper', 'print'); };
     const pv = U.$id('pvPreview'); if (pv) pv.onclick = () => { printGuard(); doPrint('paper'); };
@@ -277,24 +285,32 @@
     const g = {}; for (const x of refs) g[x.kid + '|' + x.subject] = (g[x.kid + '|' + x.subject] || 0) + 1; return Object.keys(g);
   }
   async function commitPaper() {
+    if (commitBusy || !sheet || !sheet.refs || !sheet.refs.length) return;
+    commitBusy = true;
+    const target = sheet, scope = M.student();
+    S.render();
+    try { await submitPaper(target, scope); }
+    finally { commitBusy = false; if (S.currentRoute() === 'paper') S.render(); }
+  }
+  async function submitPaper(sheet, basketScope) {
     /* F-39：门禁降级（admit 读不到 ⇒ 界面用的是兜底盲解判据）时，入账前必须让用户知道
        ⚠ 2026-10-25 换 S.confirm：壳里原生 confirm 不可见且冻结整页（见 shell.js S.confirm 注释） */
     if (!M.healthOk() && !await S.confirm({
-      title: '⚠ 数据源降级，仍要入账吗？',
+      title: '⚠ 数据检查暂不可用，仍要保存吗？',
       /* ★ 2026-11-04（M2）：`M.healthText()` 是**自由文本**（值来自 `dataHealth`，
          而 `dataHealth.papers` 拼着 **Node 的 JSON.parse 报错** —— 它会把输入的前 30 字符原样回显）
          ⇒ 绝不能原样进 innerHTML。
          改法：走 `bodyText`（**纯文本**，汇点负责转义），排版分隔用换行而不是 `<br>`。
          改前这里是 `body: M.healthText() + '<br><br>…'`（**没转义**），
          而同一段文案在 `views\review.js:422` 转了 —— 这就是"复制粘贴文案漏一处"。 */
-      bodyText: M.healthText() + '\n\n这道门禁现在是「读不到」而不是「通过了」。继续落库可能被工具拒（工具侧判据仍在跑）。',
-      ok: '仍要入账', danger: true,
+      bodyText: M.healthText() + '\n\n现在无法读取完整检查结果。可以先重读数据；继续保存时，程序仍会检查题目并可能拒绝保存。',
+      ok: '仍要保存', danger: true,
     })) return;
     /* 防重复印卷（2026-10-24 用户报障）：入账前把"近 7 天已印过"的题摆到眼前。
        这里只是**告知+给选择**，真正的硬门禁在工具侧 —— 它会 exit 2 拦下（需 --force 才放行）。
        为什么两道都要有：界面这道是让人当场知道，工具那道是保证任何入口（含命令行/别的界面）都逃不掉。 */
     await loadLedgerCache();
-    const repNow = repeatOfBasket();
+    const repNow = repeatOfBasket(sheet.refs);
     if (repNow.length) {
       const rm = recentPrinted();
       const lines = repNow.slice(0, 12).map(x => {
@@ -302,13 +318,13 @@
         return x.card.id + '（' + (r.date || '') + ' ' + (r.paperId || '') + '）';
       }).join('、');
       if (!await S.confirm({
-        title: '⚠ 有 ' + repNow.length + ' 题近 ' + REPEAT_DAYS + ' 天已印过，仍要入账吗？',
+        title: '⚠ 有 ' + repNow.length + ' 题近 ' + REPEAT_DAYS + ' 天已保存过试卷，仍要继续吗？',
         body: '<b>' + U.esc(lines) + (repNow.length > 12 ? ' …' : '') + '</b><br><br>' +
           '同一套题短期内重印，孩子是照答案默写，这次判的「对」不代表掌握。<br>' +
-          '「仍要入账」= 继续提交（工具侧还会再拦一次）；「取消」= 回配卷屏剔除这些题。',
-        ok: '仍要入账', danger: true,
+          '「继续保存」会再次检查重复题；取消后可返回选题并移出这些题。',
+        ok: '继续保存', danger: true,
       })) {
-        S.toast('已取消入账：请先剔除近 ' + REPEAT_DAYS + ' 天印过的题，或等它们到期再组', 'warn', 9000);
+        S.toast('已取消保存：请移出近 ' + REPEAT_DAYS + ' 天已练过的题，或等建议复习日到期再组卷。', 'warn', 9000);
         return;
       }
     }
@@ -316,7 +332,7 @@
     const groups = {};
     for (const x of sheet.refs) { const k = x.kid + '|' + x.subject; if (!sheet.committed[k]) (groups[k] = groups[k] || []).push(x); }
     const keys = Object.keys(groups);
-    if (!keys.length) return S.toast('本卷各学科批次均已入账', 'ok');
+    if (!keys.length) return S.toast('这份试卷已保存到待批改', 'ok');
     /* 门禁拦下时是否已被用户确认剔除重印题（避免重复弹两次确认） */
     let allowRepeat = false;
     /* ★ 2026-10-31（codex D03 修法第二版回归，external 复核抓出）：**已成功入账的题要累积记账**。
@@ -373,11 +389,11 @@
              不能再按 `sheet.refs`（会把被门禁剔除、根本没进台账的题也摘掉 = 静默少题），
              也不能按"剩余 groups"（会漏掉本轮早先已成功的组 = 已入账的题留在篮里再印一遍）。 */
         const doneKeys = committedKeys;
-        const left = M.basket().filter(k => !doneKeys.has(k));
-        if (left.length !== M.basket().length) M.basketSet(left);
+        const left = M.basket(basketScope).filter(k => !doneKeys.has(k));
+        if (left.length !== M.basket(basketScope).length) M.basketSet(left, basketScope);
         _ledgerCache = null;                       // 台账已变，下次进配卷屏重新读
-        S.toast('已入账：' + Object.values(sheet.committed).join('、') +
-          '（台账可回录；这些题已从篮子里摘掉，不会再被重复印一遍）', 'ok', 9000);
+        S.toast('已保存到待批改：' + Object.values(sheet.committed).join('、') +
+          '。做完后到「历史试卷」录入对错；本次题目已从已选题中移出。', 'ok', 9000);
         S.render();
         return;
       } catch (e) {
@@ -390,20 +406,20 @@
         /* 防重复门禁单独一条路：它的错误码/文案可辨识，允许"确认后 --force 重试" */
         if (/防重复组卷拦截/.test(msg) && ids.length && !allowRepeat) {
           if (await S.confirm({
-            title: '⚠ 防重复门禁拦下 ' + ids.length + ' 题',
-            body: '<b>' + U.esc(ids.join('、')) + '</b><br><br>这些题最近 ' + REPEAT_DAYS + ' 天内已印过。仍要再印一遍吗？（重印后这次的对错会写进复习流水）',
-            ok: '仍要重印', danger: true,
+            title: '⚠ ' + ids.length + ' 题近期已有练习记录',
+            body: '<b>' + U.esc(ids.join('、')) + '</b><br><br>这些题最近 ' + REPEAT_DAYS + ' 天内已保存过试卷。仍要创建一次新的练习吗？之后录入的对错会影响复习安排。',
+            ok: '仍要新建练习', danger: true,
           })) {
             allowRepeat = true; continue;
           }
-          S.toast('已取消：请先剔除这些题，或在台账里「看这张卷」直接重印当初那张', 'warn', 12000);
+          S.toast('已取消：请移出这些题，或在「历史试卷」里点「看这张卷」原样重印。', 'warn', 12000);
           S.render();
           return;
         }
         if (ids.length && curKey && groups[curKey] &&
           await S.confirm({
-            title: '工具门禁拦下 ' + ids.length + ' 题',
-            body: '<b>' + U.esc(ids.join('、')) + '</b><br><br>（盲解/答案来源未归档）剔除这些题、其余继续入账吗？',
+            title: ids.length + ' 题暂未通过保存检查',
+            body: '<b>' + U.esc(ids.join('、')) + '</b><br><br>这些题的复核或答案来源尚未通过检查。将它们移出本卷，其余题继续保存到待批改吗？',
             ok: '剔除并继续',
           })) {
           /* ★ 2026-10-31（codex D03，已复现）：剔除必须**同时**改提交列表与卷面题源 `sheet.refs`。
@@ -423,7 +439,7 @@
           sheet.refs = sheet.refs.filter(x => !dropKeys.has(x.kid + '|' + x.card.id));
           groups[curKey] = groups[curKey].filter(x => !ids.includes(x.card.id));
           if (!groups[curKey].length) delete groups[curKey];
-          if (!Object.keys(groups).length) { S.toast('剩余题目全被拦，未入账', 'warn'); return; }
+          if (!Object.keys(groups).length) { S.toast('剩余题目都未通过检查，这次没有保存新试卷。', 'warn'); return; }
           /* 卷面已变：立刻重绘卷面容器（否则用户点"打印"印的还是含被拦题的那一版）。
              ⚠ 只重绘 #pvSheets，不整页 S.render() —— 整页重绘会把用户刚看到的确认态与
                attempt 循环上下文一起冲掉；操作条上的"已入账"标记由收尾那次 S.render() 负责。 */
@@ -431,7 +447,7 @@
           if (pvSheets) pvSheets.innerHTML = renderSheets();
           continue;
         }
-        S.toast('入账未完成：' + e.message, 'bad', 9000);
+        S.toast('保存未完成：' + e.message, 'bad', 9000);
         S.render();
         return;
       }
@@ -1090,7 +1106,7 @@
             }
             S.toast('已批改（' + jobs.length + ' 批）：' + outs.join(' ｜ '), 'ok', 8000);
             S.closeDrawer(owner); S.render(); S.regenBackground();
-          } catch (e) { S.toast('回录失败：' + e.message, 'bad', 8000); }
+          } catch (e) { S.toast('录入对错失败：' + e.message, 'bad', 8000); }
           finally { submitting = false; if (current()) { button.disabled = false; button.textContent = '提交批改'; } }
         };
       },

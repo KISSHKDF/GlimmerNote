@@ -184,25 +184,26 @@ console.log('\n═══ ⑤ 时间窗语义：不是"印过就永远不许印"�
 console.log('\n═══ ⑥ 界面侧自愈：入账后必须把题从选题篮摘掉（重复印卷的第二层根因）═══');
 {
   const src = fs.readFileSync(path.join(ROOT, 'src', 'app', 'js', 'views', 'paper.js'), 'utf8');
-  A('★ 入账成功分支里有「从篮子摘掉本卷题」的实现',
-    /doneKeys/.test(src) && /M\.basket\(\)\.filter\(k => !doneKeys\.has\(k\)\)/.test(src) && /M\.basketSet\(left\)/.test(src));
+  A('★ 保存成功分支里有「从当前学生的已选题摘掉本卷题」的实现',
+    /doneKeys/.test(src) && /M\.basket\(basketScope\)\.filter\(k => !doneKeys\.has\(k\)\)/.test(src) && /M\.basketSet\(left, basketScope\)/.test(src));
   A('★ 摘除用的是 kid|id 复合键（不是裸 id——跨孩子会串题，教训 L-339/BUG-11）',
     /x\.kid \+ '\|' \+ x\.card\.id/.test(src));
   A('配卷屏有"近 7 天印过"的可视提示 + 一键剔除', /paintRepeat/.test(src) && /ppDropRep/.test(src));
   A('界面判据与工具侧同口径（都是 7 天、都跳过已作废批次）',
     /const REPEAT_DAYS = 7/.test(src) && /b\.status === '已作废'/.test(src));
-  A('入账前把重复题摆到眼前（confirm 告知，不是静默放行）', /防重复|最近 ' \+ REPEAT_DAYS \+ ' 天已经印过卷/.test(src));
+  A('保存前把近期已有练习的题摆到眼前（明确确认，不是静默放行）',
+    /title: '⚠ 有 ' \+ repNow\.length \+ ' 题近 ' \+ REPEAT_DAYS \+ ' 天已保存过试卷/.test(src) && /ok: '继续保存'/.test(src));
   /* 阴性自证：把"摘篮子"的实现删掉，判据必须为假（证明这条断言真能抓住"没清篮子"）。
      ⚠ 必须把**三行一起**删（doneKeys / left / basketSet）：只删第一行会留下 doneKeys.has 的引用，
        判据里 `/doneKeys/` 仍命中 ⇒ 自证恒真，就测不出东西（第一次写这个测试就栽在这儿）。 */
   const mut = src
-    .replace(/const doneKeys = new Set\(sheet\.refs\.map\(x => x\.kid \+ '\|' \+ x\.card\.id\)\);\s*/, '')
-    .replace(/const left = M\.basket\(\)\.filter\(k => !doneKeys\.has\(k\)\);\s*/, '')
-    .replace(/if \(left\.length !== M\.basket\(\)\.length\) M\.basketSet\(left\);\s*/, '');
-  const predSelfHeal = s => /doneKeys/.test(s) && /M\.basketSet\(left\)/.test(s);
+    .replace(/const doneKeys = committedKeys;\s*/, '')
+    .replace(/const left = M\.basket\(basketScope\)\.filter\(k => !doneKeys\.has\(k\)\);\s*/, '')
+    .replace(/if \(left\.length !== M\.basket\(basketScope\)\.length\) M\.basketSet\(left, basketScope\);\s*/, '');
+  const predSelfHeal = s => /const doneKeys = committedKeys;/.test(s) && /M\.basketSet\(left, basketScope\)/.test(s);
   A('前置（样本）：现版源码满足判据（判据不是恒假）', predSelfHeal(src));
   A('自证 · 删掉"摘篮子"三行后判据立刻为假', mut !== src && !predSelfHeal(mut),
-    '残留=' + (mut.match(/doneKeys|basketSet\(left\)/g) || []).length);
+    '残留=' + (mut.match(/doneKeys|basketSet\(left, basketScope\)/g) || []).length);
 }
 
 console.log('\n═══ ⑦ 变异自证：门禁逻辑本身被掏空时，②的判据必须变红 ═══');

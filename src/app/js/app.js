@@ -79,14 +79,18 @@
           S_PENDING_RESTORE_NOTE = '上次有一场复习没落完（已恢复 ' + n + ' 条判定' +
             (rs.dropped ? '，' + rs.dropped + ' 张卡已不在库中被剔除' : '') + '）——到「复习」页继续或落库';
         }
-      } catch (e) { console.warn('restoreSession:', e); }
+      } catch (e) {
+        console.warn('restoreSession:', e);
+        S_PENDING_RESTORE_NOTE = '上次复习草稿暂时无法恢复，原草稿已保留。请先重读数据；仍有问题可在帮助中查看错误记录。';
+        recordErr('restoreSession', e && e.message);
+      }
       U.$id('boot').remove();
       U.$id('app').hidden = false;
       S.mount();
       if (typeof S_PENDING_RESTORE_NOTE === 'string') { S.toast(S_PENDING_RESTORE_NOTE, 'warn', 9000); S_PENDING_RESTORE_NOTE = null; }
       if (!U.lsGet('ctb2.seen', false)) {
         U.lsSet('ctb2.seen', true);
-        setTimeout(() => S.help(), 700);
+        S.toast('先新建学生，再录题、复习或组卷。右上角「?」随时查看使用指南。', 'info', 9000);
       }
       M.on(() => { /* 状态变化时的全局副作用钩子（当前由显式 render 承担） */ });
       /* v2.5（2026-10-10）：磁盘状态变了界面得自己跟上——见 shell.js S.autoReload 的来由。 */

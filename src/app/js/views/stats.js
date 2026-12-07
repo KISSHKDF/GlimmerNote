@@ -119,7 +119,8 @@
           sub: '到期 ' + due + '（逾期 ' + overdue + '）' +
             (dueB.duePractice !== due ? '；其中现在就能练 ' + dueB.duePractice : '') +
             (dueB.dueMastered ? '、已掌握待清 ' + dueB.dueMastered : '') +
-            (dueB.duePending ? '、等批改 ' + dueB.duePending : '') };
+            (dueB.duePending ? '、等批改 ' + dueB.duePending : '') +
+            (dueB.dueBlocked ? '、暂不可练 ' + dueB.dueBlocked : '') };
 
     /* 双孩子对比（仅「全部」范围） */
     const cmp = M.isAll() ? M.students().map(k => {
@@ -135,10 +136,10 @@
       '<div class="row" style="margin-bottom:12px;gap:8px;align-items:center">' +
       '<button class="btn sm" id="stPrint" title="把薄弱点/趋势/待复习清单排成一张单页，送系统打印对话框（可选「Microsoft Print to PDF」存单文件）">🖨 打印家长报告</button>' +
       '<button class="btn sm" id="stPdf" title="不依赖打印机：直接生成单文件 PDF 落到 组卷\\ 下">📄 存为 PDF</button>' +
-      '<span class="small muted">报告是**只读快照**：不含答案、不写库、不联网</span>' +
+      '<span class="small muted">报告记录当前情况，不含答案，不会修改题库。</span>' +
       '</div>' +
       '<div class="grid g3" style="margin-bottom:16px">' +
-      '<div class="card"><div class="card-h"><b>错因三层构成</b><span class="hint">c1 口径：K 知识 / L 逻辑 / S 习惯</span></div>' +
+      '<div class="card"><div class="card-h"><b>错因分布</b><span class="hint">知识 / 逻辑 / 习惯</span></div>' +
       '<div class="row" style="gap:18px;align-items:center">' + CTB.chart.donut(layerItems, { center: '题', size: 130 }) +
       '<div class="legend" style="flex-direction:column;align-items:flex-start">' + layerItems.map(i => '<span><i style="background:' + i.color + '"></i>' + i.name + ' · ' + i.value + '（' + U.pct(i.value, inBook.length) + '%）</span>').join('') + '</div></div>' +
       '<div class="small muted" style="margin-top:10px">读法：K 高→先补概念再刷题；S 高→审题/检查习惯专项；L 高→说理与分类讨论训练。<b>下一步：</b><a data-go="bank">按层筛题去组卷</a></div></div>' +
@@ -157,7 +158,7 @@
       '<div class="card"><div class="card-h"><b>入册趋势（近 14 天）</b><span class="hint">每天新增错题数=作业批改节奏</span></div>' +
       CTB.chart.line(days, [{ name: '新增', values: vals, color: 'var(--brand)' }], { height: 130 }) + '</div>' +
 
-      '<div class="card"><div class="card-h"><b>薄弱知识点 Top' + kp.length + '</b><span class="hint">kpoints 出现次数 · 点考点 → 题库按考点筛</span></div>' +
+      '<div class="card"><div class="card-h"><b>薄弱知识点' + (kp.length ? ' Top' + kp.length : '') + '</b><span class="hint">按题目数排序 · 点知识点查看相关题</span></div>' +
       (kp.length ? kp.map(([name, value]) =>
         /* 2026-11-09 考点联动：原先 hbars 只能看不能点；改同构 .kbar 按钮（样式类复用，button 默认样式就地复位），
            点击带 kp 跳题库（镜像下方 data-code 的跳转模式）⇒ 统计页的"薄弱"直接变成下一步动作。 */
@@ -167,7 +168,7 @@
         '<div class="pbar"><i style="width:' + (value / kp[0][1] * 100) + '%;background:var(--brand)"></i></div>' +
         '<span class="kv2">' + value + '</span></button>').join('')
       : '<div class="empty sm ready"><div class="e-ic">🏷️</div><b>还没有出现 ≥2 次的考点</b>' +
-        '<div class="e-sub">单例考点构不成"弱项"（minN=2 口径）；错题卡标注 kpoints 之后这里自动成榜。</div>' +
+        '<div class="e-sub">同一知识点至少出现在两道题中才列入。题目尚未标注知识点时，这里也会留空。</div>' +
         '<div class="e-act"><a class="btn sm" data-go="bank">去题库浏览 →</a></div></div>') + '</div></div>' +
 
       '<div class="grid g-12">' +

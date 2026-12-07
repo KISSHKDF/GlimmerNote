@@ -55,7 +55,7 @@ import { normInk } from './_红字冲突.mjs';
 /* ★ 2026-11-29：真冲突判据（唯一真源）——「假阳性清理」动作与它同口径。 */
 import { isRealInkConflict } from './_红字冲突.mjs';
 /* ★ 2026-11-13（批次 4 / 后接 Elo）：难度在线估计（零副作用纯函数）。 */
-import { applyElo } from './_难度.mjs';
+import { recordEloResult, removeEloPaper, replayElo, resolveEloCard } from './_难度.mjs';
 import { reviewAdmissionBlocks } from './_复核队列.mjs';
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -438,6 +438,33 @@ function findIndexFile(student, prefer) {
   }
   return best;
 }
+/* 批次是纸卷而非学科容器：同号候选必须靠全库唯一性或该卷真实 reviews 身份消歧，不能靠 batch.subject 猜。 */
+function findBatchIndexFile(batch) {
+  const all = [];
+  for (const file of indexFiles(ROOT)) {
+    const json = readIndex(file);
+    if (json.student === batch.student) all.push({ file, json });
+  }
+  if (!all.length) throw new Error('找不到学生索引：' + batch.student);
+  const selectedFiles = new Set();
+  for (const id of (batch.items || [])) {
+    const matches = all.flatMap(x => itemsOf(x.json).filter(row => row.item.id === id).map(row => ({ ...row, file: x.file })));
+    if (matches.length > 1) {
+      const byReview = matches.filter(row => Array.isArray(row.item.reviews) &&
+        row.item.reviews.some(review => review && review.paper === batch.paperId));
+      if (byReview.length !== 1) {
+        throw new Error('批次卡片身份歧义：' + batch.paperId + ' 的卡号 ' + id + ' 在该学生多个学科/索引重复，且没有唯一 reviews 流水可确认身份；拒绝猜测');
+      }
+      selectedFiles.add(byReview[0].file);
+    } else if (matches.length === 1) selectedFiles.add(matches[0].file);
+  }
+  if (selectedFiles.size > 1) throw new Error('批次 ' + batch.paperId + ' 的卡片身份分布在多个索引；当前批次无法作为一个索引事务处理：' + [...selectedFiles].join('、'));
+  if (selectedFiles.size === 1) {
+    const file = [...selectedFiles][0];
+    return all.find(x => x.file === file);
+  }
+  return findIndexFile(batch.student, { subject: batch.subject, ids: batch.items });
+}
 function splitIds(s) { return String(s || '').split(/[,;\s]+/).map(x => x.trim().toUpperCase()).filter(Boolean); }
 
 /* ---------------- 动作 ---------------- */
@@ -510,16 +537,16 @@ function byOf(v) {
   }
   return s;
 }
-function actGrading(paperId, resultsStr, date, note, by) {
+function actGrading(paperId, resultsStr, date, note, by, ledgerBeforeSync = null) {
   /* ★ 2026-11-04（F02 纵深防御）：actGrading 还有别的调用方（同步路径 b.gradedAt || b.date），
      四个入口各自校验之外，这里再校验一次 —— 它拿到的 date 必须已合法。 */
   const day = validDate(date, '批改日期');
   const ledger = loadLedger();
   const b = ledger.batches.find(x => x.paperId === paperId);
   if (!b) throw new Error('台账中找不到批次 ' + paperId);
-  const { file, json } = findIndexFile(b.student, { subject: b.subject, ids: b.items });
+  const { file, json } = findBatchIndexFile(b);
   const known = {};
-  for (const { item } of itemsOf(json)) known[item.id] = item;
+  for (const id of (b.items || [])) known[id] = resolveEloCard(json, b, id);
   const parsed = {};
   for (const pair of String(resultsStr).replace(/＝/g, '=').split(/[,;]/)) {
     if (!pair.trim()) continue;
@@ -541,8 +568,13 @@ function actGrading(paperId, resultsStr, date, note, by) {
     if (!(id in parsed)) continue;
     const res = parsed[id];
     if (!OK_RES.includes(res)) throw new Error('非法结果：' + id + '=' + res + '（只能 对/半对/错）');
-    const it = known[id];
-    if (!it) throw new Error('编号 ' + id + ' 不在 ' + b.student + ' 库中');
+    const card = known[id];
+    if (!card) throw new Error('编号 ' + id + ' 不在 ' + b.student + ' 库中');
+    const it = card.item;
+    /* 在改 reviews/results 之前冻结旧贡献；同步入口传合并前台账，不能把新评分误当历史。 */
+    const eloWarning = recordEloResult(json, ledgerBeforeSync || ledger,
+      { subject: card.subject, id, paperId, result: res });
+    if (eloWarning) console.error('⚠ [Elo] ' + id + '：' + eloWarning);
     const prevList = revsOf(it);
     const prev = prevList.find(r => r.paper === paperId);           // 同一批次重复回录时按最后一次结果修正，不双计
     const before = prev ? prev.result : null;
@@ -554,16 +586,6 @@ function actGrading(paperId, resultsStr, date, note, by) {
     it.reviews = capped;
     if (res === '错' && before !== '错') it.errorCount = num(it.errorCount) + 1;
     if (res !== '错' && before === '错') it.errorCount = Math.max(1, num(it.errorCount) - 1);
-    /* ★ 2026-11-13（批次 4 / 后接 Elo）：顺手更新"这道题有多难"与"这孩子在**这一科**上多强"。
-       只**加**两个字段（`it.elo` / `json.ability`），既有判据（errorCount / nextDue / passStreak /
-       reviewStatus）一个都没动 —— 它们是复习流的下游输入，不许被新算法搅动。
-       方向见 `_难度.mjs` 头注：答对 ⇒ 孩子能力升、**题目难度估计降**（题目是"对手"，孩子赢 ⇒ 对手显得弱）。
-       ⚠ `ability` 落在**学科索引**上 ⇒ 语义是"该生该科的能力"（数学能力 ≠ 英语能力，本来就不该混）。 */
-    {
-      const upd = applyElo({ elo: it.elo, ability: json.ability, difficulty: it.difficulty, result: res });
-      it.elo = upd.elo;
-      json.ability = upd.ability;
-    }
     const pass = passStreak(revsOf(it));
     it.nextDue = addDays(day, intervalOf(res, pass));
     /* revlog：本次判分的正向记录（intervalAfter/dueAfter 用落库后的新值） */
@@ -587,6 +609,8 @@ function actGrading(paperId, resultsStr, date, note, by) {
     b.results[id] = res;
     log.push({ id, res, pass, nextDue: it.nextDue, status: '' });
   }
+  /* 估计范围沿用每索引 json.ability（学生级多学科索引也共享）；更正后其它卡也须重放。 */
+  if (log.length) replayElo(json);
   b.results = b.results || {};
   const filled = b.items.filter(id => b.results[id]);
   if (b.items.length && filled.length >= b.items.length) { b.status = '已批改'; b.gradedAt = day; }
@@ -622,8 +646,8 @@ function naturalStatus(it) {
  * @param {boolean} [write=false] false = 不落盘（--dry / 预览）
  * @returns {{rows: string[], skipped: string[]}}
  */
-function actUnarchive(student, ids, to, note, write = false) {
-  const { file, json } = findIndexFile(student);
+function actUnarchive(student, ids, to, note, write = false, subject = '') {
+  const { file, json } = findIndexFile(student, { subject, ids });
   const ALLOW_TO = ['在册', '已掌握', '未复习', '复习中·待批改', '已复习·通过', '已复习·半对', '已复习·再错'];
   if (to && !ALLOW_TO.includes(to)) throw new Error('--to 只能是：' + ALLOW_TO.join(' / '));
   const rows = [], skipped = [];
@@ -1115,35 +1139,41 @@ switch (action) {
     const b = ledger.batches.find(x => x.paperId === opt.paper);
     if (!b) throw new Error('台账中找不到批次 ' + opt.paper);
     const gradedN = Object.keys(b.results || {}).length;          // 已录过结果的题数（未批改=0）
-    const { file, json } = findIndexFile(b.student, { subject: b.subject, ids: b.items });
-    for (const { item } of itemsOf(json)) {
-      if (!Array.isArray(item.reviews)) continue;
+    const { file, json } = findBatchIndexFile(b);
+    const selected = (b.items || []).map(id => resolveEloCard(json, b, id));
+    /* 必须先用尚未改动的 reviews 建 Elo 基线；否则唯一的旧事件证据会在撤批循环中消失。 */
+    const eloWarning = removeEloPaper(json, ledger, opt.paper);
+    if (eloWarning) console.error('⚠ [Elo] ' + eloWarning);
+    for (const card of selected) {
+      if (!card || !Array.isArray(card.item.reviews)) continue;
+      const item = card.item;
       const drop = revsOf(item).filter(r => r.paper === opt.paper);
+      /* 未批改的卡没有流水可撤；nextDue 可能是入库时排好的首次复习日，必须保留。 */
+      if (!drop.length) continue;
       /* revlog：撤批不删正向行，落 type=undo 反向记录（流水账只增不改的另一半：撤销也是历史） */
-      if (drop.length) {
-        revlogAppend({
-          ts: new Date().toISOString(),
-          cardId: item.id,
-          student: b.student,
-          paperId: opt.paper,
-          rating: null,
-          result: null,
-          undidResults: drop.map(r => r.result),
-          dueBefore: item.nextDue || '',
-          errorCountBefore: num(item.errorCount),
-          type: 'undo',
-          by: '',
-        });
-      }
+      revlogAppend({
+        ts: new Date().toISOString(),
+        cardId: item.id,
+        student: b.student,
+        paperId: opt.paper,
+        rating: null,
+        result: null,
+        undidResults: drop.map(r => r.result),
+        dueBefore: item.nextDue || '',
+        errorCountBefore: num(item.errorCount),
+        type: 'undo',
+        by: '',
+      });
       item.reviews = revsOf(item).filter(r => r.paper !== opt.paper);
       const lostErr = drop.filter(r => r.result === '错').length;
       if (lostErr && num(item.errorCount) >= 1) item.errorCount = Math.max(1, num(item.errorCount) - lostErr);
       /* BUG-20（2026-10-11 修）：原先只在"复习记录被清空"时才清 nextDue，
          若该题还有**别的**批次的复习记录，nextDue 会留着被撤批次当时算出的日期
          ⇒ 「建议复习日」与真实复习历史脱节，首页「只看到期」筛选会偏。
-         现在一律按剩余记录重算（唯一实现 recomputeNextDue）。 */
+         现在只对本卷确实删去流水的卡按剩余记录重算（唯一实现 recomputeNextDue）。 */
       recomputeNextDue(item);
     }
+    replayElo(json);
     ledger.batches = ledger.batches.filter(x => x.paperId !== opt.paper);
     writeJson(LEDGER, ledger);
     const rows = syncIndex(json, pendingMap(ledger));
@@ -1164,8 +1194,8 @@ switch (action) {
 
   case '归档': {
     if (!opt.student || !opt.ids) throw new Error('归档需要 --student 与 --ids');
-    const { file, json } = findIndexFile(opt.student);
     const ids = splitIds(opt.ids);
+    const { file, json } = findIndexFile(opt.student, { subject: opt.subject, ids });
     /* ★ 2026-11-04（外部复核实测 F05/High4）：归档对不存在的编号**静默成功** ——
        循环内未命中直接 continue、循环后无 notFound 检查、随后无条件写盘 + 全量刷新。
        全打错编号也"显示成功"（还白刷一遍 updatedAt）；部分命中时未命中的静默丢弃。
@@ -1457,7 +1487,7 @@ switch (action) {
 
   case '撤归档': {
     if (!opt.student || !opt.ids) throw new Error('撤归档需要 --student 与 --ids');
-    const r = actUnarchive(opt.student, splitIds(opt.ids), opt.to, opt.note, !opt.dry);
+    const r = actUnarchive(opt.student, splitIds(opt.ids), opt.to, opt.note, !opt.dry, opt.subject);
     console.log(`已撤归档 ${r.rows.length} 题（${opt.student}）${opt.dry ? '（--dry 未写盘）' : ''}`);
     r.rows.forEach(x => console.log('   ' + x));
     r.skipped.forEach(x => console.log('   ↔ ' + x));
@@ -1472,11 +1502,12 @@ switch (action) {
     // v2.2：首页可以标记「撤归档」，动作随同步包回来落库（网页只标记、写盘走本工具）。
     for (const ua of (Array.isArray(pkg.unarchive) ? pkg.unarchive : [])) {
       if (!ua || !ua.student || !Array.isArray(ua.ids) || !ua.ids.length) continue;
-      const r = actUnarchive(ua.student, splitIds(ua.ids.join(',')), ua.to, ua.note || '首页撤归档（同步包落库）', true);
+      const r = actUnarchive(ua.student, splitIds(ua.ids.join(',')), ua.to, ua.note || '首页撤归档（同步包落库）', true, ua.subject);
       console.log(`撤归档（${ua.student}）：${r.rows.join(' ; ') || '无变化'}`);
       r.skipped.forEach(x => console.log('   ↔ ' + x));
     }
     const ledger = loadLedger();
+    const ledgerBeforeSync = JSON.parse(JSON.stringify(ledger));
     const byId = {};
     for (const b of ledger.batches) byId[b.paperId] = b;
     const added = [], merged = [];
@@ -1517,7 +1548,7 @@ switch (action) {
       const b = byId[pid];
       const pairs = Object.entries(b.results || {}).map(([k, v]) => k + '=' + v).join(',');
       if (!pairs) continue;
-      const r = actGrading(pid, pairs, validDate(b.gradedAt || b.date, '同步回录日期'), '同步包回录');
+      const r = actGrading(pid, pairs, validDate(b.gradedAt || b.date, '同步回录日期'), '同步包回录', undefined, ledgerBeforeSync);
       console.log('批次 ' + pid + ' 已回录（' + r.batch.status + '）');
       r.log.forEach(l => console.log('   ' + l.id + ' ' + l.res + ' → ' + l.status + ' · 建议复习 ' + l.nextDue));
     }

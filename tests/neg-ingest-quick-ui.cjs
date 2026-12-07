@@ -270,9 +270,10 @@ async function browserGeometry() {
     await c.send('DOM.enable'); await c.send('CSS.enable');
     const sheet = c.styles.find(item => decodeURIComponent(item.sourceURL).endsWith('/css/app.css'));
     if (!sheet) throw new Error('没有找到真实页面 app.css 样式表');
-    const narrowRule = /\/\* 题库窄窗：[\s\S]*?\n\}\n/.exec(originalCss);
-    if (!narrowRule) throw new Error('窄窗规则阴性变异未命中');
-    await c.send('CSS.setStyleSheetText', { styleSheetId: sheet.styleSheetId, text: originalCss.replace(narrowRule[0], '') });
+    /* 题库响应式规则可分布在多个断点；全部摘掉才模拟没有内部防挤压的旧布局。 */
+    const narrowRules = originalCss.match(/#bkList[^{}]*\{[^{}]*\}/g) || [];
+    if (!narrowRules.length) throw new Error('窄窗规则阴性变异未命中');
+    await c.send('CSS.setStyleSheetText', { styleSheetId: sheet.styleSheetId, text: originalCss.replace(/#bkList[^{}]*\{[^{}]*\}/g, '') });
     const old = await c.evaluate(measure);
     A('阴性：浏览器内移除窄窗规则，原几何判据必红', !readable(old), old);
     A('真实浏览器遍历没有未捕获异常', c.errors.length === 0, c.errors);

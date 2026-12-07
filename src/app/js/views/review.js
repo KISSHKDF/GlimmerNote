@@ -78,7 +78,7 @@ let longOpen = false, maskOpen = false;
     /* ★ 2026-11-09 随机速测（对标公众号「火山错题本」第③页签的本地化版）：
        第 4 题源——从过准入的卡里随机抽，只在本屏对答案、不落库（session.quick 标记，结算屏分叉）。
        准入与既有三源同口径（只抽 M.canGroup 过了的卡），速测不落库但也不看未核验答案。 */
-    const pools = { due: ['⏰ 到期优先', due], all: ['🗂 全部未复习', unrev], basket: ['🧾 组卷篮', basket], random: ['🎲 随机速测', cards] };
+    const pools = { due: ['⏰ 到期优先', due], all: ['🗂 全部未复习', unrev], basket: ['🧾 已选题', basket], random: ['🎲 随机速测', cards] };
     /* ⚠ 2026-10-11 修（用户实测报错：总览点「进入复习流」→「视图渲染出错 Cannot read properties of undefined (reading '1')」）：
        总览的 CTA 走 `S.route('review', { queue: 'pick' })`，而 pools 只有 due/all/basket **没有 pick** ⇒
        下一行 `pools[src][1]` 直接 TypeError。侧栏切页不带参数（走 due）所以一直没暴露。
@@ -149,7 +149,7 @@ let longOpen = false, maskOpen = false;
       const list = poolList();
       const q = list.slice(0, cap);
       el.innerHTML =
-        '<div class="rv"><div class="card"><div class="card-h"><b>🔁 复习流</b><span class="hint">先自己重做 → 翻开对答案 → 诚实判分（判分决定工具给的建议日）</span></div>' +
+        '<div class="rv"><div class="card"><div class="card-h"><b>🔁 开始复习</b><span class="hint">先自己重做 → 翻开对答案 → 记录对错</span></div>' +
         '<div class="stack">' +
         '<div><div class="small muted rv-lbl">题源</div><div class="seg" id="rvSrc">' +
         Object.entries(pools).map(([k, v]) => '<button data-v="' + k + '"' + (k === src ? ' class="on"' : '') + '>' + v[0] + '<span class="cnt">' + v[1].length + '</span></button>').join('') + '</div></div>' +
@@ -158,11 +158,11 @@ let longOpen = false, maskOpen = false;
          '<details class="advanced-options"><summary>调整练习选项</summary><div class="opt-row"><div class="opt-item">本次上限 <input type="number" id="rvCap" min="1" max="60" value="' + cap + '" class="rv-cap"> 题</div>' +
         '<label class="opt-item"><input type="checkbox" id="rvIle" checked> 学科交错（同科不连排）</label>' +
          '<label class="opt-item"><input type="checkbox" id="rvRq"' + (requeueWrong ? ' checked' : '') + '> 判错的题队尾再做一遍</label></div></details>' +
-        (H.mode !== 'shell' ? '<div class="pp-note">⚠ 当前是' + ({ server: '浏览器（服务端通道）', offline: '离线' }[H.mode] || '未知') + '模式：可以模拟练习，但判分<b>无法写回台账</b>。要用 <b>拾光小册.exe</b> 桌面壳打开才有落库。</div>' : '') +
+        (H.mode !== 'shell' ? '<div class="pp-note">当前是' + ({ server: '浏览器（服务端通道）', offline: '离线' }[H.mode] || '未知') + '模式：可以练习，但判分结果不能写入题库。请用 <b>拾光小册.exe</b> 桌面版保存本次复习。</div>' : '') +
         '</div></div>' +
         '<div class="card">' + (q.length ?
           '<div class="row"><div class="rv-grow"><b class="num">' + q.length + '</b> 题进场' +
-          '<div class="small muted">' + (src === 'due' ? '按逾期天数倒序，逾期最久的先还账；没有到期题时这里主要是未复习题。' : src === 'basket' ? '组卷篮里的题直接屏幕重做。' : src === 'random' ? '从可练的题里随机抽——答完只在本屏对答案，<b>不计入复习记录</b>（建议日与组卷池都不动）。' : '未复习存量按入册先后排。') + '</div>' +
+          '<div class="small muted">' + (src === 'due' ? '按建议复习日期排序，逾期较久的题优先。' : src === 'basket' ? '在题库选入的题，直接在屏幕上重做；也可以到组卷页打印。' : src === 'random' ? '从可练的题里随机抽，答完只在本屏对答案，<b>不计入复习记录</b>，下次建议日期保持原样。' : '未复习的题按入册顺序排列。') + '</div>' +
           poolNotes() +
           '</div>' +
           (src === 'random' ? '<button class="btn" id="rvReshuffle">🎲 换一批</button>' : '') +
@@ -436,7 +436,7 @@ let longOpen = false, maskOpen = false;
         : '「对」累计连对 2 次 = 已掌握；「错」下次建议回到 1 天档') + '</div>' +
       (heldRows.length ?
         '<div class="rv-rows"><div class="row small" style="color:var(--warn)"><b>已建批、待补批改 ' + heldRows.length + ' 题</b>' +
-        '<span class="muted">上一轮组卷已成功落盘、批改没成功；点下面的「💾 落库」只会补批改，**不会重复组卷**。</span></div>' +
+        '<span class="muted">上一轮试卷已保存，但结果未写入；点下面的「保存本次复习」只补录对错，不会重复建卷。</span></div>' +
         heldRows.map(h => '<div class="row small rv-row"><b class="num">' + U.esc(h.r.id) + '</b>' +
         '<span class="tag ' + (h.r.res === '对' ? 'ok' : h.r.res === '半对' ? 'warn' : 'bad') + '">' + h.r.res + '</span>' +
         '<span class="muted rv-row-k">' + U.esc(h.r.kid + '·' + h.r.subject) + '</span>' +
@@ -459,15 +459,15 @@ let longOpen = false, maskOpen = false;
           '<button class="btn sm" id="rvMore2">重选范围</button></div></div>')) +
       '</div>' +
       (H.mode === 'shell' && pendingN && !s.quick ?
-        '<div class="card"><div class="row"><div class="rv-grow"><b>写回台账' + (heldRows.length ? '（待补批改 ' + heldRows.length + ' 题）' : '') + '</b><div class="small muted">按学生·学科自动 组卷→批改（<code>_标记复习.mjs</code> 唯一入口；写完建议「全量重建」刷新磁盘快照）</div></div>' +
-        '<button class="btn" id="rvDrop">丢弃不写</button><button class="btn primary" id="rvCommit">💾 落库</button></div></div>' : '') +
+        '<div class="card"><div class="row"><div class="rv-grow"><b>保存本次复习' + (heldRows.length ? '（待补对错 ' + heldRows.length + ' 题）' : '') + '</b><div class="small muted">保存后更新复习记录和下次建议日期；已有试卷不会重复创建。</div></div>' +
+        '<button class="btn" id="rvDrop">丢弃本次判分</button><button class="btn primary" id="rvCommit">💾 保存本次复习</button></div></div>' : '') +
       (skippedN && (rows.length || heldRows.length) ? '<div class="card"><div class="row"><div class="rv-grow"><b>还有 <span class="num">' + skippedN + '</span> 题跳过了</b>' +
         '<div class="small muted">跳过的题不会进本场判定（既不入账也不改变建议日），下次还会被捞出来。</div></div>' +
         '<button class="btn" id="rvRedoSkipped">只练这 ' + skippedN + ' 题</button></div></div>' : '') +
       '<div class="row"><button class="btn" id="rvMore">再来一场</button><span class="tb-sp"></span></div></div>';
     const c1 = U.$id('rvCommit'); if (c1) c1.onclick = commit;
     const d1 = U.$id('rvDrop'); if (d1) d1.onclick = async () => {
-      if (await S.confirm({ title: '丢弃本场判定？', body: '不落库，判定直接清空。', ok: '丢弃', danger: true })) { M.discardSession(); S.render(); }
+      if (await S.confirm({ title: '丢弃本次判分？', body: '未保存的判分将清空，题库和已有复习记录不会删除。', ok: '丢弃', danger: true })) { M.discardSession(); S.render(); }
     };
     /* ★ 2026-10-31（codex D02，已复现）：**"离开本场"必须与"丢弃不写"同口径**。
        三个入口**无条件** `M.session = null` —— 判分（含 BUG-12 那种"已建批、待补批改"的
@@ -481,8 +481,8 @@ let longOpen = false, maskOpen = false;
       const pend = s.quick ? 0 : M.sessionPendingCount();
       if (pend > 0) {
         const ok = await S.confirm({
-          title: '还有 ' + pend + ' 条判定没写回台账',
-          body: '现在离开，这 ' + pend + ' 条判定会**直接丢失**（既不入账也不改变建议日）。<br><br>要先把它们落库吗？点「取消」回去点「💾 落库」。',
+          title: '还有 ' + pend + ' 条判分尚未保存',
+          body: '现在离开将丢掉这 ' + pend + ' 条本次判分，不会更新复习记录或建议日期。<br><br>点「取消」返回后，可以先保存本次复习。',
           ok: '仍然丢弃', danger: true,
         });
         if (!ok) return;
@@ -537,8 +537,8 @@ let longOpen = false, maskOpen = false;
       ok: '仍要落库', danger: true,
     })) return;
     commitBusy = true;
-    const cb = U.$id('rvCommit'); if (cb) { cb.disabled = true; cb.textContent = '⏳ 落库中…'; }
-    S.toast('正在按学科组卷并回录…');
+    const cb = U.$id('rvCommit'); if (cb) { cb.disabled = true; cb.textContent = '⏳ 保存中…'; }
+    S.toast('正在保存本次复习…');
     /* 用户在「防重复印卷」确认框里选「仍要落库」后，本场后续重试一律带 --force */
     let allowForce = false;
     for (let attempt = 0; attempt < 4; attempt++) {
@@ -554,7 +554,7 @@ let longOpen = false, maskOpen = false;
           S.render();
           return;
         }
-        S.toast('已落库：' + papers.join('；'), 'ok', 8000);
+        S.toast('已保存本次复习：' + papers.join('；'), 'ok', 8000);
         commitBusy = false; M.discardSession();
         S.regenBackground();          // 非阻塞：后台重建磁盘快照（壳侧写闸排队）
         S.render();

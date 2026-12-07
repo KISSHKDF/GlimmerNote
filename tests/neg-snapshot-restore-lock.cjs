@@ -101,6 +101,21 @@ async function runRestore(lib, scriptPath, extraEnv) {
   return { p, closed, getOut: () => out + err };
 }
 
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function waitFor(check, timeoutMs = 10000) {
+  const until = Date.now() + timeoutMs;
+  while (!check() && Date.now() < until) await sleep(20);
+  return check();
+}
+function holdLibrary(holderPath, lib) {
+  const p = spawn(process.execPath, [holderPath, lib], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+  let out = '';
+  p.stdout.on('data', d => out += d);
+  p.stderr.on('data', d => out += d);
+  const closed = new Promise(resolve => p.on('close', resolve));
+  return { p, closed, getOut: () => out, release: () => { if (p.connected) p.send('RELEASE'); } };
+}
+
 (async () => {
   console.log('\n== ② 动态：别人持锁时，--restore 必须等锁（不许上手写）==');
   const lib = mkLib();
@@ -117,29 +132,37 @@ async function runRestore(lib, scriptPath, extraEnv) {
     (async () => {
       const SW = await import(${JSON.stringify(SAFE_WRITE)});
       const rel = SW.acquireLibLock(process.argv[2], { label: 'holder', timeoutMs: 5000 });
+      const watchdog = setTimeout(() => { console.error('holder 未收到释放信号'); rel(); process.exit(2); }, 20000);
+      const released = new Promise(resolve => process.once('message', msg => {
+        if (msg !== 'RELEASE') { console.error('holder 非法释放信号'); process.exit(2); }
+        resolve();
+      }));
       process.stdout.write('HELD\\n');
-      await new Promise(r => setTimeout(r, 2500));   // 假装在写
+      await released;
       rel();
+      clearTimeout(watchdog);
       process.stdout.write('RELEASED\\n');
+      process.disconnect();
     })().catch(e => { console.error(String(e.message)); process.exit(1); });
   `;
   const holderPath = path.join(makeTempDir('gn-holder-'), 'holder.mjs');
   fs.writeFileSync(holderPath, holder, 'utf8');
-  const hp = spawn(process.execPath, [holderPath, lib], { stdio: ['ignore', 'pipe', 'pipe'] });
-  const holderClosed = new Promise(res => hp.on('close', c => res(c)));
-  let hout = '';
-  hp.stdout.on('data', d => hout += d);
-  /* 等它真的拿到锁 */
-  for (let i = 0; i < 400 && !/HELD/.test(hout); i++) await new Promise(r => setTimeout(r, 10));
-  A('前置：另一个进程已持库写锁', /HELD/.test(hout), 'holder 输出=' + JSON.stringify(hout));
+  const h = holdLibrary(holderPath, lib);
+  const held = await waitFor(() => /HELD/.test(h.getOut()));
+  A('前置：另一个进程已持库写锁', held, 'holder 输出=' + JSON.stringify(h.getOut()));
+  if (!held) throw new Error('持锁者未就绪：' + h.getOut());
 
   const r = await runRestore(lib, SNAP);
+  /* 等真实 acquireLibLock 的等待消息，而不是在 spawn 后立即采样（那只能证明还没启动）。 */
+  const waiting = await waitFor(() => /等待另一个进程/.test(r.getOut()) || r.p.exitCode !== null);
   const duringSha = crypto.createHash('sha256').update(fs.readFileSync(target, 'utf8')).digest('hex');
   A('★ 持锁期间 --restore 还没写目标文件（等锁而不是插进去写）', duringSha === beforeSha,
     duringSha === beforeSha ? '文件未变 ✓' : '文件已被改写 —— 它没等锁');
-  A('★ --restore 启动后确实在等锁（进程还没退出）', r.p.exitCode === null, 'exitCode=' + r.p.exitCode);
+  A('★ --restore 启动后确实在等锁（进程还没退出）', waiting && /等待另一个进程/.test(r.getOut()) && r.p.exitCode === null && h.p.exitCode === null,
+    'restore=' + r.p.exitCode + ' holder=' + h.p.exitCode);
 
-  await holderClosed;
+  h.release();
+  await h.closed;
   const code = await r.closed;
   const outAll = String(r.getOut());
   A('★ --restore 期间打印过"等锁"提示（不是静默卡住）',
@@ -167,23 +190,18 @@ async function runRestore(lib, scriptPath, extraEnv) {
     const lib2 = mkLib();
     const target2 = path.join(lib2, '_组卷台账.json');
     const before2 = crypto.createHash('sha256').update(fs.readFileSync(target2, 'utf8')).digest('hex');
-    const hp2 = spawn(process.execPath, [holderPath, lib2], { stdio: ['ignore', 'pipe', 'pipe'] });
-    const holderClosed2 = new Promise(res => hp2.on('close', c => res(c)));
-    let hout2 = '';
-    hp2.stdout.on('data', d => hout2 += d);
-    for (let i = 0; i < 400 && !/HELD/.test(hout2); i++) await new Promise(r => setTimeout(r, 10));
+    const h2 = holdLibrary(holderPath, lib2);
+    if (!await waitFor(() => /HELD/.test(h2.getOut()))) throw new Error('阴性持锁者未就绪：' + h2.getOut());
     const r2 = await runRestore(lib2, path.join(badTools, '_快照.mjs'));
-    /* ⚠ 判"坏版本插队写"要在**持锁者释放之前**看文件，所以先等一小会（坏版本不等锁，会立刻写）。
-       第一版在 readRestore 返回后立刻比 sha，而那时坏版本可能已经把自己的整段流程跑完了 ——
-       但如果它恰好也"跑完了但没写"（比如来源找不到），就会误判成"没复现出来"。
-       这里改成：先给 600ms 让它写（坏版本不需要等锁），再比；并打印它的输出便于归因。 */
-    await new Promise(r => setTimeout(r, 600));
+    /* 持锁者只在父进程明确释放时退出；有界等坏版本实际写入，不赌 600ms 的机器速度。 */
+    await waitFor(() => crypto.createHash('sha256').update(fs.readFileSync(target2)).digest('hex') !== before2 || r2.p.exitCode !== null);
     const during2 = crypto.createHash('sha256').update(fs.readFileSync(target2, 'utf8')).digest('hex');
-    A('阴性自证 · 坏版本在别人持锁时就把文件改了（= 主判据会红）', during2 !== before2,
+    A('阴性自证 · 坏版本在别人持锁时就把文件改了（= 主判据会红）', during2 !== before2 && h2.p.exitCode === null && !/RELEASED/.test(h2.getOut()),
       during2 !== before2
         ? '文件被插队改写（复现成功）'
         : '没复现出来：' + JSON.stringify(String(r2.getOut()).slice(0, 200)));
-    await holderClosed2;
+    h2.release();
+    await h2.closed;
     await r2.closed;
     removeTempDir(badRoot);
     removeTempDir(lib2);
@@ -197,7 +215,7 @@ async function runRestore(lib, scriptPath, extraEnv) {
   removeTempDir(sentinelDir);
 
   console.log('\n──────────────────────────────');
-  console.log(worst === 0 ? 'RESULT=PASS 断言=' + passed : 'RESULT=FAIL 断言=' + passed + ' 失败=' + worst);
+  console.log(worst === 0 ? 'RESULT=PASS 断言=' + passed : 'RESULT=FAIL 断言=' + (passed + worst) + ' 失败=' + worst);
   finished = true;
   process.exit(worst === 0 ? 0 : 1);
 })().catch(e => { console.error('✖ 用例自身异常：' + (e && e.stack || e)); process.exit(1); });
