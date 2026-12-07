@@ -472,15 +472,15 @@ function hostVerdict(rawHost) {
    Origin 门禁没有鉴别力。token 的签发只走一条路：
      服务**程序根那份 index.html** 时，把 `window.__ctbToken="…"` 注入到 `</head>` 前；
      页面里的 host.js 再把它带回 `X-CTB-Token` 请求头（唯一出口 apiFetch，见该文件）。
-   强制范围**只限带 `Sec-Fetch-*` 的 `/api/*` 请求**（`Sec-Fetch-*` 是浏览器独占的一组头，
-   非浏览器客户端造不出来也不必造）：curl、本仓 tests\neg-server-*.cjs 的原始 socket/http.request
-   一律不强制 —— 否则所有既有回归装置都要改，而它们本来就不是"本机网页伪造"这条通道。
+   强制范围**只限带 `Sec-Fetch-*` 的 `/api/*` 请求**（浏览器管理这些头，网页 JS 不能任意设置；
+   本机程序可以自行伪造或省略，它们不是进程身份认证）：curl、本仓 tests\neg-server-*.cjs 的
+   原始 socket/http.request 不带这些头时不强制，它们本来就不是"本机网页伪造"这条通道。
    ⚠ 残余风险（必须写在明处）：同机任意进程 `GET /index.html` 就能拿到 token。这挡不住
    "同机恶意进程"（那本来就不是 HTTP 层能解决的），它挡的是**本机网页**与 **DNS rebinding**
    这两条真实可用的通道 —— 也就是审计 S02/S05 指的那两条。 */
 const TOKEN = crypto.randomBytes(24).toString('hex');
 const TOKEN_HEADER = 'x-ctb-token';
-/** 请求是否由浏览器发起（判据：带任一 `Sec-Fetch-*` 头）。 */
+/** 按浏览器请求处理的启发式判据：带任一 `Sec-Fetch-*` 头，不是本机进程身份认证。 */
 function looksLikeBrowser(req) {
   for (const k of Object.keys(req.headers)) if (k.startsWith('sec-fetch-')) return true;
   return false;
@@ -548,6 +548,10 @@ const APP_CSP = "default-src 'none'; script-src 'self' file:; style-src 'self' f
   "form-action 'none'; frame-ancestors 'none'";
 const LIB_CSP = "sandbox; default-src 'none'; img-src http://127.0.0.1:" + PORT + " http://localhost:" + PORT +
   " data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+/* SVG 只作为同源图片下发，不继承 LIB_CSP 的 img-src 口子：SVG 内的图片、字体、连接等
+   全部继承 default-src 'none'。保留行内样式以显示几何配图，但样式里的外联仍被禁止。 */
+const SVG_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const SVG_VARY = 'Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site';
 
 function addCommonHeaders(res, origin, opts) {
   const o = opts || {};
@@ -563,18 +567,23 @@ function addCommonHeaders(res, origin, opts) {
      ★ 2026-11-02 R1：光有 `sandbox` 不够 —— 子资源照样会**取**（见上面 LIB_CSP 的说明）。
      为什么不对 index.html 加：那是程序入口，host.js 必须能执行（它本身就是应用代码）。 */
   const csp = o.sandbox ? LIB_CSP : APP_CSP;
-  res.setHeader('Content-Security-Policy', csp);
+  res.setHeader('Content-Security-Policy', o.svg ? SVG_CSP : csp);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   const ao = corsOrigin(origin);
   if (ao) { res.setHeader('Access-Control-Allow-Origin', ao); res.setHeader('Vary', 'Origin'); }
+  if (o.svg) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Vary', ao ? 'Origin, ' + SVG_VARY : SVG_VARY);
+  }
 }
 function send(res, code, body, type, origin, opts) {
   addCommonHeaders(res, origin, opts);
   res.writeHead(code, { 'Content-Type': type || 'application/json; charset=utf-8' });
   res.end(body);
 }
-function sendJson(res, code, obj, origin) { send(res, code, JSON.stringify(obj), undefined, origin); }
+function sendJson(res, code, obj, origin, opts) { send(res, code, JSON.stringify(obj), undefined, origin, opts); }
 
 /* ★ 2026-11-02 R7：单文件静态下发上限。改前 `fs.readFile` 把整份文件读进内存，
    ws1-http 实测 256 MiB 文件让服务端工作集 **+256.3 MB** 且请求结束后不归还；
@@ -600,8 +609,8 @@ const MAX_STATIC_BYTES = 64 * 1024 * 1024;
    为什么只有 `_组卷台账.json` 例外：依据是**真库 6183 文件普查 + 前端 `H.readFile` 调用点穷举**
      （2026-11-02）——UI 唯一静态读取的根台账就是它（`src\app\js\views\paper.js:127` 与 `:720`），
      其余根台账（`_状态.json`/`_待确认.json`/`_原卷台账.json`/`_待确认清单.md` …）零静态消费者。
-   ⚠ 判据的输入是**请求 URL 解码后的相对路径**，不是 realpath 的结果：junction/symlink 逃逸由上一段
-     包含性判据管；这一层管"业务上该不该下发"。两层**都要**过。 */
+   ⚠ 前缀规则检查**请求 URL 解码后的相对路径**，类型准入同时检查 realpath 的真实扩展名：
+     不能靠 .png 链接把 .svg 文档当光栅下发。junction/symlink 逃逸仍由上一段包含性判据管，两层都要过。 */
 const LIB_DIR_ALLOW = new Set(['_原图', '_收件箱']);
 const LIB_FILE_ALLOW = new Set(['_组卷台账.json']);
 /* ★ 2026-11-03（R8 整改③「静态暴露 = 中」）：四道前缀规则之上再叠**类型准入** ——
@@ -614,12 +623,18 @@ const LIB_FILE_ALLOW = new Set(['_组卷台账.json']);
      · 文本只留两个**有静态消费者**的：`错题记录.md`（bank.js readFile，任意深度同名文件）
        与 `_组卷台账.json`（paper.js readFile，UI 唯一静态读的根台账）；
      · `.html`（题干/说明）、`.txt`、`.csv`、`.json`（除组卷台账）、无扩展名等一律 403。
-   为什么 svg 不进图片集：svg 作为**文档**打开可带脚本（虽然已有 LIB_CSP sandbox 兜着），
-   且真库当前 0 个 svg 配图 —— 真出现时连同这张表一起改，不预放。
+   SVG 不进光栅图片集：它作为文档可带脚本、外联，另走下面的图片上下文准入与 SVG_CSP。
    改判据必须同步 `tests\neg-server-static-whitelist.cjs`（`题干.html` 已从正对照移入负对照）。 */
 const STATIC_IMG_EXT = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'tif', 'tiff']);
 const STATIC_TEXT_ALLOW = new Set(['错题记录.md', '_组卷台账.json']);
-function staticAllowed(relPath) {
+/* Sec-Fetch-* 是浏览器管理、网页 JS 不能伪造的头；严格匹配只识别同源图片上下文。
+   它不是本机进程身份认证：curl/http.request 等程序可以自行伪造，缺头时不作兼容放行。 */
+function svgImageRequest(req) {
+  const h = req && req.headers;
+  return !!h && req.method === 'GET' && h['sec-fetch-dest'] === 'image' &&
+    h['sec-fetch-mode'] === 'no-cors' && h['sec-fetch-site'] === 'same-origin';
+}
+function staticAllowed(relPath, req, realPath) {
   const segs = String(relPath == null ? '' : relPath).split(/[\\/]+/).filter(s => s.length);
   if (!segs.length) return false;
   const file = segs[segs.length - 1];
@@ -630,11 +645,16 @@ function staticAllowed(relPath) {
   if (file.startsWith('.')) return false;
   if (file.startsWith('_') && !LIB_FILE_ALLOW.has(file)) return false;
   if (file.includes('.bak')) return false;
-  /* 类型准入（R8 整改③）：过了前缀四道还不够 —— 内容类型也必须在准入表里。 */
+  /* 类型准入必须看请求名与真实扩展名：SVG 两端都必须是 .svg，任一扩展名别名不符就拒绝。
+     真实路径由 serveStatic 在包含性校验后传入，缺它就拒绝，避免调用方漏查。 */
   const m = /\.([A-Za-z0-9]+)$/.exec(file);
   const ext = m ? m[1].toLowerCase() : '';
-  if (STATIC_IMG_EXT.has(ext)) return true;
-  if (STATIC_TEXT_ALLOW.has(file)) return true;
+  const realExt = path.extname(String(realPath == null ? '' : realPath)).slice(1).toLowerCase();
+  if (ext === 'svg' || realExt === 'svg') {
+    return ext === 'svg' && realExt === 'svg' && svgImageRequest(req);
+  }
+  if (STATIC_IMG_EXT.has(ext)) return STATIC_IMG_EXT.has(realExt);
+  if (STATIC_TEXT_ALLOW.has(file)) return realExt === ext;
   return false;
 }
 
@@ -708,26 +728,30 @@ function serveStatic(req, res, urlPath, origin) {
      index.html 例外（下面那条分支先 return 了），它需要执行 host.js。
      ★ 2026-11-02 R2：白名单判据加在**包含性/realpath 之后**（先判"能不能碰"，再判"该不该给"）。 */
   const fromApp = insideApp(real) || insideRealApp(real);
-  if (!fromApp && !staticAllowed(rel)) {
+  const staticOpts = fromApp ? undefined : {
+    sandbox: true,
+    svg: path.extname(rel).toLowerCase() === '.svg' || path.extname(real).toLowerCase() === '.svg',
+  };
+  if (!fromApp && !staticAllowed(rel, req, real)) {
     return sendJson(res, 403, {
       ok: false,
       error: 'forbidden：库内该路径不在静态白名单内（隐藏目录 / 内部台账 / 备份一律不下发）',
       rel,
-    }, origin);
+    }, origin, staticOpts);
   }
   /* ★ 2026-11-02 R7：先 stat 拿大小与"是不是普通文件"，再决定 413 / 流式 / 整份读。
      改前是 `fs.readFile` 一把读进内存（目录那时靠 EISDIR 变 404）。 */
   let st;
   try { st = fs.statSync(real); }
-  catch (e) { return sendJson(res, 404, { ok: false, error: 'not found: ' + rel }, origin); }
-  if (!st.isFile()) return sendJson(res, 404, { ok: false, error: 'not found: ' + rel }, origin);
+  catch (e) { return sendJson(res, 404, { ok: false, error: 'not found: ' + rel }, origin, staticOpts); }
+  if (!st.isFile()) return sendJson(res, 404, { ok: false, error: 'not found: ' + rel }, origin, staticOpts);
   if (st.size > MAX_STATIC_BYTES) {
     return sendJson(res, 413, {
       ok: false,
       error: 'file too large：本服务端单文件静态下发上限 ' + MAX_STATIC_BYTES + ' 字节（64 MiB），该文件 ' + st.size +
         ' 字节；这么大的文件请用桌面壳打开或"在文件夹中定位"',
       rel, size: st.size, limit: MAX_STATIC_BYTES,
-    }, origin);
+    }, origin, staticOpts);
   }
   const type = MIME[path.extname(real).toLowerCase()] || 'application/octet-stream';
   /* ★ 2026-10-30 S02：**只**给程序根那份 index.html 注入本轮 token（见 isRootIndex 的说明）。
@@ -759,7 +783,7 @@ function serveStatic(req, res, urlPath, origin) {
   }
   /* ★ 2026-11-02 R7：流式下发。**所有头（含 CSP）必须在 writeHead 之前设好** ——
      一旦 writeHead 发出，再 setHeader 只会抛 ERR_HTTP_HEADERS_SENT，客户端就拿不到 CSP。 */
-  addCommonHeaders(res, origin, fromApp ? undefined : { sandbox: true });
+  addCommonHeaders(res, origin, staticOpts);
   /* ★ 2026-11-02 R2：库内响应统一 `no-store`。改前只有程序根 index.html 有它，于是
      真库 324 KB 的 `_待确认.json`、`.git\*` 这类敏感体在浏览器/中间层被留存（ws1-http 实测无该头）。 */
   if (!fromApp) res.setHeader('Cache-Control', 'no-store');

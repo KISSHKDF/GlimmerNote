@@ -13,7 +13,8 @@
  *
  * ── 2026-11-03：为什么要改造（R8 整改③「静态暴露」给静态路由叠了**类型准入**）──
  *   `staticAllowed` 现在的准入表：图片按扩展名（jpg/jpeg/png/webp/gif/bmp/tif/tiff）+ 文本只留两个
- *   有静态消费者的（`错题记录.md` 任意深度 / `_组卷台账.json`）。副作用：**库内 .html / .svg 一律 403**。
+ *   有静态消费者的（`错题记录.md` 任意深度 / `_组卷台账.json`）。库内 HTML 与裸 GET SVG 仍 403；
+ *   SVG 的严格同源图片契约另由 neg-server-svg.cjs 通过真实浏览器验证。
  *   本用例原做法是"真浏览器打开库内 `probe-fixed.html`，断言外站命中=0 + 本地图片真加载"——
  *   探针本身已被 403，首步就红（2026-11-03 08:54 实测整轮 quick `RESULT=FAIL(17)`，批次 1 唯一红项）。
  *   改造原则：**契约变了判据要跟着变，但不许比原来弱**。四条腿：
@@ -50,18 +51,12 @@ const http = require('http');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 const { ROOT, req, waitHealth, counter, sleep } = require('./neg-server-lib.cjs');
+const { findFreePorts, seedState, warmAndSnapshot, librarySnapshot, removeOwnedTemp } = require('./neg-server-svg.cjs');
 
 const { A, end } = counter();
-const PORT = 18011;               // A 臂 / HTTP 判据：被测服务端（真源码）
-const CNT_PORT = 18012;           // "外站"计数器
-const DBG_PORT = 18013;           // headless Edge 的 CDP 口
-const MUT_APPCSP_PORT = 18014;    // 阴性自证 M1：三元判据 → 一律 APP_CSP（任务书点名的替身）
-const MUT_OLDCSP_PORT = 18015;    // 阴性自证 M2：LIB_CSP 字面量改回旧值
-const MUT_NOLIBCSP_PORT = 18016;  // 阴性自证 M3：LIB_CSP 声明整体删除
-const MUT_LIBCSP_PORT = 18017;    // 阴性自证 M4：程序页判据 → 一律 LIB_CSP（验 ④ 有牙齿）
-const MUT_TYPE_PORT = 18018;      // B 臂：摘掉类型准入（CSP 仍是 LIB_CSP）
-const MUT_OLDBOTH_PORT = 18019;   // C 臂：摘掉类型准入 + CSP 退回旧值
-const OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-libcsp-'));
+let PORT, CNT_PORT, DBG_PORT, MUT_APPCSP_PORT, MUT_OLDCSP_PORT, MUT_NOLIBCSP_PORT,
+  MUT_LIBCSP_PORT, MUT_TYPE_PORT, MUT_OLDBOTH_PORT; // 串行用例在 19030..19039 选九个空闲口
+const OUT = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'gn-libcsp-'));
 const LIB = path.join(OUT, 'lib');                 // 自建临时库：绝不碰用户真库
 const PROFILE = path.join(OUT, 'edge-profile');
 const REPOS = path.join(OUT, 'repos');
@@ -70,9 +65,18 @@ const SRC_PATH = path.join(ROOT, 'src', 'tools', '_服务端.mjs');
 const NONCE = crypto.randomBytes(8).toString('hex');   // 探针文件的唯一标记：泄漏检查按它判
 const OLD_CSP_DECL = "const LIB_CSP = \"sandbox; frame-ancestors 'none'\";";
 const TERNARY = 'const csp = o.sandbox ? LIB_CSP : APP_CSP;';
-const STATIC_FN = 'function staticAllowed(relPath) {';
+const STATIC_FN = 'function staticAllowed(relPath, req, realPath) {';
 const TYPE_OFF = STATIC_FN + ' return true; /* 阴性自证：只摘掉类型准入，其余一字不动 */';
 const PNG = require('../scripts/png-cjs.cjs');
+const snapshots = [];
+const servers = [];
+async function warm(port, label) {
+  const snap = await warmAndSnapshot(port, LIB, req);
+  snapshots.push({ label, snap });
+}
+function unchanged(label, snap) {
+  A(label + '：合法预热后全库逐文件 SHA256 不变（含 _状态.json）', librarySnapshot(LIB) === snap);
+}
 
 /* ── 库内被测 HTML：一条远程子资源都不能少（都是 ws1 实测真到达计数器的那些形态）── */
 function probeHtml(arm) {
@@ -116,9 +120,11 @@ function startServerAt(serverJs, port, lib) {
     env: Object.assign({}, process.env, { CTB_PORT: String(port), CTB_DATA: lib }),
   });
   const s = { proc, out: '', err: '', port };
+  servers.push(s);
   proc.stdout.on('data', d => { s.out += d; });
   proc.stderr.on('data', d => { s.err += d; });
   s.stop = () => new Promise(res => {
+    if (proc.exitCode !== null || proc.signalCode !== null || !proc.pid) return res();
     let done = false;
     const fin = () => { if (!done) { done = true; setTimeout(res, 120); } };
     proc.once('exit', fin);
@@ -139,13 +145,13 @@ function makeBaseRepo() {
 }
 function makeRepo(label, edits) {
   const repo = path.join(REPOS, 'repo-' + label.replace(/[^A-Za-z0-9_-]/g, '_'));
-  fs.rmSync(repo, { recursive: true, force: true });
+  if (fs.existsSync(repo)) throw new Error('替身目录已存在，拒绝覆盖：' + label);
   fs.cpSync(BASE_REPO, repo, { recursive: true });
   const p = path.join(repo, 'src', 'tools', '_服务端.mjs');
   let src = fs.readFileSync(p, 'utf8');
   for (const [from, to] of edits) {
-    if (!src.includes(from)) throw new Error('阴性自证无效：替身 ' + label + ' 在源码里找不到改写目标 ' + JSON.stringify(String(from).slice(0, 90)));
-    src = src.split(from).join(to);
+    if (src.split(from).length !== 2) throw new Error('阴性自证无效：替身 ' + label + ' 的改写锚点不是唯一命中 ' + JSON.stringify(String(from).slice(0, 90)));
+    src = src.replace(from, to);
   }
   fs.writeFileSync(p, src, 'utf8');
   return p;
@@ -271,6 +277,7 @@ function buildLib() {
   for (const [rel, text] of Object.entries(FIX_TEXT)) w(rel, text);
   wBuf('_原图/xx.png', PNG.pngGray(2, 2, () => 200));
   wBuf('local-pixel.png', PNG.pngGray(8, 8, () => 128));
+  seedState(LIB); // 合法 API 预热有真实状态/内容指纹，不让静态安全测试隐式启动生成器
 }
 
 /** ③ 的判据：仍可下发的库内文件必须 200 + CSP 逐字 = LIB_CSP + 逐字 ≠ APP_CSP */
@@ -316,12 +323,14 @@ async function negProof(libCspFor, libDeclText, wantApp) {
       const m = startServerAt(makeRepo(arm.label.split(':')[0], arm.edits), arm.port, LIB);
       try {
         if (!await waitHealth(arm.port)) { A('替身实例启动：' + arm.label, false, 'health 超时；err=' + m.err.slice(0, 200)); continue; }
+        await warm(arm.port, arm.label);
         if (arm.judge === 'lib') await judgeAllowedFiles(arm.port, libCspFor(arm.port), wantApp);
         else await judgeAppRoot(arm.port, wantApp, libCspFor(arm.port));
       } finally { await m.stop(); }
     }
   } finally {
-    fs.rmSync(OUT, { recursive: true, force: true });
+    for (const row of snapshots) unchanged(row.label, row.snap);
+    removeOwnedTemp(OUT, 'gn-libcsp-');
   }
   const rc = end('R1 库内文档 CSP（--negproof：替身必须红，红 = 通过）');
   console.log(rc === 1
@@ -333,6 +342,8 @@ async function negProof(libCspFor, libDeclText, wantApp) {
 (async () => {
   let code = 1;
   let edge = null, cdp = null, srvType = null, srvTypeOld = null;
+  [PORT, CNT_PORT, DBG_PORT, MUT_APPCSP_PORT, MUT_OLDCSP_PORT, MUT_NOLIBCSP_PORT,
+    MUT_LIBCSP_PORT, MUT_TYPE_PORT, MUT_OLDBOTH_PORT] = await findFreePorts(9);
   fs.mkdirSync(LIB, { recursive: true });
   fs.mkdirSync(PROFILE, { recursive: true });
   makeBaseRepo();
@@ -364,8 +375,9 @@ async function negProof(libCspFor, libDeclText, wantApp) {
   try {
     if (!await waitHealth(PORT)) {
       A('被测实例启动（127.0.0.1:' + PORT + '）', false, 'health 超时；err=' + srv.err.slice(0, 300));
-      process.exit(end('R1 库内文档 CSP（新契约）'));
+      throw new Error('被测实例启动失败');
     }
+    await warm(PORT, '真源码');
     A('被测实例启动（127.0.0.1:' + PORT + '，库=自建临时库）', true);
 
     console.log('\n══ ⓪ 装置自检：计数器真的会记账（否则"命中 0"不可信）══');
@@ -384,10 +396,10 @@ async function negProof(libCspFor, libDeclText, wantApp) {
     const rNested = await req(PORT, '/' + NESTED + '/题干.html');
     A('GET /' + NESTED + '/题干.html → 403（换目录不放行）', rNested.status === 403, 'status=' + rNested.status);
     const rSvg = await req(PORT, '/题干.svg');
-    A('GET /题干.svg → 403（svg 不进图片集：当作文档打开可带脚本）', rSvg.status === 403, 'status=' + rSvg.status);
+    A('裸 GET /题干.svg → 403（缺图片 Fetch Metadata 的文档请求不放行）', rSvg.status === 403, 'status=' + rSvg.status);
     A('  ↳ 403 响应体不含 svg 原文标记', rSvg.text.indexOf('NEG-SVG-MARKER') < 0, rSvg.text.slice(0, 80));
     const rSvgInImg = await req(PORT, '/_原图/x.svg');
-    A('GET /_原图/x.svg → 403（允许目录 + 非图片扩展名 ⇒ 类型准入仍然拦）', rSvgInImg.status === 403, 'status=' + rSvgInImg.status);
+    A('裸 GET /_原图/x.svg → 403（允许目录也不能绕图片上下文闸）', rSvgInImg.status === 403, 'status=' + rSvgInImg.status);
     const rMdImg = await req(PORT, '/_原图/notes.md');
     A('GET /_原图/notes.md → 403（文本按**文件名**准，不按扩展名）', rMdImg.status === 403, 'status=' + rMdImg.status);
     const rReadme = await req(PORT, '/readme.md');
@@ -414,6 +426,7 @@ async function negProof(libCspFor, libDeclText, wantApp) {
           A('替身实例启动：' + label, false, 'health 超时；err=' + m.err.slice(0, 300));
           return;
         }
+        await warm(port, label);
         await fn(port);
       } finally { await m.stop(); }
     }
@@ -456,7 +469,7 @@ async function negProof(libCspFor, libDeclText, wantApp) {
     A('找到本机 msedge.exe（headless 用；绝不改可见窗口）', cands.length > 0, cands[0] || '候选全不存在：' + JSON.stringify([process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.LOCALAPPDATA]));
     if (!cands.length) {
       console.log('  ✖ headless Edge 起不来 ⇒ 按纪律**停下来报 lead**，不改用可见窗口。');
-      process.exit(end('R1 库内文档 CSP（新契约，Edge 缺失）'));
+      throw new Error('Edge 缺失（FAIL，不 SKIP）');
     }
     const edgeLog = fs.openSync(path.join(OUT, 'edge.stderr.log'), 'a');
     edge = spawn(cands[0], [
@@ -469,7 +482,7 @@ async function negProof(libCspFor, libDeclText, wantApp) {
     A('Edge DevTools 端点就绪（' + String(ver && ver.Browser) + '）', !!ver, ver ? ver.Browser : '起不来');
     if (!ver) {
       console.log('  ✖ headless Edge 起不来 ⇒ 按纪律**停下来报 lead**，不改用可见窗口。');
-      process.exit(end('R1 库内文档 CSP（新契约，CDP 未就绪）'));
+      throw new Error('CDP 未就绪（FAIL，不 SKIP）');
     }
     cdp = await cdpConnect(ver.webSocketDebuggerUrl);
     const seenAlive = edgePids();
@@ -485,6 +498,8 @@ async function negProof(libCspFor, libDeclText, wantApp) {
       throw new Error('浏览器替身起不来，浏览器臂无法执行（不许静默 SKIP）');
     }
     A('浏览器替身实例启动（B 臂 ' + MUT_TYPE_PORT + ' / C 臂 ' + MUT_OLDBOTH_PORT + '，库=同一个临时库）', true);
+    await warm(MUT_TYPE_PORT, '浏览器 B 臂');
+    await warm(MUT_OLDBOTH_PORT, '浏览器 C 臂');
     {
       const nwR = await req(MUT_TYPE_PORT, '/题干-新.html');
       const odR = await req(MUT_OLDBOTH_PORT, '/题干-旧.html');
@@ -581,6 +596,8 @@ async function negProof(libCspFor, libDeclText, wantApp) {
       hitsOf('M') === 0 && hitsOf('B') > 0, 'M=' + hitsOf('M') + ' B=' + hitsOf('B'));
     console.log('  [证据] C 臂（旧 CSP）下到达计数器的 URL（逐条）：');
     for (const h of hits.filter(x => x.url.startsWith('/B/'))) console.log('    ' + h.url + '   Referer=' + (h.referer || '<无>'));
+  } catch (e) {
+    A('CSP 装置异常必须 FAIL，不静默 SKIP', false, String(e && e.message || e));
   } finally {
     try { if (cdp) cdp.close(); } catch (e) { }
     try { if (edge) edge.kill(); } catch (e) { }
@@ -593,13 +610,18 @@ async function negProof(libCspFor, libDeclText, wantApp) {
     await srv.stop();
     await new Promise(r => counterSrv.close(r));
     A('计数器/服务端端口已释放', true, '');
-    fs.rmSync(OUT, { recursive: true, force: true });
+    for (const row of snapshots) unchanged(row.label, row.snap);
+    removeOwnedTemp(OUT, 'gn-libcsp-');
     code = end('R1 库内文档 CSP（新契约：类型准入 + 真浏览器 + 本机计数器）');
   }
   process.exit(code);
 })().catch(async e => {
   console.error('FATAL ' + (e && e.stack || e));
+  A('装置异常必须 FAIL，不静默 SKIP', false, String(e && e.message || e));
+  for (const s of servers) { try { await s.stop(); } catch { } }
   try { await edgeLeftovers(); } catch (x) { }
-  try { fs.rmSync(OUT, { recursive: true, force: true }); } catch (x) { }
+  if (counterSrv.listening) await new Promise(r => counterSrv.close(r));
+  try { removeOwnedTemp(OUT, 'gn-libcsp-'); } catch (x) { }
+  end('R1 库内文档 CSP（装置失败）');
   process.exit(1);
 });

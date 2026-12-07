@@ -186,7 +186,7 @@ async function run() {
     report.stabilityChangedFixtureFiles = changedFiles(firstSnapshot, uiBefore);
     must('预热后复读GET保持包括状态包在内的所有文件字节不变', uiBefore === firstSnapshot, report.stabilityChangedFixtureFiles);
     const debugPort = await freePort();
-    profile = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-selection-profile-'));
+    profile = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-selection-profile-' + process.pid + '-'));
     child = spawn(edge, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
       '--remote-debugging-port=' + debugPort, '--user-data-dir=' + profile, 'about:blank'], { stdio: 'ignore', windowsHide: true });
     let target;

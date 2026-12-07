@@ -35,12 +35,15 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { ROOT, req, waitHealth, counter } = require('./neg-server-lib.cjs');
+const { findFreePorts, seedState, warmAndSnapshot, librarySnapshot, removeOwnedTemp } = require('./neg-server-svg.cjs');
 
 const { A, end } = counter();
-const PORT = 18021;          // 被测（真源码）
-const MUT_PORT = 18022;      // 阴性自证（掏掉白名单的源码级替身）
-const LIB = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-whitelist-lib-'));
-const MUT_REPO = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-whitelist-mut-'));
+let PORT, MUT_PORT;          // 19030..19039 中选择两个空闲口（主控串行）
+const LIB = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'gn-whitelist-lib-'));
+const MUT_REPO = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'gn-whitelist-mut-'));
+const servers = [];
+const snapshots = [];
+async function warm(port, label) { snapshots.push({ label, snap: await warmAndSnapshot(port, LIB, req) }); }
 
 /* 写一个库内文件（相对路径用 `/` 分段，内容可控，便于逐字节比对） */
 function w(rel, text) {
@@ -56,9 +59,11 @@ function startServerAt(serverJs, port) {
     env: Object.assign({}, process.env, { CTB_PORT: String(port), CTB_DATA: LIB }),
   });
   const s = { proc, out: '', err: '', port };
+  servers.push(s);
   proc.stdout.on('data', d => { s.out += d; });
   proc.stderr.on('data', d => { s.err += d; });
   s.stop = () => new Promise(res => {
+    if (proc.exitCode !== null || proc.signalCode !== null || !proc.pid) return res();
     let done = false;
     const fin = () => { if (!done) { done = true; setTimeout(res, 120); } };
     proc.once('exit', fin);
@@ -68,7 +73,7 @@ function startServerAt(serverJs, port) {
   return s;
 }
 
-/** 源码级替身：只把白名单调用点掏掉（`!fromApp && !staticAllowed(rel)` → `false`），其余一字不动 */
+/** 源码级替身：只把白名单调用点掏掉（`!fromApp && !staticAllowed(rel, req, real)` → `false`），其余一字不动 */
 function makeNoWhitelistRepo() {
   const repo = path.join(MUT_REPO, 'repo');
   fs.mkdirSync(path.join(repo, 'src', 'tools'), { recursive: true });
@@ -79,15 +84,16 @@ function makeNoWhitelistRepo() {
   fs.copyFileSync(path.join(ROOT, 'src', 'app', 'index.html'), path.join(repo, 'src', 'app', 'index.html'));
   const p = path.join(repo, 'src', 'tools', '_服务端.mjs');
   const src = fs.readFileSync(p, 'utf8');
-  const from = '!fromApp && !staticAllowed(rel)';
-  if (!src.includes(from)) {
+  const from = '!fromApp && !staticAllowed(rel, req, real)';
+  if (src.split(from).length !== 2) {
     throw new Error('阴性自证无效：源码里找不到白名单调用点 ' + JSON.stringify(from) + ' —— 先改本用例，别让它变成恒真');
   }
-  fs.writeFileSync(p, src.split(from).join('false'), 'utf8');
+  fs.writeFileSync(p, src.replace(from, 'false'), 'utf8');
   return path.join(repo, 'src', 'tools', '_服务端.mjs');
 }
 
 (async () => {
+  [PORT, MUT_PORT] = await findFreePorts(2);
   /* ── 造库：负对照 + 正对照 ── */
   const CARD = '九年级/物理/P0001-测试卡';
   const NEG = [
@@ -111,6 +117,7 @@ function makeNoWhitelistRepo() {
        现在移到这里：它零静态消费方（题干随 _状态.json 内联下发），必须 403。 */
     [CARD + '/题干.html', '题干 HTML（零静态消费方：题干随 _状态.json 内联，界面从不 fetch 文件本体）'],
     [CARD + '/说明.html', '任意库内 HTML（防"换名就放行"）'],
+    [CARD + '/题图.svg', '裸 GET 缺图片 Fetch Metadata 的 SVG，仍然拒绝'],
     ['先看这里.txt', '库根普通 .txt（无静态消费者；"任何人放一个非下划线文件就被下发"到此为止）'],
     ['数据表.csv', '普通命名 .csv（R8 真库实测 _原图 下 4 个 csv 均无消费者）'],
     ['_收件箱/批次20261102/noext', '无扩展名文件（类型准入不给过）'],
@@ -128,14 +135,17 @@ function makeNoWhitelistRepo() {
     ['_组卷台账.json', '{"papers":[],"POS":"组卷台账"}'],
   ];
   for (const [rel, text] of POS) w(rel, text);
+  seedState(LIB);
+  const negBodies = new Map(NEG.map(([rel]) => [rel, fs.readFileSync(path.join(LIB, ...rel.split('/')), 'utf8')]));
 
   const srv = startServerAt(path.join(ROOT, 'src', 'tools', '_服务端.mjs'), PORT);
   let code = 1;
   try {
     if (!await waitHealth(PORT)) {
       A('被测实例启动（127.0.0.1:' + PORT + '）', false, 'health 超时；stderr=' + srv.err.slice(0, 300));
-      process.exit(end('R2 静态白名单'));
+      throw new Error('被测实例 health 超时');
     }
+    await warm(PORT, '真源码');
     A('被测实例启动（127.0.0.1:' + PORT + '，库=临时库）', true);
 
     console.log('\n══ ① 负对照：这些路径必须 403（改前全部 200 + 原字节）══');
@@ -143,7 +153,7 @@ function makeNoWhitelistRepo() {
       const url = '/' + rel.split('/').map(encodeURIComponent).join('/');
       const r = await req(PORT, url);
       A('GET ' + url + ' → 403（' + why + '）', r.status === 403, 'status=' + r.status + ' body=' + r.text.slice(0, 90));
-      A('  ↳ 403 响应体里没有原文件字节', !r.text.includes('NEG-' + rel), r.text.slice(0, 60));
+      A('  ↳ 403 响应体里没有当前原文件字节（含合法状态 JSON）', !r.text.includes(negBodies.get(rel)), r.text.slice(0, 60));
     }
 
     console.log('\n══ ② 正对照：UI 真正要读的库内文件必须 200 + no-store + 字节一致 ══');
@@ -186,6 +196,7 @@ function makeNoWhitelistRepo() {
         if (!await waitHealth(MUT_PORT)) {
           A('替身实例启动（127.0.0.1:' + MUT_PORT + '）', false, 'health 超时；stderr=' + mut.err.slice(0, 300));
         } else {
+          await warm(MUT_PORT, '掏掉白名单调用点');
           A('替身实例启动（同一临时库，仅掏掉白名单调用点）', true);
           const g = await req(MUT_PORT, '/.git/config');
           A('替身：GET /.git/config → 200（缺陷复现，证明上面的 403 有牙齿）', g.status === 200,
@@ -198,16 +209,24 @@ function makeNoWhitelistRepo() {
         }
       } finally { await mut.stop(); }
     }
-    code = end('R2 库内静态路由白名单 + no-store');
+  } catch (e) {
+    A('装置异常必须 FAIL，不静默 SKIP', false, String(e && e.message || e));
   } finally {
-    await srv.stop();
-    fs.rmSync(LIB, { recursive: true, force: true });
-    fs.rmSync(MUT_REPO, { recursive: true, force: true });
+    for (const s of servers) await s.stop();
+    for (const { label, snap } of snapshots) {
+      A(label + '：合法预热后全库逐文件 SHA256 不变（含 _状态.json）', librarySnapshot(LIB) === snap);
+    }
+    removeOwnedTemp(LIB, 'gn-whitelist-lib-');
+    removeOwnedTemp(MUT_REPO, 'gn-whitelist-mut-');
   }
+  code = end('R2 库内静态路由白名单 + no-store');
   process.exit(code);
-})().catch(e => {
+})().catch(async e => {
   console.error('FATAL ' + (e && e.stack || e));
-  try { fs.rmSync(LIB, { recursive: true, force: true }); } catch (x) { }
-  try { fs.rmSync(MUT_REPO, { recursive: true, force: true }); } catch (x) { }
+  A('装置异常必须 FAIL，不静默 SKIP', false, String(e && e.message || e));
+  for (const s of servers) { try { await s.stop(); } catch { } }
+  try { removeOwnedTemp(LIB, 'gn-whitelist-lib-'); } catch (x) { }
+  try { removeOwnedTemp(MUT_REPO, 'gn-whitelist-mut-'); } catch (x) { }
+  end('R2 库内静态路由白名单（装置失败）');
   process.exit(1);
 });

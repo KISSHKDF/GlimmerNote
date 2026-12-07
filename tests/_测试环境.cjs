@@ -494,6 +494,9 @@ const TMP_PREFIXES = [
   'gn-conv-',          // tests\neg-tool-convergence.cjs 的合成库（覆盖 gn-conv-to-/gn-conv-lib- 两个子前缀）
   'gn-conv-to-',       // 同上：超时用例的临时工具目录
   'gn-conv-lib-',      // 同上：共享模块对拍夹具
+  'gn-atomic-flush-',  // 原子写故障回归根及其内部用例目录
+  'gn-selection-profile-', // 选题真实浏览器的独立 profile
+  'gn-svg-',           // SVG 图片上下文回归的合成库、替身和独立 profile 根
 ];
 const TMP_STALE_MS = 24 * 60 * 60 * 1000;
 const _ownedTmp = new Set();

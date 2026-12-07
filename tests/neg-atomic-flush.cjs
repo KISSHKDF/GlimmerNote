@@ -38,7 +38,7 @@ const WRITERS = [
 ];
 
 function exercise(api, writer, code, root) {
-  const dir = fs.mkdtempSync(path.join(root, 'case-'));
+  const dir = fs.mkdtempSync(path.join(root, 'gn-atomic-flush-'));
   const file = path.join(dir, writer.file);
   fs.writeFileSync(file, writer.old);
   const originals = { fsync: fs.fsyncSync, rename: fs.renameSync };
@@ -103,7 +103,7 @@ function restoreLegacyInMemory(source) {
   const api = await import(pathToFileURL(SOURCE).href);
   const legacySource = restoreLegacyInMemory(sourceBefore.toString('utf8'));
   const legacy = await import('data:text/javascript;base64,' + Buffer.from(legacySource).toString('base64'));
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-atomic-flush-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-atomic-flush-' + process.pid + '-'));
   try {
     for (const writer of WRITERS) {
       for (const code of [null, 'EIO', 'ENOSPC']) {

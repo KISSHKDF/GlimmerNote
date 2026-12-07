@@ -178,25 +178,48 @@ A('③d 清扫表覆盖 pagesmoke 的 profile 前缀 v2fix-profile-', E.TMP_PREF
 /* ③i（2026-11-14 T-05 全量清账，方案批次 1-4）：**清扫表覆盖全部实际前缀**——机械对账。
  *  11-02 立的"新用例必须登记前缀"纪律到 11-14 实际漂移成 71 个前缀里 62 个没登记
  *  （11-02 那次 8.3 GB 残留正是这么漏的）——纪律没有牙齿。本断言把纪律变成门禁：
- *  全仓 grep mkdtemp 提取前缀字面量，逐个必须出现在 E.TMP_PREFIXES。
+ *  从 tracked + 新未忽略文件提取 mkdtemp 前缀字面量，逐个必须出现在 E.TMP_PREFIXES。
  *  唯一豁免 `gn-not-registered-`（②h 的阴性对照专用前缀：它存在的意义就是"证明没登记的不碰"）。
  *  注意本断言的 grep 不包含本文件自己拼 `gn-not-registered-` 之外动态生成的前缀——
  *  mkdtemp 前缀一律是字面量（登记表设计的前提），动态拼前缀会让 ②h 的"非登记前缀"判据失效。 */
 const PREFIX_EXEMPT = new Set(['gn-not-registered-']);
 {
-  const greps = ['src/', 'tests/', 'tools/'];
-  const actual = new Set();
-  for (const d of greps) {
-    let out = '';
-    try { out = execFileSync('git', ['grep', '-h', 'mkdtemp', '--', d], { encoding: 'utf8' }); } catch (e) { out = String(e.stdout || ''); }
-    for (const m of out.matchAll(/mkdtemp(?:Sync)?\([^;\r\n]*?['"]([^'"]{2,40})['"]/g)) actual.add(m[1]);
+  function actualPrefixes() {
+    const files = [...new Set(execFileSync('git', ['ls-files', '-z', '-co', '--exclude-standard', '--',
+      'src/', 'tests/', 'tools/'], { encoding: 'utf8', cwd: REPO }).split('\0').filter(Boolean))];
+    const found = new Set();
+    for (const file of files) {
+      const abs = path.join(REPO, file);
+      if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
+      const bytes = fs.readFileSync(abs);
+      if (bytes.includes(0)) continue;
+      for (const m of bytes.toString('utf8').matchAll(/mkdtemp(?:Sync)?\([^;\r\n]*?['"]([^'"]{2,40})['"]/g)) found.add(m[1]);
+    }
+    return found;
   }
   const table = new Set(E.TMP_PREFIXES);
-  const missing = [...actual].filter(p => !table.has(p) && !PREFIX_EXEMPT.has(p));
+  const missingPrefixes = prefixes => [...prefixes].filter(p => !table.has(p) && !PREFIX_EXEMPT.has(p));
+  const actual = actualPrefixes();
+  const missing = missingPrefixes(actual);
   A('③i 清扫表覆盖全仓全部 mkdtemp 前缀（豁免仅阴性对照 gn-not-registered-）',
     missing.length === 0, missing.length ? '未登记：' + missing.join('、') : actual.size + ' 个前缀全覆盖');
   A('③ii mkdtemp 前缀一律是字面量（登记表设计前提；动态拼接会让"非登记前缀"判据失效）',
     [...actual].every(p => /^[a-z][a-z0-9-]*-$/.test(p)), actual.size + ' 个前缀全部匹配字面量形状');
+  // 真正的新未跟踪文件必须进入同一判据；探针只含源码文本，不执行其中的目录创建。
+  const probePrefix = ['gn', 'proc', 'untracked', 'negative', ''].join('-');
+  const testsRoot = fs.realpathSync(path.join(REPO, 'tests'));
+  const probe = path.join(testsRoot, 'gn-proc-untracked-' + process.pid + '.cjs');
+  if (path.dirname(probe) !== testsRoot || fs.existsSync(probe)) throw new Error('拒绝覆盖已有前缀探针');
+  fs.writeFileSync(probe, ['fs.mkd', 'tempSync(path.join(os.tmpdir(), ', JSON.stringify(probePrefix), '));\n'].join(''), 'utf8');
+  try {
+    const withProbe = actualPrefixes();
+    A('③iii 新未跟踪文件实际进入前缀检查（不依赖 git add）', withProbe.has(probePrefix));
+    A('③iv 未登记新前缀使同一覆盖判据判红', missingPrefixes(withProbe).includes(probePrefix));
+  } finally {
+    if (path.dirname(probe) !== testsRoot || fs.realpathSync(probe) !== probe) throw new Error('拒绝清理异常探针路径');
+    fs.unlinkSync(probe);
+  }
+  A('③v 自建未跟踪探针已撤回，不留仓库过程件', !fs.existsSync(probe));
 }
 /* ③e/③f：真跑一次 pagesmoke，逼它走**异常**路径（服务端不可达 + CDP 1ms 超时）——
    正常路径下 finally 与旧代码都会清；只有异常路径能分辨"清理在不在 finally"。
