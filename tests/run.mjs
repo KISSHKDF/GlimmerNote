@@ -1216,6 +1216,36 @@ const unitTests = [
      不是逐个调用点补 —— 本仓同族已栽两次，都是"复制粘贴文案时漏一处"。
      用例含 12 种载荷 + 合法富文本回归 + 摘掉净化必红的阴性自证。 */
   ['neg-confirm-html-sanitize.cjs'],
+  /* ★ 2026-12-09（B-06「innerHTML 入口核查」）：**灯箱**（`S.lightbox` / `loadLb`）是另一个
+     HTML 汇点，此前**没有任何机检**。它的 `q/detail/hint/cap/rel/orig/origBy` 全部来自题卡与
+     待办台账（用户数据），`chips/foot` 则是调用方自拼的受信 HTML。
+     用例钉四条：7 字段 × 12 载荷必须转义 / 受信通道原样保留 / 全仓 chips-foot 生产者的
+     动态插值必须过 U.esc（静态）/ 摘掉 it.q 的 U.esc 必须变红（阴性自证）。
+     ⚠ 本用例是**零库依赖**（只读源码 + vm 跑真前端），但按仓规「进 HERMETIC 必须先在干净克隆实测」，
+       本轮未做干净克隆，故只挂 unitTests（quick/full）。 */
+  ['neg-lightbox-html-sanitize.cjs'],
+  /* ★ 2026-12-09（W-1 图表可访问性，依据 WCAG 1.4.11 / 1.4.1 原文）：
+     ① 从 tokens.css 解析浅/深两套主题的 --surface 与 11 个图表色，逐色算 WCAG 对比度并断言 ≥3:1
+       （**不取整**：2.999 不达标）。实测最低 3.313:1（浅色 --d-mid）、深色最低 5.182:1。
+     ② 五张图（ring/donut/bars/line/heatmap）的根 <svg> 必须带 role+aria-label+<title> ——
+       改前 ring 连标题都没有，四张图的 <svg> 根没有 aria-label（读屏软件只拿到一串图形）。
+     ③ 图元级 <title> 不得被新写法吃掉（数值不只靠柱高/扇区颜色传递）。
+     ④ 阴性自证：把浅色 --d-mid 调到 1.033:1 ⇒ ① 必红；摘掉 aria-label ⇒ ② 必红。 */
+  ['neg-chart-contrast.cjs'],
+  /* ★ 2026-12-10（W-3 FSRS 影子估计）：新模块 `src\tools\_fsrs.mjs` 按 FSRS-6 公式原文实现
+     "今天还记得的概率 R"，**只算不用**（不参与任何排期）。公式真源逐行核对过：
+     open-spaced-repetition/awesome-fsrs wiki「The Algorithm」。
+     用例用**原文恒等式**对拍（不是自证自）：R(S,S)=0.9、R(0,S)=1、S₀(G)=w[G-1]、
+     D₀(G)=w4-e^(w5(G-1))+1、通过档 SInc≥1、答错后 S 不升；另守"影子模式"本身：
+     `_标记复习.mjs` / `model.js` 不得引用 _fsrs（否则复习日会被偷偷改掉）。 */
+  ['neg-fsrs-shadow.cjs'],
+  /* ★ 2026-12-10（W-4 考前冲刺，依据 RemNote 官方「Preparing for an Exam」原文）：
+     复习流新增 `exam` 题源 —— 考前 3 天内该科**全部**可练题进队列（对标 Final Review Period），
+     3–7 天先清到期与未掌握（Catch Up），更早按常规只出到期题（Prioritization）。
+     用例在真前端上验五阶段边界（0/3/4/7/8 天与已过期）、final 期确实拉进未到期题、
+     **不绕过组卷门禁**（已掌握/准入不过/已归档都不进池）、只含计划那一科、
+     失效计划不出题（不静默跑成全量），含"摘掉 final 分支必红"的阴性自证。 */
+  ['neg-exam-sprint.cjs'],
   /* S01+S04：题干净化。改前标签白名单循环结束后 `out += s.slice(last)` 把**未匹配原文**直通，
      末尾不闭合的 `<img src=x onerror=…` 整段原样输出，再被模板补的 `</div>` 补上闭合 ⇒ 事件脚本执行
      （审计在真 Edge 里复现过）；CSS 转义 `u\72l(...)` 与 SVG fill/stroke 的 url() 也一路放行。 */

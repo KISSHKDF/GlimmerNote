@@ -65,6 +65,10 @@ const BY = 'agent-原卷台账-20261009';
 
 /* ---------- 小工具 ---------- */
 const norm = p => String(p).replace(/\\/g, '/').replace(/^\.?\//, '');
+/* ★ 2026-12-09：日期戳走本地日界。toISOString 是 UTC，UTC+8 的 00:00–08:00 会倒退一天。
+   口径与 _标记复习.mjs 的 dstr 一致；完整事件时间戳（generatedAt）仍用 toISOString。 */
+const localDay = (d = new Date()) => d.getFullYear() + '-' +
+  String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 const relOf = abs => norm(path.relative(ROOT, abs));
 const toAbs = rel => path.join(ROOT, norm(rel));
 const exists = rel => { try { return fs.statSync(toAbs(rel)).isFile(); } catch { return false; } };
@@ -1425,7 +1429,7 @@ function backfill(o) {
     next.lost = true;
     next.need = false;
     next.note = String(lostNote).trim().slice(0, 300);
-    next.lostAt = new Date().toISOString().slice(0, 10);
+    next.lostAt = localDay();
     next.lostEvidence = probe.evidence;
     if (!get('by')) next.by = '人工标注灭失';
     doc.cards[key] = next;
@@ -1481,7 +1485,7 @@ function backfill(o) {
     next.box = null;
     next.need = true;
     next.note = ('原 page=' + cur.page + '｜' + String(retractNote).trim()).slice(0, 300);
-    next.retractedAt = new Date().toISOString().slice(0, 10);
+    next.retractedAt = localDay();
     next.retractedFrom = cur.page;
     next.retractedEvidence = mm.evidence || '';
     if (!get('by')) next.by = '逐卡复核撤销错指';
@@ -1515,7 +1519,7 @@ function backfill(o) {
       delete next.lost;
       delete next.lostAt;
       delete next.lostEvidence;
-      next.note = ((next.note || '') + '｜' + new Date().toISOString().slice(0, 10) + ' 找回整页，素材灭失豁免已自动解除').slice(0, 300);
+      next.note = ((next.note || '') + '｜' + localDay() + ' 找回整页，素材灭失豁免已自动解除').slice(0, 300);
     }
     /* ⚠ 2026-10-15 修（G-P0续 · S3 入口）：回填原先只有 `!exists(rel)`，**没有库根包含性判据**。
        这是与 :250（ruleTaskJson）**同族的第二个入口**，但形态更危险：它是**人工/子代理直接写台账真源**的口子。

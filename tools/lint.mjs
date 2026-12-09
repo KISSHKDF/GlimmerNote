@@ -39,7 +39,7 @@ const SKIP_DIRS = new Set(['.git', 'vendor', 'node_modules', 'release', '_probe'
 const CODE_EXT = new Set(['.js', '.mjs', '.cjs']);
 
 let scanned = 0;
-const problems = { L1: [], L2: [], L3: [], L4: [], L5: [], L6: [], L7: [], L8: [], L9: [] };
+const problems = { L1: [], L2: [], L3: [], L4: [], L5: [], L6: [], L7: [], L8: [], L9: [], L10: [] };
 
 /* 递归收集源码文件 */
 function walk(dir, out = []) {
@@ -458,8 +458,38 @@ for (const rel of VER.files) {
     ` ｜ 复核：node -e "const t=require('fs').readFileSync('${rel}','utf8');console.log((t.match(/\\uFFFD/g)||[]).length)"`);
 }
 
+/* ══════════════════════════════════════════════════════════════════════════
+   L10 UTC 日期截取（2026-12-09 新增，B-01 防复发）
+   `toISOString().slice(0,10)` / `.substring(0,10)` / `.split('T')` 取到的是 **UTC 日期**，
+   Asia/Shanghai 的 00:00–08:00 会记成前一天。本仓 `_标记复习.mjs` 的 dstr 早有注释
+   「勿用 toISOString」，但 `_原卷台账.mjs`/`_建学生.mjs` 仍漏了 4 处 ⇒ 规则必须机检。
+   只判 `src/**` 可执行代码（注释里可以提）；完整事件时间戳 `toISOString()` 本身不拦。
+   ══════════════════════════════════════════════════════════════════════════ */
+const UTC_DAY_RE = /toISOString\(\)\s*\.\s*(?:(?:slice|substring)\(\s*0\s*,\s*10\s*\)|split\(\s*['"]T['"]\s*\))/;
+let utcDayScanned = 0;
+for (const rel of VER.files) {
+  const ext = path.extname(rel).toLowerCase();
+  if (!rel.startsWith('src/') || !CODE_EXT.has(ext)) continue;
+  utcDayScanned++;
+  let src; try { src = fs.readFileSync(path.join(ROOT, rel), 'utf8'); } catch { continue; }
+  const lines = src.replace(/^\uFEFF/, '').split(/\r?\n/);
+  let inBlock = false;
+  lines.forEach((line, i) => {
+    const trimmed = line.trim();
+    const opens = /\/\*/.test(line), closes = /\*\//.test(line);
+    const wasInBlock = inBlock;
+    if (opens && !closes) inBlock = true;
+    else if (closes) inBlock = false;
+    if (wasInBlock || inBlock || /^(\/\/|\*|\/\*)/.test(trimmed)) return;
+    const code = stripInlineBlock(stripLineComment(line));
+    if (!UTC_DAY_RE.test(code)) return;
+    problems.L10.push(`${rel}:${i + 1}  原文：${trimmed.slice(0, 110)}` +
+      ' ｜ 期望：日期 YYYY-MM-DD 用本地日界（参考 src/tools/_标记复习.mjs 的 dstr）；toISOString 是 UTC，UTC+8 的 00:00–08:00 会倒退一天。完整事件时间戳可继续用 toISOString()');
+  });
+}
+
 /* 汇总输出 */
-const KEYS = ['L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9'];
+const KEYS = ['L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10'];
 const total = KEYS.reduce((n, k) => n + problems[k].length, 0);
 const LABEL = {
   L1: '语法错误',
@@ -471,12 +501,14 @@ const LABEL = {
   L7: 'CHANGELOG 逐版字段不合规',
   L8: '端口字面量（端口真源之外写死端口）',
   L9: '替换字符 U+FFFD（中文被写坏）',
+  L10: 'UTC 日期截取（toISOString 取日期会在 UTC+8 凌晨倒退一天）',
 };
 
 console.log(`L5/L6 清单来源：${VER.source}（${VER.files.length} 个文件；编码检查 ${encChecked} 个、换行检查 ${eolChecked} 个）`);
 console.log(`L7 CHANGELOG 版本条目：${clEntries} 个`);
 console.log(`L8 端口字面量扫描：${portScanned} 个 src/** 源码文件（真源：${PORT_TRUTH_SRC}）`);
 console.log(`L9 替换字符哨兵：${fffdScanned} 个文本文件`);
+console.log(`L10 UTC 日期截取扫描：${utcDayScanned} 个 src/** JS 源码文件`);
 
 for (const k of KEYS) {
   const list = problems[k];

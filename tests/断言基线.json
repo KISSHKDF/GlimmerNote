@@ -305,7 +305,7 @@
   "neg-recipe-contract.cjs": 210,
   "neg-pending-dupid-resolve.mjs": 14,
   "verify-shell-parser.mjs": 7,
-  "neg-create-student.cjs": 44,
+  "neg-create-student.cjs": 45,
   "neg-stem-backfill.cjs": 145,
   "neg-v2-pagesmoke.cjs": 20,
   "neg-v2-ingest-task-e2e.cjs": 44,
@@ -390,7 +390,7 @@
   "neg-review-requeue-undo.cjs": 20,
   "neg-due-counts-converge.cjs": 36,
   "neg-tool-convergence.cjs": 89,
-  "neg-lost-verify.cjs": 24,
+  "neg-lost-verify.cjs": 25,
   "neg-recyclebin-recovery.cjs": 10,
   "neg-closure-completed-add.cjs": 6,
   "neg-ledger-preservation.cjs": 52,
@@ -424,7 +424,11 @@
   "neg-review-lifecycle.cjs": 25,
   "neg-elo-replay.cjs": 41,
   "neg-atomic-flush.cjs": 75,
-  "neg-selection-browser.cjs": 262
+  "neg-selection-browser.cjs": 262,
+  "neg-lightbox-html-sanitize.cjs": 17,
+  "neg-chart-contrast.cjs": 20,
+  "neg-fsrs-shadow.cjs": 33,
+  "neg-exam-sprint.cjs": 36
  },
  "full": {
   "chunk-roundtrip.cjs": 25,

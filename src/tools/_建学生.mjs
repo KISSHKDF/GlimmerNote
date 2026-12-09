@@ -146,7 +146,9 @@ for (const f of indexFiles(ROOT, [], MAX_DEPTH_2)) {
 
 /* ---------- 落盘 ---------- */
 const now = new Date();
-const today = now.toISOString().slice(0, 10);
+/* ★ 2026-12-09：本地日界（toISOString 是 UTC，UTC+8 凌晨会写成前一天）；updatedAt 仍是完整 UTC 时间戳。 */
+const today = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' +
+  String(now.getDate()).padStart(2, '0');
 const doc = {
   student: name,
   grade: grade || '',

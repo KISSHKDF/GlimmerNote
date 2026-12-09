@@ -121,6 +121,10 @@ try {
     A('D3 留了依据（note）', typeof e.note === 'string' && e.note.length >= 4, e.note);
     A('D4 留了复核留痕（lostEvidence）', typeof e.lostEvidence === 'string' && e.lostEvidence.length > 0, e.lostEvidence);
     A('D5 标了 by（人工标注灭失）', /灭失/.test(String(e.by || '')), e.by);
+    /* ★ 2026-12-09（B-01 回归）：lostAt 必须是**本地日界**的今天。
+       改前用 toISOString().slice(0,10)（UTC），Asia/Shanghai 00:00–08:00 会写成前一天。 */
+    const localToday = (() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
+    A('D6 lostAt 是本地日界的今天（UTC+8 凌晨不倒退一天）', e.lostAt === localToday, e.lostAt + ' vs ' + localToday);
   }
 
   console.log('\n== E · 标记后门禁不再算它「未定位」，但仍显式报出灭失清单 ==');

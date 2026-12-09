@@ -43,6 +43,9 @@
     const noCause = open.filter(i => i.kind === '错因口述').length;
     const needOral = cards.filter(x => x.card.causeConfirmed === false).length;
     const top = open.slice().sort((a, b) => (stale(b) || 0) - (stale(a) || 0)).slice(0, 5);
+    /* ★ 2026-12-10（W-4）：考前冲刺计划的提示。**只读** model 的派生结论（口径唯一实现 =
+       M.examPlan），首页不自己算天数；invalid/over 都显式出提示，绝不静默。 */
+    const exam = M.examPlan();
     const kacts = [
       () => S.route('bank'),
       () => S.route('review', { queue: 'due' }),
@@ -55,6 +58,11 @@
       '<div class="today-copy"><div class="today-date">' + U.today() + ' · 星期' + '日一二三四五六'[new Date().getDay()] + '</div>' +
       '<h1>' + bucket() + '，' + (M.isAll() ? (M.students().length ? '从一道错题开始' : '欢迎来到拾光小册') : U.esc(M.student())) + '</h1>' +
       '<p>' + (!M.students().length ? '先为孩子建一个小册，再把散落的错题收进来。' : !cards.length ? '这个范围还没有题。录入第一张照片，就能开始整理与复习。' : due ? '有 ' + due + ' 道题到了建议复习日。先自己重做，再翻开答案核对。' : '今天没有到期题。可以复习未练的题，或把新错题收进来。') + '</p></div>' +
+      (exam ? '<div class="small" style="margin:2px 0 8px">' +
+        (exam.phase === 'final' ? '📅 ' : exam.phase === 'catchup' ? '📅 ' : exam.phase === 'normal' ? '📅 ' : '⚠ ') +
+        U.esc(exam.text) +
+        ((exam.phase === 'final' || exam.phase === 'catchup' || exam.phase === 'normal')
+          ? ' <button class="btn xs" data-a="examGo">进入考前冲刺</button>' : '') + '</div>' : '') +
       '<div class="today-actions">' +
       (!M.students().length ? '<button class="btn primary" data-a="newStu">＋ 新建学生</button>' :
         !cards.length ? '<button class="btn primary" data-a="ingest">📥 录入第一道题</button>' :
@@ -123,6 +131,8 @@
          "'pick' 的语义" = 没有到期题时让用户从**全部未复习**里选 ⇒ 正确题源是 'all'。
          （review 侧也已加未知题源兜底，两处都改是为了"语义正确 + 纵深防御"。） */
       revDue: () => S.route('review', { queue: 'due' }), revPick: () => S.route('review', { queue: 'all' }),
+      /* ★ 2026-12-10（W-4）：首页「进入考前冲刺」→ 复习流的 exam 题源。 */
+      examGo: () => S.route('review', { queue: 'exam' }),
       paper: () => S.route('paper'), pend: () => S.route('pending'), stats: () => S.route('stats'), ingest: () => S.route('ingest'),
       /* ⚠ 2026-12-01（C3-1）：`addPend` 此前在本表里但模板里没有使用点 ⇒ 死动作。
          现在模板里有了「＋ 记一条」按钮（见上方「今日待办」卡头），这个键**真正接上了线**。

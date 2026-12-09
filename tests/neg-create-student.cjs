@@ -51,6 +51,12 @@ console.log('\n══ ① 工具：_建学生.mjs（只收姓名+年级，不问
 {
   A('源码里不再有"缺少 --subject"的拒绝分支',
     !/缺少 --subject/.test(fs.readFileSync(tool('_建学生.mjs'), 'utf8')));
+  {
+    const src = fs.readFileSync(tool('_建学生.mjs'), 'utf8');
+    A('新建学生的日期说明走本地日界（UTC+8 凌晨不倒退一天）',
+      !/toISOString\(\)\.slice\(0,\s*10\)/.test(src) &&
+      /now\.getFullYear\(\)[\s\S]{0,200}?now\.getMonth\(\)[\s\S]{0,200}?now\.getDate\(\)/.test(src));
+  }
 
   const r = 建学生(['--name', '小明']);
   A('只给姓名就能建（年级可留空）', r.code === 0, (r.out || r.err || '').slice(0, 120));
@@ -158,6 +164,11 @@ console.log('\n══ ② 界面：空库有入口，且表单不问学科 ═�
         cardsOf: () => [], reviewPool: () => ({ due: [] }),
         dueBuckets: () => ({ inBook: 0, overdueMax: 0, dueMastered: 0, duePending: 0 }),
         pendingInScope: () => [], heatValues: () => ({}),
+        /* ★ 2026-12-10（W-4）：dash 现在会读考试计划（`M.examPlan`）。
+           这个桩是**最小模型**（只提供 dash 用到的那几个 API），必须同步补上，
+           否则 dash 渲染会 TypeError ⇒ 本用例的界面层整段失效（实测 44→28 断言）。
+           口径：返回 null = "没配过考试计划"，这正是空库新用户的状态。 */
+        examPlan: () => null,
       },
       shell: { newStudent: () => { newStudentCalls++; }, route: () => {} },
       chart: { heatmap: () => '' },

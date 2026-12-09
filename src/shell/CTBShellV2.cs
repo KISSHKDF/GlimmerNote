@@ -2196,7 +2196,16 @@ namespace CTBShell2
                         catch (Exception ex) { HostBridge.Log("printDirect FAILED: " + ex.Message); tcsP.TrySetException(ex); }
                     }));
                     if (!tcsP.Task.Wait(180000)) resp = "{\"ok\":false,\"error\":\"直接打印超时（180s）\"}";
-                    else resp = "{\"ok\":true,\"status\":\"" + EscJs(tcsP.Task.Result) + "\"}";
+                    else
+                    {
+                        /* ★ 2026-12-09（B-05）：WebView2 PrintAsync 状态必须如实回执——
+                           本机实测 status 恒为 OtherError 且生成 0 字节空作业（见下文 printPdf 注释），
+                           修前无论什么状态都写 ok:true ⇒ 违反本仓「失败必须说失败」铁律。
+                           现在只有 Succeeded 才判成功，其他状态一律 ok:false 并带 status；printPdf 的路径不动。 */
+                        string st = tcsP.Task.Result;
+                        if (st == "Succeeded") resp = "{\"ok\":true,\"status\":\"" + EscJs(st) + "\"}";
+                        else resp = "{\"ok\":false,\"status\":\"" + EscJs(st) + "\",\"error\":\"直接打印失败（WebView2 PrintAsync 返回 " + EscJs(st) + "）\"}";
+                    }
                 }
                 catch (Exception ex)
                 {

@@ -137,6 +137,34 @@ console.log('测试环境：' + E.describe());
     A('★ 塞进外链后，② 的"无外链/无 img"判据确实会红', /https?:\/\//i.test(h2) && /<img/i.test(h2), '');
   }
 
+  /* ★ 2026-12-09（W-2）：报告新增「五、本周与上周」。守三件事：
+       ① 有数据时那段人话真的印出来；
+       ② **没给 week 字段时不崩、且不出现 NaN/Infinity/0%**（老调用方与空库都会走这条路）；
+       ③ 取数口径在 stats.js 里是"本周=0..6 天前、上周=7..13 天前、正确率只数'对'"。 */
+  console.log('\n══ ⑦ 本周与上周（W-2）══');
+  {
+    const h = M.V.reportHtml(Object.assign({}, FULL, {
+      week: { cur: { n: 12, ok: 8, rate: 67 }, prev: { n: 9, ok: 5, rate: 56 },
+        text: '本周判分 12 次（对 8 次，67%）；上周 9 次（56%）。练习量 比上周多 3 次，正确率高 11 个百分点。' },
+    }));
+    A('★ 有周数据时印出「本周与上周」段与那句人话',
+      /本周与上周/.test(h) && /本周判分 12 次/.test(h) && /比上周多 3 次/.test(h), '');
+    const noWeek = M.V.reportHtml(FULL);          // FULL 里没有 week
+    A('★ 没给 week 字段时给"暂无"兜底，且不崩', /本周与上周/.test(noWeek) && /这两周都没有判分记录/.test(noWeek), '');
+    A('★ 没给 week 时不出现 NaN / Infinity / undefined',
+      !/NaN|Infinity|undefined/.test(noWeek) && !/NaN|Infinity|undefined/.test(h), '');
+    const emptyWeek = M.V.reportHtml(Object.assign({}, FULL, {
+      week: { cur: { n: 0, ok: 0, rate: null }, prev: { n: 0, ok: 0, rate: null }, text: '这两周都没有判分记录——判一次分，这里就会出现对比。' },
+    }));
+    A('★ 零记录时不印 0%（0% 会被家长读成"都掌握了"）',
+      !/0%/.test(emptyWeek.match(/这两周[^<]*/)[0] || ''), (emptyWeek.match(/这两周[^<]*/) || [''])[0]);
+    /* 取数口径（静态）：本周 0..6、上周 7..13、分子只认"对" */
+    A('★★ stats.js 的取数口径是本周 0..6 / 上周 7..13 天前',
+      /bucket\(7,\s*0\)/.test(STATS) && /bucket\(14,\s*7\)/.test(STATS), '');
+    A('★★ 正确率分子只数 `result === \'对\'`（半对不算通过，与 reviewPool 同口径）',
+      /r\.result === '对'/.test(STATS), '');
+  }
+
   console.log(`\n[neg-parent-report] 断言=${passed} 失败=${worst}`);
   process.exit(worst ? 1 : 0);
 })().catch(e => { console.error('用例自身异常：' + (e && e.stack || e)); process.exit(1); });

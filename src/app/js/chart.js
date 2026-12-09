@@ -3,13 +3,28 @@
   const C = CTB.chart = {};
   const esc = CTB.util.esc;
 
+  /* ★ 2026-12-09（W-1 可访问性，依据 WCAG 1.4.11 + 1.4.1 原文）：
+     ① 1.4.11 要求"理解内容所必需的图形对象"与相邻颜色对比度 ≥3:1 ——
+        本仓 chart 用的 --k/--l/--s/--d-* 在浅/深两套主题下已实测达标（最低 3.313:1），
+        这条由 `tests\neg-chart-contrast.cjs` 逐色复算守着（改色号越低就会红）。
+     ② 1.4.1 要求**不能只靠颜色**传递信息 ⇒ 每张图必须有非颜色通道：
+        可见的数值文字、图例文字，以及给屏幕阅读器的 `<title>` / `aria-label`。
+        改前只有 donut/bars/line/heatmap 的**图元**带 `<title>`；`ring` 连标题都没有，
+        四张图的 `<svg>` 根也没有 aria-label —— 读屏软件读到的是一串无意义图形。
+     下面每个函数都给根 `<svg>` 补 aria-label + `<title>`，且**不改变任何视觉输出**。 */
+  function svgHead(w, h, label, extra) {
+    return '<svg width="' + w + '" height="' + h + '" role="img" aria-label="' + esc(label) + '"' + (extra || '') + '>' +
+      '<title>' + esc(label) + '</title>';
+  }
+
   /* ---------- 环形进度 ---------- */
   C.ring = function (pct, opts) {
     opts = opts || {};
     const size = opts.size || 92, sw = opts.width || 9, color = opts.color || 'var(--brand)';
     const r = (size - sw) / 2, cx = size / 2, c = 2 * Math.PI * r;
     const p = CTB.util.clamp(pct, 0, 100);
-    return '<svg width="' + size + '" height="' + size + '" viewBox="0 0 ' + size + ' ' + size + '" role="img">' +
+    /* 环形图的"非颜色通道"就是中间那行百分比文字（0% 也要写出来，否则空环无信息）。 */
+    return svgHead(size, size, (opts.label || '进度') + '：' + Math.round(p) + '%', ' viewBox="0 0 ' + size + ' ' + size + '"') +
       '<circle cx="' + cx + '" cy="' + cx + '" r="' + r + '" fill="none" stroke="var(--surface3)" stroke-width="' + sw + '"/>' +
       '<circle cx="' + cx + '" cy="' + cx + '" r="' + r + '" fill="none" stroke="' + color + '" stroke-width="' + sw +
       '" stroke-linecap="round" stroke-dasharray="' + (c * p / 100) + ' ' + c + '" transform="rotate(-90 ' + cx + ' ' + cx + ')" style="transition:stroke-dasharray .8s cubic-bezier(.2,.7,.3,1)"/>' +
@@ -32,7 +47,10 @@
         '<title>' + esc(it.name) + '：' + it.value + '（' + Math.round(it.value / total * 100) + '%）</title></circle>';
       acc += len;
     }
-    return '<svg width="' + size + '" height="' + size + '" viewBox="0 0 ' + size + ' ' + size + '">' + segs +
+    /* aria-label 列出每段"名称+数值+占比"：读屏软件不依赖 stroke 颜色也能拿到完整数据。 */
+    const donutLabel = (opts.label || '占比') + '：' + items.filter(x => x.value)
+      .map(x => x.name + ' ' + x.value + '（' + Math.round(x.value / total * 100) + '%）').join('，');
+    return svgHead(size, size, donutLabel, ' viewBox="0 0 ' + size + ' ' + size + '"') + segs +
       '<text x="50%" y="46%" text-anchor="middle" font-size="' + size / 5.5 + '" font-weight="800" fill="var(--text)">' + total + '</text>' +
       '<text x="50%" y="60%" text-anchor="middle" font-size="' + size / 12 + '" fill="var(--text3)">' + esc(opts.center || '总计') + '</text></svg>';
   };
@@ -44,7 +62,11 @@
     const maxV = Math.max(1, ...labels.map((_, i) => series.reduce((a, s) => a + (s.values[i] || 0), 0)));
     const bw = (W - padL * 2) / Math.max(1, labels.length);
     const barW = Math.min(bw * 0.56, 56);          // 单学科时不被拉成巨条
-    let g = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" preserveAspectRatio="none" style="display:block">';
+    /* aria-label 汇总"每个标签的合计"，柱高不再是唯一信息通道。 */
+    const barLabel = (opts.label || '柱状图') + '：' + labels
+      .map((lb, i) => lb + ' ' + series.reduce((a, s) => a + (s.values[i] || 0), 0)).join('，') +
+      '（系列：' + series.map(s => s.name).join('/') + '）';
+    let g = svgHead(W, H, barLabel, ' viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" style="display:block"');
     labels.forEach((lb, i) => {
       let acc = 0;
       series.forEach(s => {
@@ -76,7 +98,9 @@
     const max = Math.max(1, ...series.flatMap(s => s.values));
     const xs = i => padL + (W - padL - padR) * (labels.length === 1 ? 0.5 : i / (labels.length - 1));
     const ys = v => H - padB - (H - padT - padB) * v / max;
-    let g = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" style="display:block">';
+    const lineLabel = (opts.label || '趋势图') + '：' + series.map(s =>
+      s.name + ' 共 ' + s.values.reduce((a, v) => a + v, 0) + '（' + labels.length + ' 个点）').join('，');
+    let g = svgHead(W, H, lineLabel, ' viewBox="0 0 ' + W + ' ' + H + '" width="100%" style="display:block"');
     for (let k = 0; k <= 3; k++) {
       const yv = max * k / 3, y = ys(yv);
       g += '<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + y + '" y2="' + y + '" stroke="var(--line)" stroke-dasharray="3 4"/>' +

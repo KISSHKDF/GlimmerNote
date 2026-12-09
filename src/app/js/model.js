@@ -306,6 +306,73 @@
   /* 准入被拒的人话理由（抽屉里显示"为什么这张卡不能进篮子"） */
   M.admitWhy = function (c) { const a = M.admitOf(c); return a && !a.ok ? (a.why || '未通过准入') : ''; };
 
+  /* ---------- 考前冲刺（W-4，2026-12-10）----------
+     外部依据（原文）：RemNote 官方帮助中心「Preparing for an Exam」——围绕考试日期重塑复习队列，
+       三个可借鉴机制：
+         ① Prioritization：考试相关卡在队列里优先；
+         ② Final Review Period：**考前最后几天，每张卡都再出现一次**，不论是否到期；
+         ③ Catch Up：先清积压，再引入新内容。
+     本仓落地口径（**判据写清，免得后人调反**）：
+       · daysLeft = 今天 → 考试日 的天数（0=考试当天，负=已过）；
+       · daysLeft ≤ 3        ⇒ 终末复盘（该学科**全部**可练题，不看是否到期）
+       · 3 < daysLeft ≤ 7    ⇒ 追赶期（到期题 + 未掌握题）
+       · daysLeft > 7        ⇒ 常规（只出到期题，等价于既有「到期优先」）
+       · daysLeft < 0        ⇒ 计划失效（返回 phase='over'，不报错也不静默跑成全量）
+       · 日期非法/学科空      ⇒ phase='invalid'（显式错误态，绝不假装有冲刺计划）
+     ⚠ 本函数**只读**：不写 localStorage、不改任何卡；配置由调用方持有。
+     ⚠ 复用 `M.canGroup` 的准入判据（盲解 + 答案来源），冲刺也不许绕过组卷门禁。 */
+  M.EXAM_KEY = 'ctb2.exam';
+  M.EXAM_FINAL_DAYS = 3;
+  M.EXAM_CATCHUP_DAYS = 7;
+  M.examPlan = function (raw) {
+    const cfg = (raw === undefined) ? U.lsGet(M.EXAM_KEY, null) : raw;
+    if (!cfg || typeof cfg !== 'object') return null;
+    const subject = String(cfg.subject || '').trim();
+    const date = String(cfg.date || '').trim();
+    if (!subject && !date) return null;                       // 没配过 ⇒ 没有计划（不是错误）
+    if (!subject || U.parseDay(date) == null) {
+      return { subject: subject, date: date, daysLeft: null, phase: 'invalid',
+        text: '考试计划无效：' + (!subject ? '没选学科' : '日期「' + date + '」不是合法日期（要 YYYY-MM-DD）') + '，请重新设置。' };
+    }
+    const daysLeft = U.diffDays(U.today(), date);
+    if (daysLeft == null) {
+      return { subject: subject, date: date, daysLeft: null, phase: 'invalid', text: '考试计划无效：日期算不出来，请重新设置。' };
+    }
+    if (daysLeft < 0) {
+      return { subject: subject, date: date, daysLeft: daysLeft, phase: 'over',
+        text: subject + '考试（' + date + '）已过 ' + (-daysLeft) + ' 天，冲刺计划已失效——可重新设一个日期。' };
+    }
+    const phase = daysLeft <= M.EXAM_FINAL_DAYS ? 'final'
+      : (daysLeft <= M.EXAM_CATCHUP_DAYS ? 'catchup' : 'normal');
+    const text = daysLeft === 0 ? ('今天就是' + subject + '考试——把这一科全部可练题过一遍。')
+      : phase === 'final' ? ('距' + subject + '考试还有 ' + daysLeft + ' 天：进入终末复盘，这一科全部可练题都进队列。')
+        : phase === 'catchup' ? ('距' + subject + '考试还有 ' + daysLeft + ' 天：先清到期题与还没掌握的题。')
+          : ('距' + subject + '考试还有 ' + daysLeft + ' 天：先按常规节奏复习到期题。');
+    return { subject: subject, date: date, daysLeft: daysLeft, phase: phase, text: text };
+  };
+  /* 按计划产出的题目列表（仍在 M.reviewPool 的可练池内 ⇒ 已掌握/已归档/准入不过天然被排除）。 */
+  M.examPool = function (all = M.cardsOf(), raw) {
+    const plan = M.examPlan(raw);
+    if (!plan || plan.phase === 'over' || plan.phase === 'invalid') return [];
+    const pool = M.reviewPool(all);
+    const mine = pool.cards.filter(x => x.subject === plan.subject);
+    if (plan.phase === 'final') {
+      /* 终末复盘：**全部**可练题（到期优先排序，其余按错误次数倒序），不看 nextDue。 */
+      const dues = mine.filter(x => M.dueInfo(x.card).code === 'due');
+      const rest = mine.filter(x => M.dueInfo(x.card).code !== 'due')
+        .sort((a, b) => (b.card.errorCount || 1) - (a.card.errorCount || 1));
+      return dues.concat(rest);
+    }
+    if (plan.phase === 'catchup') {
+      /* 追赶期：到期题 + 还没掌握但未到期的题（未掌握 = 连对 <2、非已归档，pool 已排除已掌握）。 */
+      const dues = mine.filter(x => M.dueInfo(x.card).code === 'due');
+      const later = mine.filter(x => M.dueInfo(x.card).code !== 'due');
+      return dues.concat(later);
+    }
+    /* 常规期：只出到期题（与既有「到期优先」一致，但限定在这一科）。 */
+    return mine.filter(x => M.dueInfo(x.card).code === 'due');
+  };
+
   /* ---------- 错因/知识点聚合 ---------- */
   /* ⚠ 2026-12-01（C3-4 清理）：`M.distBy` 已删除（定义即唯一引用：全仓含 tests/ 只有这一处）。
      它只是 `U.count` 的一层门面，而 `U.count` 也只有它一个调用点 ⇒ 两个一起删。

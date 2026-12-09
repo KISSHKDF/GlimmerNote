@@ -79,13 +79,22 @@ let longOpen = false, maskOpen = false;
        第 4 题源——从过准入的卡里随机抽，只在本屏对答案、不落库（session.quick 标记，结算屏分叉）。
        准入与既有三源同口径（只抽 M.canGroup 过了的卡），速测不落库但也不看未核验答案。 */
     const pools = { due: ['⏰ 到期优先', due], all: ['🗂 全部未复习', unrev], basket: ['🧾 已选题', basket], random: ['🎲 随机速测', cards] };
+    /* ★ 2026-12-10（W-4 考前冲刺，对标 RemNote 官方 Exam Scheduler）：
+       **只有配了考试计划才出现这个题源** —— 没有考试的孩子不该看到一个永远空的入口。
+       计划无效/已过期时**不**挂这个池（由首页与设置处显式提示，不在这里假装能用）。 */
+    const examPlan = M.examPlan();
+    const examUsable = !!examPlan && (examPlan.phase === 'final' || examPlan.phase === 'catchup' || examPlan.phase === 'normal');
+    if (examUsable) pools.exam = ['📅 考前冲刺', M.examPool(all)];
     /* ⚠ 2026-10-11 修（用户实测报错：总览点「进入复习流」→「视图渲染出错 Cannot read properties of undefined (reading '1')」）：
        总览的 CTA 走 `S.route('review', { queue: 'pick' })`，而 pools 只有 due/all/basket **没有 pick** ⇒
        下一行 `pools[src][1]` 直接 TypeError。侧栏切页不带参数（走 due）所以一直没暴露。
        这里加兜底：**任何未知题源都回落到 due**（含 localStorage 里残留的旧值），
        绝不让一个非法参数把整页打崩。 */
     if (!pools[src]) src = 'due';
-    if (src !== 'basket' && pools[src][1].length === 0 && pools.due[1].length === 0 && pools.all[1].length) src = 'all';   // 到期池空着不拦人：自动切未复习
+    /* ⚠ 自动切换必须**跳过 exam**（2026-12-10）：冲刺池在常规期只出到期题，空池是**正常语义**
+       （说明"这一科现在没有该复习的"），不该被悄悄换成"全部未复习"——那会把没掌握的题
+       当成冲刺计划的一部分塞给孩子，与 RemNote "final review period" 的口径相反。 */
+    if (src !== 'basket' && src !== 'exam' && pools[src][1].length === 0 && pools.due[1].length === 0 && pools.all[1].length) src = 'all';   // 到期池空着不拦人：自动切未复习
     const subjects = ['全部', ...new Set(M.cardsOf().map(x => x.subject))];
     let sj = U.lsGet('ctb2.rvSj', '全部');
     if (!subjects.includes(sj)) { sj = '全部'; U.lsSet('ctb2.rvSj', sj); }
@@ -113,6 +122,9 @@ let longOpen = false, maskOpen = false;
         }
         return randomCache.list;
       }
+      /* 考前冲刺：池子本身已按计划里的学科筛过 ⇒ **不再叠加**学科筛选
+         （否则用户把学科切到别的科目就会得到一个"看着坏了"的空池）。 */
+      if (src === 'exam') return M.examPool(all);
       let list = pools[src][1];
       if (sj !== '全部') list = list.filter(x => x.subject === sj);
       return list;
@@ -159,10 +171,36 @@ let longOpen = false, maskOpen = false;
         '<label class="opt-item"><input type="checkbox" id="rvIle" checked> 学科交错（同科不连排）</label>' +
          '<label class="opt-item"><input type="checkbox" id="rvRq"' + (requeueWrong ? ' checked' : '') + '> 判错的题队尾再做一遍</label></div></details>' +
         (H.mode !== 'shell' ? '<div class="pp-note">当前是' + ({ server: '浏览器（服务端通道）', offline: '离线' }[H.mode] || '未知') + '模式：可以练习，但判分结果不能写入题库。请用 <b>拾光小册.exe</b> 桌面版保存本次复习。</div>' : '') +
+        /* ★ 2026-12-10（W-4 考前冲刺）：考试计划入口。**只写 localStorage，不落库、不走壳通道**
+           （计划是"这次考前怎么练"的临时意图，不是题库数据；换机器/清缓存就该重新设）。
+           设置项直接内联在这里而不是新开页面：它只影响这一个题源，多一层跳转反而藏起来。 */
+        '<details class="advanced-options"' + (examPlan ? ' open' : '') + '><summary>📅 考试计划（考前冲刺题源）' +
+        (examPlan && (examPlan.phase === 'final' || examPlan.phase === 'catchup' || examPlan.phase === 'normal')
+          ? ' · ' + U.esc(examPlan.subject) + ' ' + U.esc(examPlan.date) + '（还有 ' + examPlan.daysLeft + ' 天）' : '') +
+        '</summary><div class="opt-row">' +
+        '<div class="opt-item">学科 <select id="rvExamSj" class="bk-sort" aria-label="考试学科">' +
+        '<option value="">（不设计划）</option>' +
+        subjects.filter(s => s !== '全部').map(s => '<option value="' + U.esc(s) + '"' +
+          (examPlan && examPlan.subject === s ? ' selected' : '') + '>' + U.esc(s) + '</option>').join('') +
+        '</select></div>' +
+        '<div class="opt-item">考试日期 <input type="date" id="rvExamDate" value="' +
+        U.esc(examPlan && U.parseDay(examPlan.date) != null ? examPlan.date : '') + '"></div>' +
+        '</div>' +
+        (examPlan && examPlan.phase === 'invalid' ? '<div class="small rv-warn">⚠ ' + U.esc(examPlan.text) + '</div>' : '') +
+        (examPlan && examPlan.phase === 'over' ? '<div class="small muted">' + U.esc(examPlan.text) + '</div>' : '') +
+        '<div class="small muted">考前 3 天内：这一科全部可练题都进队列（对标 RemNote 的"终末复盘"）；' +
+        '考前 3–7 天：先清到期题与还没掌握的题。计划只存在本机浏览器里，不进题库、不上传。</div></details>' +
         '</div></div>' +
         '<div class="card">' + (q.length ?
           '<div class="row"><div class="rv-grow"><b class="num">' + q.length + '</b> 题进场' +
-          '<div class="small muted">' + (src === 'due' ? '按建议复习日期排序，逾期较久的题优先。' : src === 'basket' ? '在题库选入的题，直接在屏幕上重做；也可以到组卷页打印。' : src === 'random' ? '从可练的题里随机抽，答完只在本屏对答案，<b>不计入复习记录</b>，下次建议日期保持原样。' : '未复习的题按入册顺序排列。') + '</div>' +
+          /* ★ 2026-12-10（W-4）：考前冲刺题源的说明就是计划那句话（含距考试天数与阶段口径），
+             其余题源保持原有说明文案不变。 */
+          '<div class="small muted">' + (src === 'exam'
+            ? U.esc(examPlan ? examPlan.text : '')
+            : src === 'due' ? '按建议复习日期排序，逾期较久的题优先。'
+              : src === 'basket' ? '在题库选入的题，直接在屏幕上重做；也可以到组卷页打印。'
+                : src === 'random' ? '从可练的题里随机抽，答完只在本屏对答案，<b>不计入复习记录</b>，下次建议日期保持原样。'
+                  : '未复习的题按入册顺序排列。') + '</div>' +
           poolNotes() +
           '</div>' +
           (src === 'random' ? '<button class="btn" id="rvReshuffle">🎲 换一批</button>' : '') +
@@ -188,6 +226,21 @@ let longOpen = false, maskOpen = false;
       el.querySelectorAll('[data-a]').forEach(b => b.onclick = () => (acts[b.dataset.a] || (() => { }))(b));
       const capEl = U.$id('rvCap');
       if (capEl) capEl.onchange = e => { cap = U.clamp(+e.target.value || 15, 1, 60); U.lsSet('ctb2.rvCap', cap); draw(); };
+      /* ★ 2026-12-10（W-4）：考试计划两个控件。学科选空 ⇒ **清掉计划**（不是留一个半截计划）；
+         日期非法/为空 ⇒ 也清掉，并让 model.examPlan 的 invalid 分支去解释（不在这里自己写判据）。 */
+      const exSj = U.$id('rvExamSj'), exDate = U.$id('rvExamDate');
+      if (exSj && exDate) {
+        const saveExam = () => {
+          const subject = String(exSj.value || '').trim();
+          const date = String(exDate.value || '').trim();
+          if (!subject || !date) { U.lsDel(M.EXAM_KEY); }
+          else { U.lsSet(M.EXAM_KEY, { subject: subject, date: date }); }
+          src = src === 'exam' ? 'due' : src;      // 计划没了就别停在冲刺题源上
+          draw();
+        };
+        exSj.onchange = saveExam;
+        exDate.onchange = saveExam;
+      }
       U.$id('rvRq').onchange = e => { requeueWrong = e.target.checked; U.lsSet('ctb2.rq', requeueWrong); };
       const rs = U.$id('rvReshuffle');
       if (rs) rs.onclick = () => { randomCache = null; draw(); };

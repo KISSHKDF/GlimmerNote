@@ -55,6 +55,12 @@
             '</td><td>' + U.esc(r.due || '—') + '</td><td>' + (r.over || 0) + ' 天</td></tr>').join('') + '</table>'
         : '<div class="rp-note">暂无逾期题——判分入账后这里开始说话。</div>') +
 
+      /* ★ 2026-12-09（W-2「本周与上周」）：报告此前是纯静态画像（薄弱点/趋势/清单），
+         家长最想知道的"这周比上周进步没有"完全没有。取数在 V.render 里算好（本函数只排版，
+         这是本文件既有约定 —— 见文件头注释与 reportHtml 的"纯函数"说明）。 */
+      '<h2>五、本周与上周</h2>' +
+      '<div class="rp-callout">' + U.esc((D.week && D.week.text) || '这两周都没有判分记录——判一次分，这里就会出现对比。') + '</div>' +
+
       '<div class="rp-foot">口径：错因编码含义以错题卡 `causeDesc` 为准；本报告由拾光小册在**本机**生成，' +
       '不含任何联网动作，可自行打印或存档。</div>' +
       '</div>';
@@ -140,7 +146,7 @@
       '</div>' +
       '<div class="grid g3" style="margin-bottom:16px">' +
       '<div class="card"><div class="card-h"><b>错因分布</b><span class="hint">知识 / 逻辑 / 习惯</span></div>' +
-      '<div class="row" style="gap:18px;align-items:center">' + CTB.chart.donut(layerItems, { center: '题', size: 130 }) +
+      '<div class="row" style="gap:18px;align-items:center">' + CTB.chart.donut(layerItems, { center: '题', size: 130, label: '错因分布' }) +
       '<div class="legend" style="flex-direction:column;align-items:flex-start">' + layerItems.map(i => '<span><i style="background:' + i.color + '"></i>' + i.name + ' · ' + i.value + '（' + U.pct(i.value, inBook.length) + '%）</span>').join('') + '</div></div>' +
       '<div class="small muted" style="margin-top:10px">读法：K 高→先补概念再刷题；S 高→审题/检查习惯专项；L 高→说理与分类讨论训练。<b>下一步：</b><a data-go="bank">按层筛题去组卷</a></div></div>' +
 
@@ -150,7 +156,7 @@
       '<div class="legend" style="margin-top:6px"><span><i style="background:var(--k)"></i>K</span><span><i style="background:var(--l)"></i>L</span><span><i style="background:var(--s)"></i>S</span></div></div>' +
 
       '<div class="card"><div class="card-h"><b>难度构成</b></div>' +
-      CTB.chart.donut([{ name: '易', value: diffCnt[0], color: 'var(--d-easy)' }, { name: '中', value: diffCnt[1], color: 'var(--d-mid)' }, { name: '难', value: diffCnt[2], color: 'var(--d-hard)' }], { center: '题', size: 130 }) +
+      CTB.chart.donut([{ name: '易', value: diffCnt[0], color: 'var(--d-easy)' }, { name: '中', value: diffCnt[1], color: 'var(--d-mid)' }, { name: '难', value: diffCnt[2], color: 'var(--d-hard)' }], { center: '题', size: 130, label: '难度分布' }) +
       '<div class="small muted" style="margin-top:8px">难>20% 时建议组卷压到 中易:难 = 6:3:1（先保正确率再上强度）。</div></div>' +
 
       '</div><div class="grid g-21" style="margin-bottom:16px">' +
@@ -174,12 +180,12 @@
       '<div class="grid g-12">' +
       '<div class="card"><div class="card-h"><b>复习进度环</b></div>' +
       '<div class="row" style="gap:22px;justify-content:center;padding:8px 0">' +
-      '<div style="text-align:center">' + CTB.chart.ring(U.pct(inBook.length - (inBook.length - mastered), inBook.length) === 0 ? 0 : U.pct(mastered, inBook.length), { size: 110, color: 'var(--ok)' }) + '<div class="small muted">掌握率 ' + mastered + '/' + inBook.length + '</div></div>' +
-      '<div style="text-align:center">' + CTB.chart.ring(U.pct(toReview || 0, inBook.length), { size: 110, color: 'var(--warn)' }) + '<div class="small muted">待批改 ' + toReview + '</div></div>' +
-      '<div style="text-align:center">' + CTB.chart.ring(dueRing.pct, { size: 110, color: dueRing.color }) + '<div class="small muted">' + dueRing.sub + '</div></div>' +
+      '<div style="text-align:center">' + CTB.chart.ring(U.pct(mastered, inBook.length), { size: 110, color: 'var(--ok)', label: '掌握率' }) + '<div class="small muted">掌握率 ' + mastered + '/' + inBook.length + '</div></div>' +
+      '<div style="text-align:center">' + CTB.chart.ring(U.pct(toReview || 0, inBook.length), { size: 110, color: 'var(--warn)', label: '待批改占比' }) + '<div class="small muted">待批改 ' + toReview + '</div></div>' +
+      '<div style="text-align:center">' + CTB.chart.ring(dueRing.pct, { size: 110, color: dueRing.color, label: '到期占比' }) + '<div class="small muted">' + dueRing.sub + '</div></div>' +
       '</div>' +
       (riskList.length ? '<div class="small" style="margin-top:10px"><b>逾期最久 Top' + Math.min(6, riskList.length) + '：</b>' +
-        riskList.slice(0, 6).map(r => '<a class="tag bad" style="margin:2px" data-risk="' + U.esc(r.x.kid + '|' + r.x.c.id) + '">' + U.esc(r.x.c.id) + ' · ' + r.dd.overdue + '天</a>').join('') + '</div>' :
+        riskList.slice(0, 6).map(r => '<a class="tag bad" style="margin:2px" data-risk="' + U.esc(r.x.kid + '|' + r.x.c.id) + '" title="进入到期复习流（按逾期天数倒序；此标签展示卡号与逾期天数，不是精确跳转）">' + U.esc(r.x.c.id) + ' · ' + r.dd.overdue + '天</a>').join('') + '</div>' :
         '<div class="small muted" style="margin-top:10px">暂无逾期题——判分入账后这里开始说话。</div>') + '</div>' +
 
       '<div class="stack">' +
@@ -202,10 +208,48 @@
     el.querySelectorAll('[data-risk]').forEach(a => a.onclick = () => S.route('review', { queue: 'due' }));
 
     /* ★ 2026-11-13（批次 4 / 家长只读报告）：组装报告数据（**只喂已算好的数**，报告函数只排版）。 */
+    /* ★ 2026-12-09（W-2）：家长报告的**周对比**数据。
+       外部依据：RemNote 官方帮助中心「Preparing for an Exam」的 Exam Progress 提示框
+       （给出完成百分比 / 已完成练习次数 / 总卡数），说明"进度对比"是这类产品的标配一维；
+       本仓此前只有静态画像，缺"这周比上周怎么样"。
+       口径（写清，免得后人算反）：`U.diffDays(r.date, U.today())` = 这条记录是**几天前**；
+         本周 = 0..6 天前，上周 = 7..13 天前。
+         正确率分子只数 `result === '对'`（半对不算通过，与 reviewPool/dueInfo 同口径）。
+       ⚠ 零记录 / 上周为空时必须给"暂无"，**不许出现 0% 或 Infinity%** ——
+         本文件上方 dueTri 那段注释记过这个教训：0% 会被家长读成"都掌握了"。 */
+    const week = (function () {
+      const today = U.today();
+      const bucket = (fromAgo, toAgo) => {
+        let n = 0, ok = 0;
+        for (const x of cards) for (const r of (x.c.reviews || [])) {
+          if (!r || typeof r !== 'object' || !r.date) continue;      // 脏数据可能混入 null 元素
+          const dd = U.diffDays(r.date, today);
+          if (dd == null || dd < 0) continue;                        // 日期非法 / 未来日期都不计入
+          if (dd >= toAgo && dd < fromAgo) { n++; if (r.result === '对') ok++; }
+        }
+        return { n: n, ok: ok, rate: n ? Math.round(ok / n * 100) : null };
+      };
+      const cur = bucket(7, 0), prev = bucket(14, 7);
+      const rateTxt = x => (x.rate == null ? '—' : x.rate + '%');
+      let text;
+      if (!cur.n && !prev.n) {
+        text = '这两周都没有判分记录——判一次分，这里就会出现对比。';
+      } else if (!prev.n) {
+        text = '本周判分 ' + cur.n + ' 次（对 ' + cur.ok + ' 次，' + rateTxt(cur) + '）；上周无判分记录，暂无对比。';
+      } else {
+        const dn = cur.n - prev.n;
+        const dr = (cur.rate == null || prev.rate == null) ? null : cur.rate - prev.rate;
+        text = '本周判分 ' + cur.n + ' 次（对 ' + cur.ok + ' 次，' + rateTxt(cur) + '）；上周 ' + prev.n + ' 次（' + rateTxt(prev) + '）。' +
+          '练习量 ' + (dn === 0 ? '与上周持平' : (dn > 0 ? '比上周多 ' + dn + ' 次' : '比上周少 ' + (-dn) + ' 次')) +
+          (dr == null ? '' : (dr === 0 ? '，正确率持平' : (dr > 0 ? '，正确率高 ' + dr + ' 个百分点' : '，正确率低 ' + (-dr) + ' 个百分点'))) + '。';
+      }
+      return { cur: cur, prev: prev, text: text };
+    })();
     const reportData = {
       student: M.student(), today: U.today(),
       total: inBook.length,
       archived: cards.length - inBook.length,
+      week: week,
       layers: layerItems.map(i => [i.name, i.value]),
       codes: Object.entries(codeCnt).sort((a, b) => b[1] - a[1]).slice(0, 8),
       kp: (kp || []).slice(0, 8).map(k => [String(k.name || k.kp || k[0] || ''), Number(k.n || k.count || k[1] || 0)]),
