@@ -227,15 +227,39 @@ function itemsOfJson(j, base) {
 function itemsOf(file) { return itemsOfJson(readJson(file), path.dirname(file)); }
 function allItems() { const a = []; for (const f of indexFiles(ROOT)) { const list = itemsOf(f); for (const x of list) a.push({ ...x, file: f }); } return a; }
 
+/* ══════════════════ 题干.html 进程内缓存（2026-12-10 · 性能） ══════════════════
+   **为什么要**（CPU profile 实测，真库 687 张卡，非假设）：
+     `门禁 --json` 整轮 2.9 s，其中 `readFileUtf8` 自身占 **2.06 s**，且按调用栈聚合是
+     **同一张卡的同一个 `题干.html` 被读了 3 次**：
+        stemOf()              937 ms
+        figureSignatureV2()   891 ms   ← 由 currentFingerprint → freshState 调用
+        isFigureCard()        191 ms
+     而全库 `题干.html` 合计只有 **565 KB** ⇒ 这不是 I/O 带宽问题，是
+     **687×3 ≈ 2061 次 open/stat/read 的固定开销**（每次约 1 ms）。
+     一次读、三处共用后，理论省下约 1.4 s（实测见提交说明）。
+
+   ⚠ **缓存安全边界（写清，否则以后会有人被旧值骗）**：
+     本工具的写动作只写**索引**（blindStatus / blindFingerprint / answerSource）与
+     清稿文件（`writeTextAtomic` 到 `_盲解/`），**从不改写卡的 `题干.html`**
+     （全文件 grep 已核：没有任何 `writeXxx` 落在 题干.html 上）。
+     所以"进程内只读一次"与"每次都读"**等价**。
+     若将来新增会改 `题干.html` 的动作，**必须**先 `stemHtmlCache.clear()`（或按目录 delete）。
+   ⚠ 文件不存在也缓存（`null`）：否则 `existsSync` 仍会被反复调，省不下来。 */
+const stemHtmlCache = new Map();
+function stemHtmlOf(dirAbs) {
+  if (stemHtmlCache.has(dirAbs)) return stemHtmlCache.get(dirAbs);
+  let v = null;
+  try { v = fs.readFileSync(path.join(dirAbs, '题干.html'), 'utf8'); } catch { v = null; }
+  stemHtmlCache.set(dirAbs, v);
+  return v;
+}
+
 /** 该卡是否图形题：题干.html 含 svg/img，或存在题图.jpg —— 决定"图形层"是否必需。
  *  v2.5 起因：本轮全量双路里，图形层分片两次卡死（fig-07/09 等），而门禁只认"有没有结论"、
  *  不认"图形层有没有跑到"，于是 7 题被核成"无法判定"却无人报警，白跑一轮。 */
 function isFigureCard(dirAbs) {
-  const hp = path.join(dirAbs, '题干.html');
-  if (fs.existsSync(hp)) {
-    const h = fs.readFileSync(hp, 'utf8');
-    if (/<svg[\s\S]*?<\/svg>/i.test(h) || /<img\b/i.test(h)) return true;
-  }
+  const h = stemHtmlOf(dirAbs);
+  if (h && (/<svg[\s\S]*?<\/svg>/i.test(h) || /<img\b/i.test(h))) return true;
   return fs.existsSync(path.join(dirAbs, '题图.jpg'));
 }
 function splitIds(s) { return String(s || '').split(/[,;\s]+/).map(x => x.trim().toUpperCase()).filter(Boolean); }
@@ -295,9 +319,9 @@ export function stemToText(html) {
   return s;
 }
 function stemOf(x) {
-  const p = path.join(x.dirAbs, '题干.html');
-  if (fs.existsSync(p)) {
-    const txt = stemToText(fs.readFileSync(p, 'utf8'));
+  const html = stemHtmlOf(x.dirAbs);
+  if (html) {
+    const txt = stemToText(html);
     if (txt) return { text: txt, src: '题干.html' };
   }
   // 无题干.html 时退回「错题记录.md 的 **原题**：」段（逐字转录，比索引 question 摘要完整）
@@ -384,8 +408,7 @@ const targets = () => allItems().filter(x =>
  *   剥样式那一份（作答契约用）在同模块的 `figureSignatureOf` 里，两边共用同一套底层函数。
  */
 function figureSignature(x) {
-  const p = path.join(x.dirAbs, '题干.html');
-  const stemHtml = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '';
+  const stemHtml = stemHtmlOf(x.dirAbs) || '';
   /* v3 才并入外链图资产的内容哈希（v2 不含 ⇒ 老卡指纹不受影响） */
   const assets = [];
   for (const f of ['题图.jpg', '题干.jpg']) {
@@ -398,9 +421,9 @@ function figureSignature(x) {
 }
 /** v2 的签名（不含外链图资产哈希）——老卡按 v2 比对时用它，保证老指纹不失效 */
 function figureSignatureV2(x) {
-  const p = path.join(x.dirAbs, '题干.html');
-  if (!fs.existsSync(p)) return '';
-  return figureSignatureV2Shared(fs.readFileSync(p, 'utf8'));
+  const html = stemHtmlOf(x.dirAbs);
+  if (!html) return '';
+  return figureSignatureV2Shared(html);
 }
 const fingerprintV1 = fingerprintV1Legacy;   // 兼容别名：老卡比对用
 const fingerprint = (text, fig = '') => fingerprintV1(String(text) + '\u0000' + String(fig));
@@ -473,8 +496,8 @@ switch (action) {
            注意判据只认**内联 <svg>**：<img> 在 stemToText 里被剥成空，清稿同样什么都看不见；
            内联 <svg> 已被 stemToText 换成图形区域占位，不重复提示。
            占位只进清稿文件，不进盲解指纹（指纹仍按 stemOf+figureSignature 算）。 */
-        const hp = path.join(x.dirAbs, '题干.html');
-        const announced = fs.existsSync(hp) && /<svg[\s\S]*?<\/svg>/i.test(fs.readFileSync(hp, 'utf8'));
+        const stemHtml = stemHtmlOf(x.dirAbs);
+        const announced = !!stemHtml && /<svg[\s\S]*?<\/svg>/i.test(stemHtml);
         if (isFigureCard(x.dirAbs) && !announced) {
           lines.push('');
           lines.push('【本题配有图形（题图.jpg），未包含在本清稿中；若题设文字不足以定解，请在疑点中明确标注"图形缺失"】');

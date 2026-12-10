@@ -20,6 +20,52 @@
 
 
 
+## [2026.12.10.02] - 2026-12-10 · 盲解门禁消除重复读取（状态生成快一倍）
+
+**变更分类**：Changed
+**升级影响**：仅更新程序，不改写任何用户题库数据，**门禁判据与输出一字未变**（同一真库上新旧两版 `门禁 --json` 的 sha256 逐字节相同）。用户可感知的变化只有速度。
+
+### 性能：同一个 `题干.html` 被读了三次
+
+用 CPU profile 实测（真库 687 张卡、`门禁 --json` 整轮 2.9 s）定位到：
+
+| 调用点 | 自身耗时 |
+|---|---|
+| `stemOf()` | 937 ms |
+| `figureSignatureV2()`（经 `currentFingerprint → freshState`） | 891 ms |
+| `isFigureCard()` | 191 ms |
+
+`readFileUtf8` 自身合计 **2.06 s**，而全库 `题干.html` 合计只有 **565 KB** —— 这不是 I/O 带宽问题，是
+**687 × 3 ≈ 2061 次 open/stat/read 的固定开销**（每次约 1 ms）。同一张卡的同一个文件，三个消费者各读一遍。
+
+### 改法
+
+新增进程内 `stemHtmlOf(dirAbs)`（`stemHtmlCache`），四处消费者共用一次读取；文件不存在也缓存 `null`
+（否则 `existsSync` 仍会被反复调）。清稿里那处 `existsSync + readFileSync` 一并收敛。
+
+**缓存安全边界**（写在代码注释里）：本工具的写动作只写**索引**（`blindStatus`／`blindFingerprint`／
+`answerSource`）与清稿文件（`writeTextAtomic` 到 `_盲解/`），**从不改写卡的 `题干.html`**（全文件核过，
+没有任何写入落在它上面）⇒ 进程内只读一次与每次都读**等价**。将来若新增会改 `题干.html` 的动作，
+必须显式 `stemHtmlCache.clear()`。
+
+### 实测
+
+| 指标 | 改前 | 改后 | 
+|---|---|---|
+| `_盲解复核.mjs 门禁 --json` | 2934–3165 ms（3 次） | **734–792 ms**（3 次） |
+| 整轮 `生成状态.mjs`（真库 669 卡） | 5289–5508 ms | **2818–2860 ms** |
+| 门禁 JSON 输出 | — | **sha256 与改前逐字节相同** |
+
+剩下约 1.1 s 不属本缺陷：四个门禁子进程各自要付一次 PowerShell 冷启动（写锁的"PID 复用"判据用
+`Get-Process ... StartTime.ToFileTime()`），那是**正确性换来的成本**（`_安全写.mjs` 注释已论证
+"数百毫秒，杀软扫描时更久"），本轮不动。
+
+### 回归
+
+`neg-figure-fingerprint`(18)、`verify-stem-shape`(1368)、`gates-contract`(8)、`neg-emphasis-mark`(27)、
+`neg-tool-convergence`(89) 逐个复跑全绿；`quick` 全量 956 s / 180 用例 / 9275 断言零下降。
+
+
 ## [2026.12.10.01] - 2026-12-10 · 时区日期修正、灯箱与图表可访问性、考前冲刺与 FSRS 影子估计
 
 **变更分类**：Fixed / Added / Changed
