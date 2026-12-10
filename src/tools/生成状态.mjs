@@ -35,6 +35,9 @@ import { TIMEOUT } from './_子进程超时.mjs';
 /* ★ 2026-11-14（异议桥）：卡上未裁决的红字异议 → 待办工作台派生条目（不落盘，随状态包走）。 */
 import { deriveConflictTodos } from './_异议桥.mjs';
 import { scanReviewQueue } from './_复核队列.mjs';
+/* ★ 2026-12-10（组卷难度按 ability 动态）：按学科能力的**只读预览**（零写盘）。
+   老库（有 reviews/ability 但还没建 `eloState`）靠它现算；已建过的直接读索引里的派生字段。 */
+import { abilityBySubjectPreview } from './_难度.mjs';
 
 const argv = process.argv.slice(2);
 /* ★ 2026-11-04（M1·实测）：参数解析改走**唯一实现** `_参数.mjs`。
@@ -78,6 +81,17 @@ const indexFiles = libIndexFiles(ROOT, [], MAX_DEPTH_2).sort();
 if (!indexFiles.length) {
   log('[生成状态] 库里没有 _索引.json');
 }
+
+/* ★ 2026-12-10：组卷台账**提前到第 2 节之前读一次**。
+   为什么要提前：按学科能力（`_难度.mjs::abilityBySubjectPreview`）要拿 legacy 历史评分当依据，
+   而 legacy 的主要来源就是组卷台账的 `results`。第 4 节那份解析照旧保留（它还要建 `papers` 给界面），
+   这里只是**同一份文件的一次额外只读解析**（真库实测 ~40ms，可接受）。
+   ⚠ 读失败一律给 `null`（和原图台账同一个处理：交给 dataHealth 报红，不让生成器挂死）。 */
+let PAPER_LEDGER = null;
+try {
+  const lf = path.join(ROOT, '_组卷台账.json');
+  if (fs.existsSync(lf)) PAPER_LEDGER = readJson(lf);
+} catch { PAPER_LEDGER = null; }
 
 /* ══════════════ 1.5) 取库写锁（★ 2026-10-31 codex A03，已实测复现）══════════════
  * 缺陷：生成器**从不取锁**。它与 CLI 写入并发时会出现"跨事务拼接的快照"：
@@ -249,6 +263,12 @@ function cardsOf(idx, idxDir, subjectName) {
     o.masteredAt = c.masteredAt === undefined ? null : c.masteredAt;
     o.status = c.status || '在册';
     o.blindStatus = c.blindStatus || '未盲解';
+    /* ★ 2026-12-10（组卷难度按 ability 动态）：把卡上的 Elo 难度估计**发到状态包**。
+       改前 `_难度.mjs` 算出的 `elo` 只写进索引、`生成状态` 不往外给、前端零引用 ⇒
+       "按孩子水平组卷"实际上没有任何依据（组卷只看人工三档 `difficulty`）。
+       这里只做透传，不改语义：没有 elo（从未判过分的卡）就发 `null`，
+       前端据此回落到人工三档先验（与 `_难度.mjs` 的 `initialEloOf` 同表，见 neg-paper-ability-pick）。 */
+    o.elo = Number.isFinite(c.elo) ? c.elo : null;
     return o;
   });
 }
@@ -266,6 +286,18 @@ for (const f of indexFiles) {
   }
   const bucket = byStudent.get(student);
   if (!bucket.grade && idx.grade) bucket.grade = idx.grade;
+  /* ★ 2026-12-10：按学科的能力估计（`_难度.mjs` 的派生字段，纯读，丢了可重算）。
+     口径与 `ability` 并列而不是替换它 —— 老消费方一个都不用改。 */
+  /* ① 索引里已有派生字段就用它（工具判分时 `replayElo` 写下的）；
+     ② 没有（老库 / 还没跑过判分）就用**只读预览**现算 —— 这正是真库当前形态：
+        有 reviews、有 ability，但 `eloState` 还没建 ⇒ 不现算的话这一维等于没做。 */
+  const abilities = (idx && idx.abilityBySubject && typeof idx.abilityBySubject === 'object' && !Array.isArray(idx.abilityBySubject))
+    ? idx.abilityBySubject
+    /* 台账在第 4 节才解析（且那时才建 papers），这里用 `PAPER_LEDGER`（第 2 节之前先读出来的那份）：
+       legacy 历史评分要靠它识别 —— 不传的话老库只能凭 reviews 认，会少认一批旧评分。 */
+    : abilityBySubjectPreview(idx, PAPER_LEDGER);
+  if (abilities) bucket.abilities = Object.assign(bucket.abilities || {}, abilities);
+  if (Number.isFinite(idx && idx.ability)) bucket.ability = idx.ability;
 
   for (const sn of subjNames) {
     const items = cardsOf(idx, idxDir, multi ? sn : null);

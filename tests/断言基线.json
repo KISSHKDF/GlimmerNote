@@ -428,7 +428,8 @@
   "neg-lightbox-html-sanitize.cjs": 17,
   "neg-chart-contrast.cjs": 20,
   "neg-fsrs-shadow.cjs": 33,
-  "neg-exam-sprint.cjs": 36
+  "neg-exam-sprint.cjs": 36,
+  "neg-paper-ability-pick.cjs": 32
  },
  "full": {
   "chunk-roundtrip.cjs": 25,

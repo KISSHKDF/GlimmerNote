@@ -54,7 +54,17 @@
       '<button class="btn xs" data-auto="due">全部到期题</button>' +
       '<button class="btn xs" data-auto="err">错2次以上的</button>' +
       subjects.map(s => '<button class="btn xs" data-auto="sj:' + U.esc(s) + '">' + U.esc(s) + '未复习</button>').join('') +
-      '</div><div class="small muted">按当前学生分别保存选题。清空或移出只取消选择，不会删除题库卡片。</div>' +
+      '</div>' +
+      /* ★ 2026-12-10（组卷难度按 ability 动态）：把"按孩子水平选题"做成一个**明确的入口**。
+         判据全部在 `M.pickByAbility`（纯函数、可测），本页只负责收题数与回执，
+         不在这里算任何难度 —— 视图里重算判据是本仓反复踩过的坑（M.LADDER 那次同型）。 */
+      '<div class="row" style="align-items:center;gap:8px;flex-wrap:wrap">' +
+      '<span class="small muted">按水平自动选题：</span>' +
+      '<input type="number" id="ppAbleN" min="1" max="40" value="10" class="rv-cap" aria-label="按水平选几题" style="width:4.5em"> 题' +
+      '<button class="btn sm" id="ppAble">⚖ 按当前水平挑（' + Math.round(M.ABLE_LO * 100) + '–' + Math.round(M.ABLE_HI * 100) + '% 把握）</button>' +
+      '<span class="small muted">只从"已过组卷准入"的题里挑；预测把握落在窗口内的优先，学科轮转不偏科</span>' +
+      '</div>' +
+      '<div class="small muted">按当前学生分别保存选题。清空或移出只取消选择，不会删除题库卡片。</div>' +
       (basket.length ? '<div class="pp-lines">' + basket.map((x, i) => line(x, i)).join('') + '</div>'
         : '<div class="empty"><div class="e-ic">🧾</div><b>还没有选题</b><div class="e-sub">去题库点「选入试卷」，或点上面的快速选题。选好后即可预览。</div></div>' +
         '<div class="row"><button class="btn" data-go="bank">📚 去题库选题</button></div>') +
@@ -89,6 +99,26 @@
       remember(); S.render();
     });
     U.$id('ppPrev').onclick = goPreview;
+    /* ★ 2026-12-10：按水平自动选题。候选池 = 当前范围的可练池（`M.reviewPool` 已排除
+       已掌握/已归档/准入不过），因此这里**不再**自己过滤门禁 —— 只有一份判据。 */
+    const ableBtn = U.$id('ppAble');
+    if (ableBtn) ableBtn.onclick = () => {
+      remember();
+      const nEl = U.$id('ppAbleN');
+      const n = U.clamp(parseInt((nEl && nEl.value) || '10', 10) || 10, 1, 40);
+      const pool = M.reviewPool(M.cardsOf()).cards;
+      if (!pool.length) return S.toast('这个范围没有可练的题（已掌握/已归档/准入未过的都不算）', 'warn');
+      const picked = M.pickByAbility(pool, n);
+      if (!picked.length) return S.toast('没有挑出合适的题', 'warn');
+      const cur = new Set(M.basket());
+      const before = M.basketCount();
+      picked.forEach(x => cur.add(x.kid + '|' + x.card.id));
+      M.basketSet([...cur]);
+      const pr = M.paperPredict(picked);
+      S.toast('按当前水平挑入 ' + picked.length + ' 题（预计能做对约 ' + Math.round(pr.expected) + ' 题 · ' + pr.pct + '%）；'
+        + '本次新增 ' + (M.basketCount() - before) + ' 题，已选共 ' + M.basketCount() + ' 题', 'ok', 9000);
+      S.render();
+    };
     U.$id('pbPrev2').onclick = goPreview;
     U.$id('pbClear2').onclick = () => { remember(); M.basketClear(); sheet = null; S.render(); };
     U.$id('pbLedger2').onclick = () => { mode = 'ledger'; S.render(); };
@@ -261,6 +291,20 @@
       (fromBatch ? '<div class="pp-note" style="margin-bottom:14px;border-left:4px solid var(--ok)">📒 这是台账批次 <b>' + U.esc(sheet.batch) + '</b> 的卷面复原（' + U.esc(sheet.title) + ' · ' + refs.length + ' 题）——题序就是当初印出去的那张，可直接打印/重印或对答案册。'
         + (sheet.missing ? '其中 <b>' + sheet.missing + '</b> 题的卡已不在题库（题号照旧占位，不会串号）。' : '') + '要换题请回台账或重新组卷。</div>' : '') +
       '<details class="paper-guidance"><summary>打印与批改说明</summary><p>保存到待批改 → 打印试卷给孩子重做 → 对照答案册批改 → 在「历史试卷」录入对错。试卷只印干净题面和答题区，答案册须单独打印，交给家长保管。</p></details>' +
+      /* ★ 2026-12-10（组卷难度按 ability 动态）：把"这份卷子对这个孩子有多难"**摆出来**。
+         算在 `M.paperPredict`（唯一实现），本页只排版；预测依据是工具侧发的卡 `elo` 与按学科能力。
+         ⚠ 只对**新卷**给预测：从台账复原的 `fromBatch` 卷是既成事实，再预测已无意义（题已做完）。 */
+      (fromBatch ? '' : (function () {
+        const pr = M.paperPredict(refs);
+        if (!pr.n) return '';
+        const tone = pr.pct >= 80 ? 'ok' : pr.pct >= 55 ? 'warn' : 'bad';
+        const advice = pr.pct >= 90 ? '偏简单——下次可把「按水平自动选题」的题数调多，或挑更难的'
+          : pr.pct < 40 ? '偏难——孩子可能做不出来；建议减少题数或改用按水平选题'
+            : '把握适中（研究上最有效的练习区是 55–90%）';
+        return '<div class="pp-note" style="margin-bottom:14px;border-left:4px solid var(--' + tone + ')">' +
+          '⚖ <b>难度预估</b>：按当前水平，这份 ' + pr.n + ' 题预计能做对约 <b class="num">' +
+          Math.round(pr.expected) + '</b> 题（<b class="num">' + pr.pct + '%</b>）—— ' + advice + '</div>';
+      })()) +
       '<div class="sheets" id="pvSheets"></div>';
     U.$id('pvSheets').innerHTML = renderSheets();
     /* 复原卷的「返回」回台账（而不是回编卷：编卷屏是空白篮子，会让人以为卷子丢了） */

@@ -208,19 +208,81 @@ export function removeEloPaper(index, ledger, paperId) {
   return legacy.length ? '撤销卷中有旧评分已包含在估计基线中，历史 Elo 贡献无法精确剥离；复习流水已撤，保留旧估计贡献' : '';
 }
 
+/** 按学科重放能力（**纯推导**，不改事件、不碰 `item.elo` 的全局语义）。
+ *  输入是 `validate()` 过的 state；返回 Map<学科, ability>。
+ *  ⚠ 顺序：先 **legacy（历史评分，未撤回的）** 再 **events（eloState 建立后的评分）** ——
+ *    legacy 没有序号（它代表"建基线之前的既有历史"），按时间先后排在 future events 之前；
+ *    不含 legacy 的话，老库（有 reviews、还没 eloState）会得到"各科都是同一个基线"，
+ *    按学科这一维等于没做。 */
+function replayAbilityBySubject(state) {
+  const start = Number.isFinite(state.baseline.ability.value) ? state.baseline.ability.value : ELO_INIT;
+  const ratings = new Map(state.baseline.cards.map(c => [cardKey(c.subject, c.id), { ...c.rating, prior: c.prior }]));
+  const out = new Map();
+  const feed = (e) => {
+    const r = ratings.get(cardKey(e.subject, e.id));
+    if (!r) return;
+    const eloIn = Number.isFinite(r.value) ? r.value : r.prior;
+    const cur = out.has(e.subject) ? out.get(e.subject) : start;
+    const upd = applyElo({ elo: eloIn, ability: cur, result: e.result, kCard: 16, kStudent: 24 });
+    r.present = true; r.value = upd.elo;
+    out.set(e.subject, upd.ability);
+  };
+  for (const e of state.legacy) if (!e.withdrawn) feed(e);
+  for (const e of state.events) feed(e);
+  return out;
+}
+
+/** **只读预览**：在不写盘的前提下给出"按学科能力"（供 `生成状态.mjs` 发进状态包）。
+ *  ⚠ 副作用边界：`ensureEloState` 会在**传入的那个内存对象**上补 `eloState` 字段 ——
+ *    调用方（生成器）从不回写索引，所以这只是内存里的临时视图；
+ *    任何**会写盘**的调用方必须先自己决定是否持久化（本函数不做这件事）。
+ *  ⚠ 失败即 `null`（不抛）：门的用途只是"给组卷一个更好的依据"，
+ *    不该因为某份索引的 Elo 状态有点脏就让整个状态包生成失败（界面打不开）。 */
+export function abilityBySubjectPreview(index, ledger) {
+  try {
+    const st = ensureEloState(index, ledger);
+    const m = replayAbilityBySubject(st);
+    if (!m.size) return null;
+    const out = {};
+    for (const [sj, v] of m) out[sj] = Math.round(v);
+    return out;
+  } catch { return null; }
+}
+
 /** 从同一冻结起点前向重放；撤早期事件也会重算后续其它卡，绝不反向近似。 */
 export function replayElo(index) {
   const state = validate(index.eloState);
   const ratings = new Map(state.baseline.cards.map(c => [cardKey(c.subject, c.id), { ...c.rating, prior: c.prior }]));
   let ability = { ...state.baseline.ability };
+  /* ★ 2026-12-10（组卷难度按 ability 动态 · 前置件）：**按学科**再累计一份能力估计。
+     为什么要有：`ability` 的语义是"一个学生一个数"（本文件头写明），而一个学生的索引里
+     装着数学/英语/语文/物理/化学 —— **英语答对会抬高数学题的期望得分**，于是"按孩子水平选题"
+     在各科之间串味（真库实测：某个学生的 ability 是数学与英语共同推上去的，两科差 54 分）。
+     ⚠ **不动 `ability`**：它仍是唯一真源，全局那条重放**逐字保持原实现**（老消费方与
+       `tests\neg-elo-replay.cjs` 的逐值断言全部不改）。
+       `abilityBySubject` 是**纯派生**字段：只由 events 重算得出，丢了可以随时重建，
+       不参与任何门禁判据 —— 这样"加一维"不会给已稳定的重放语义带来风险。
+     ⚠ 每个学科的起点**与全局同一个基线**（`baseline.ability`）：不凭空造先验，
+       冷启动时各科都从同一个数开始，数据多了才分开。 */
+  /* 学科维走**同一个**重放实现（含 legacy），不在本函数里再写一遍 */
+  const bySubject = replayAbilityBySubject(state);
   for (const e of state.events) {
     const r = ratings.get(cardKey(e.subject, e.id));
-    const upd = applyElo({ elo: Number.isFinite(r.value) ? r.value : r.prior,
+    const eloIn = Number.isFinite(r.value) ? r.value : r.prior;
+    /* 全局维：**原样保留**（不许因为上面那段而改变逐值结果） */
+    const upd = applyElo({ elo: eloIn,
       ability: Number.isFinite(ability.value) ? ability.value : 1500, result: e.result, kCard: 16, kStudent: 24 });
     r.present = true; r.value = upd.elo;
     ability = { present: true, value: upd.ability };
   }
   restore(index, 'ability', ability);
+  /* 派生字段：只在真有事件时写（没有事件就没有"按学科的能力"，写空对象反而让人以为各科都是 0） */
+  if (bySubject.size) {
+    index.abilityBySubject = {};
+    for (const [sj, v] of bySubject) index.abilityBySubject[sj] = Math.round(v);
+  } else {
+    delete index.abilityBySubject;
+  }
   for (const { subject, item } of rowsOf(index)) {
     const r = ratings.get(cardKey(subject, item.id));
     if (r) restore(item, 'elo', r);

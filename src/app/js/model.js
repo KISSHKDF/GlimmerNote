@@ -498,6 +498,110 @@
       .sort((a, c) => idx.get(a.kid + '|' + a.card.id) - idx.get(c.kid + '|' + c.card.id));
   };
 
+  /* ---------- 能力 / 难度预测（组卷难度按 ability 动态，2026-12-10）----------
+     背景（实测）：Elo 子系统一直在算，但 `生成状态` 不往外给、前端零引用，
+     组卷只按人工三档 `difficulty` 选与排 ⇒ 「按孩子的水平重新组卷」这句承诺没有落地依据。
+     现在把 `elo`（卡，来自工具侧）与 `abilities`（按学科，来自 `_难度.mjs` 的派生字段）
+     接进派生层，只做**只读预测与选题**，不写任何库。
+
+     ⚠ 先验表必须与 `src\tools\_难度.mjs` 的 `initialEloOf` **同表**：
+       前端不 import 工具模块（浏览器侧没有 Node 的 fs），所以这是**同一事实的第二份拷贝** ——
+       由 `tests\neg-paper-ability-pick.cjs` 机读对拍（与 `M.INTERVAL_LADDER_OK` 的既有做法同型），
+       漂移即红。改这里必须同步改 `_难度.mjs`。 */
+  M.ELO_INIT = 1500;
+  M.ELO_PRIOR = { '易': 1420, '中': 1500, '难': 1600 };
+  /* 目标成功率窗口（desirable difficulty）：太高=没有练习价值，太低=做不出来挫败。
+     下限 0.55 覆盖"踮脚够得着"，上限 0.90 排除"闭着眼都会"。 */
+  M.ABLE_LO = 0.55;
+  M.ABLE_HI = 0.90;
+  /** 卡的难度估计：工具侧算过就用它，没算过（从未判分）回落到人工三档先验。 */
+  M.eloOf = function (card) {
+    const c = card && card.card ? card.card : (card || {});
+    if (Number.isFinite(c.elo)) return Number(c.elo);
+    return M.ELO_PRIOR[String(c.difficulty || '').trim()] || M.ELO_INIT;
+  };
+  /** 当前范围下某学科的能力估计：优先用按学科的派生值（`_难度.mjs` 的 abilityBySubject），
+   *  没配过计划/没数据时回落到学生级 `ability`，再回落 ELO_INIT。
+   *  ⚠ '全部' 范围：取该学科在各学生上的均值（没有该科学科数据的学生不参与平均）。 */
+  M.abilityOf = function (subject) {
+    const kids = (M.state && M.state.data) || [];
+    const pick = kids.filter(k => M.isAll() || k.name === M.student());
+    const vals = [];
+    for (const k of pick) {
+      const per = (k.abilities && Number.isFinite(k.abilities[subject])) ? k.abilities[subject] : null;
+      if (per != null) { vals.push(per); continue; }
+      if (Number.isFinite(k.ability)) vals.push(k.ability);
+    }
+    if (!vals.length) return M.ELO_INIT;
+    return Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
+  };
+  /** 这张卡对这个孩子（这一科）的预测做对概率（Elo 期望分，与 `_难度.mjs` 的 expectedScore 同式）。 */
+  M.expectedOf = function (x) {
+    const card = x && x.card ? x.card : x;
+    const subject = (x && x.subject) || '';
+    const elo = M.eloOf(card);
+    const ab = M.abilityOf(subject);
+    return 1 / (1 + Math.pow(10, (elo - ab) / 400));
+  };
+  /** 一份卷子的预测正确率（用于预览时给家长一个可理解的预期）。 */
+  M.paperPredict = function (refs) {
+    const list = Array.isArray(refs) ? refs : [];
+    if (!list.length) return { n: 0, expected: 0, pct: 0 };
+    const sum = list.reduce((a, x) => a + M.expectedOf(x), 0);
+    return { n: list.length, expected: sum, pct: Math.round(sum / list.length * 100) };
+  };
+  /** 按水平选题（**纯函数、确定性，不随机**）。
+   *  规则（写清，免得后人调反）：
+   *   ① 只在给定候选里挑（调用方保证已过 `M.canGroup` 准入，本函数不再判断门禁）；
+   *   ② 预测成功率落在 [ABLE_LO, ABLE_HI] 的优先；不够时按"离窗口中点最近"补足（宁可偏差也不空手）；
+   *   ③ 学科均衡：每科内按预测成功率**从低到高**（先难后易地挑进窗口内最需要练的），再按学科轮转取，
+   *      避免某一科把名额吃光；
+   *   ④ 结果按**预测成功率从高到低**（易 → 难）排序 —— 卷面先易后难，孩子上手不被第一题劝退；
+   *   ⑤ 同一 (学生,卡号) 只出现一次（防跨学科撞号重复选）。
+   *  返回值最多 `n` 条，永不超过。 */
+  M.pickByAbility = function (list, n, opts) {
+    const pool = (Array.isArray(list) ? list : []).filter(x => x && x.card && x.card.id);
+    const want = Math.max(0, Math.min(Number(n) || 0, pool.length));
+    if (!want) return [];
+    const lo = (opts && Number.isFinite(opts.lo)) ? opts.lo : M.ABLE_LO;
+    const hi = (opts && Number.isFinite(opts.hi)) ? opts.hi : M.ABLE_HI;
+    const mid = (lo + hi) / 2;
+    const seen = new Set();
+    const rows = [];
+    for (const x of pool) {
+      const key = x.kid + '|' + x.card.id;
+      if (seen.has(key)) continue;                 // ⑤ 去重
+      seen.add(key);
+      const p = M.expectedOf(x);
+      rows.push({ x: x, p: p, inWin: p >= lo && p <= hi, dist: Math.abs(p - mid), subject: x.subject || '' });
+    }
+    /* ② 窗口内优先，窗口外按离中点距离补 */
+    rows.sort((a, b) => (b.inWin - a.inWin) || (a.dist - b.dist) || String(a.x.card.id).localeCompare(String(b.x.card.id)));
+    /* ③ 学科轮转：按学科分桶，桶内保持上面的优先级顺序，然后逐轮取一个 */
+    const buckets = new Map();
+    for (const r of rows) {
+      if (!buckets.has(r.subject)) buckets.set(r.subject, []);
+      buckets.get(r.subject).push(r);
+    }
+    const keys = [...buckets.keys()];
+    const out = [];
+    let guard = 0;
+    while (out.length < want && guard < want * (keys.length + 1) + 1000) {
+      let progressed = false;
+      for (const k of keys) {
+        if (out.length >= want) break;
+        const b = buckets.get(k);
+        if (!b.length) continue;
+        out.push(b.shift()); progressed = true;
+      }
+      if (!progressed) break;
+      guard++;
+    }
+    /* ④ 卷面顺序：易 → 难（预测成功率高 → 低），同学科内保持稳定 */
+    out.sort((a, b) => (b.p - a.p) || String(a.x.card.id).localeCompare(String(b.x.card.id)));
+    return out.map(r => r.x);
+  };
+
   /* ---------- 复习会话（持久化到 localStorage；结束时一次性走 组卷→批改） ---------- */
   /* ★ 2026-11-23（审计 F-01 · P1）：修前会话只存在内存（M.session），关窗/崩溃/刷新丢整场判分
      ——而判分是孩子一题一题按出来的，丢了等于白做一场。
