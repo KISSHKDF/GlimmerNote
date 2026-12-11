@@ -26,6 +26,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -74,6 +75,7 @@ function mutationTools(name, source) {
   fs.writeFileSync(path.join(dir, '_标记复习.mjs'), source, 'utf8');
   return dir;
 }
+const shaOf = p => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 let tmp;
 const run = (args) => runTool(tmp, '_标记复习.mjs', args);
 const ledgerAt = () => JSON.parse(fs.readFileSync(path.join(tmp, '_组卷台账.json'), 'utf8'));
@@ -126,6 +128,54 @@ console.log('独立合成临时根 =', OWNED);
   const history = JSON.parse(fs.readFileSync(path.join(TEMPLATE, '_组卷台账.json'), 'utf8')).batches;
   A('真实首次组卷建立包含3题的历史，未用force绕过', /已入账 P\d{8}-\d{2}/.test(initial.out) &&
     history.length === 1 && JSON.stringify(history[0].items) === JSON.stringify(ids), initial.out.split('\n')[0]);
+
+  console.log('\n═══ ①b 畸形历史台账必须 fail-closed，不能漏过重复题 ═══');
+  const corruptions = [
+    ['缺少 items', b => { delete b.items; }],
+    ['items 不是数组', b => { b.items = 'M9001'; }],
+    ['items 含非字符串题号', b => { b.items = ['M9001', null]; }],
+    ['题号有首尾空白', b => { b.items = [' M9001 ']; }],
+    ['空 items 数组', b => { b.items = []; }],
+    ['日期不存在', b => { b.date = '2099-02-30'; }],
+    ['日期有首尾空白', b => { b.date = ' 2099-01-01 '; }],
+    ['缺少 student', b => { delete b.student; }],
+    ['student 有首尾空白', b => { b.student = ' 合成学生 '; }],
+    ['缺少 paperId', b => { delete b.paperId; }],
+    ['paperId 有首尾空白', b => { b.paperId = ' ' + b.paperId + ' '; }],
+  ];
+  const corruptedLibs = new Map();
+  for (const [label, corrupt] of corruptions) {
+    const lib = makeTempLib();
+    const ledgerPath = path.join(lib, '_组卷台账.json');
+    const ledger = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
+    corrupt(ledger.batches[0]);
+    fs.writeFileSync(ledgerPath, JSON.stringify(ledger, null, 2) + '\n', 'utf8');
+    const before = shaOf(ledgerPath);
+    const refused = runTool(lib, '_标记复习.mjs', ['组卷', '--student', seed.student, '--subject', seed.subject,
+      '--ids', ids.join(','), '--date', seed.date]);
+    A('★ ' + label + ' 的历史批次拒绝组卷写入', refused.code !== 0 && /结构异常|安全读/.test(refused.err),
+      'exit=' + refused.code + ' ' + (refused.err.split('\n')[0] || '').slice(0, 100));
+    A(label + ' 被拒后原台账逐字节未变', shaOf(ledgerPath) === before);
+    corruptedLibs.set(label, lib);
+  }
+
+  const oldShape = TOOL_SRC.replace(
+    'shape: validLedgerShape, what: \'含规范 student/date/paperId/items 的批次数组\'',
+    'shape: l => Array.isArray(l.batches), what: \'batches 数组\'');
+  A('畸形台账阴性自证：旧的只验 batches 实现可构造', oldShape !== TOOL_SRC);
+  if (oldShape !== TOOL_SRC) {
+    const mutDir = mutationTools('mut-ledger-shape', oldShape);
+    const lib = corruptedLibs.get('缺少 items');
+    const ledgerPath = path.join(lib, '_组卷台账.json');
+    const before = shaOf(ledgerPath);
+    const bypassed = runTool(lib, '_标记复习.mjs', ['组卷', '--student', seed.student, '--subject', seed.subject,
+      '--ids', ids.join(','), '--date', seed.date], mutDir);
+    A('阴性自证：旧实现把 items 缺失当成无历史并错误写入重复卷', bypassed.code === 0 &&
+      /已入账 P\d{8}-\d{2}/.test(bypassed.out) && shaOf(ledgerPath) !== before,
+      'exit=' + bypassed.code + ' ' + (bypassed.err.split('\n')[0] || '').slice(0, 100));
+    A('阴性自证仅变异临时工具树，仓库源码未变', fs.readFileSync(TOOL, 'utf8') === TOOL_SRC);
+  }
+
   tmp = makeTempLib();
 }
 

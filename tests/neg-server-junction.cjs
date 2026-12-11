@@ -35,15 +35,21 @@ const { A, S, end } = counter();
 const PORT = 7196;
 const PORT_MUT = 7197;
 const PORT_LIBJ = 7198;
-const SYSTEM_ROOT = process.env.SystemRoot || 'C:\\Windows';
-
 /* ---------- 临时骨架：lib（库根） / outside（库外目标，**另起一棵树**，便于验证清理不会删到它） ---------- */
 const ROOTDIR = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-h08b-'));
 const LIB = path.join(ROOTDIR, 'lib');
 const OUTSIDE = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-h08b-out-'));
+/*
+ * 不把 fixture 指向真实 C:\Windows：某些发行版 Node/Windows 配置禁止对系统目录建 junction，
+ * 导致“库外 SystemRoot 必须 403”退化成权限跳过。合成一棵同形目录，保持越界与无泄漏判据，
+ * 同时让测试完全自包含、可在普通用户环境复现。
+ */
+const SYSTEM_ROOT = path.join(OUTSIDE, 'synthetic-system-root');
 const LIB_JUNCTION = path.join(ROOTDIR, 'lib-as-junction');   // 指向 LIB 的 junction（模拟"库根自己是重解析点"）
 const SECRET = 'OUTSIDE-SECRET-CONTENT\n';
 const INSIDE = 'INSIDE-LIB-CONTENT\n';
+const SYNTHETIC_WIN_INI = 'SYNTHETIC-WIN-INI\n';
+const SYNTHETIC_HOSTS = 'SYNTHETIC-HOSTS\n';
 
 fs.mkdirSync(LIB, { recursive: true });
 fs.mkdirSync(path.join(LIB, 'sub'), { recursive: true });
@@ -52,6 +58,9 @@ fs.mkdirSync(path.join(LIB, 'sub'), { recursive: true });
 fs.writeFileSync(path.join(LIB, 'inside.jpg'), INSIDE);
 fs.writeFileSync(path.join(LIB, 'sub', 'in.jpg'), 'SUB-INSIDE\n');
 fs.writeFileSync(path.join(OUTSIDE, 'secret.txt'), SECRET);
+fs.mkdirSync(path.join(SYSTEM_ROOT, 'System32', 'drivers', 'etc'), { recursive: true });
+fs.writeFileSync(path.join(SYSTEM_ROOT, 'win.ini'), SYNTHETIC_WIN_INI);
+fs.writeFileSync(path.join(SYSTEM_ROOT, 'System32', 'drivers', 'etc', 'hosts'), SYNTHETIC_HOSTS);
 
 function mkJunction(link, target) {
   try { fs.symlinkSync(target, link, 'junction'); return { ok: true }; }
@@ -113,7 +122,7 @@ const JUNCTIONS = [path.join(LIB, 'link-out'), path.join(LIB, 'link-in'), path.j
     } else {
       const rel = '/link-out/secret.txt';
       const absLib = path.normalize(path.join(LIB, rel));
-      const real = fs.realpathSync(absLib);
+      const real = fs.realpathSync.native(absLib);
       A('待测路径的**字符串**形态落在库根之内（旧判据看得到的就是它）', oldJudge(LIB, absLib), absLib);
       A('自证：旧判据（纯字符串前缀）会**放行**这条路径（本断言的牙齿）', oldJudge(LIB, absLib) === true);
       A('realpath 解析后落在**库外**（不同的目录树）', real === path.join(OUTSIDE, 'secret.txt'), real);
@@ -158,7 +167,7 @@ const JUNCTIONS = [path.join(LIB, 'link-out'), path.join(LIB, 'link-in'), path.j
       const r = await req(PORT, '/link-win/win.ini');
       A('GET /link-win/win.ini → **403**（复现审计原样用例：库内 junction → ' + SYSTEM_ROOT + '）',
         r.status === 403, 'status=' + r.status + ' body=' + r.text.slice(0, 80));
-      A('响应体里没有 win.ini 的内容', !/for\s+16-bit app support/.test(r.text));
+      A('响应体里没有合成 win.ini 的内容', !String(r.text).includes(SYNTHETIC_WIN_INI));
     } else S('② junction→' + SYSTEM_ROOT + '（403）', jWin.ok ? 'win.ini 不存在' : ('mklink 不可用：' + jWin.err));
 
     /* ══ ③ 阴性自证：掏掉"对 realpath 重跑判据" ══ */
@@ -200,7 +209,7 @@ const JUNCTIONS = [path.join(LIB, 'link-out'), path.join(LIB, 'link-in'), path.j
     console.log('\n══ ④ 回归：库根本身是 junction（迁移期常见布局） ══');
     if (!jLib.ok) S('④ 库根=junction', 'mklink 不可用：' + jLib.err);
     else {
-      const realLibFile = fs.realpathSync(path.join(LIB_JUNCTION, 'inside.jpg'));
+      const realLibFile = fs.realpathSync.native(path.join(LIB_JUNCTION, 'inside.jpg'));
       A('前置：realpath(库根内文件) 落在**库根本身路径之外**（正是会误判的那种形态）',
         oldJudge(LIB_JUNCTION, realLibFile) === false, 'realpath=' + realLibFile + '  libJ=' + LIB_JUNCTION);
       srvLibJ = startAt(PORT_LIBJ, LIB_JUNCTION, SERVER);

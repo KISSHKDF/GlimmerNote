@@ -365,9 +365,9 @@ const oldInside = (root, rel) => {
   const abs = W.resolve(rootFull, String(rel || '').replace(/\//g, '\\'));
   return abs.toLowerCase().startsWith((rootFull + '\\').toLowerCase());
 };
-/* 新判据（本次修复）的同构：真实路径 = 最近存在祖先的 realpath + 不存在的尾部；
+/* 新判据（本次修复）的同构：真实路径 = 最近存在祖先的 native realpath + 不存在的尾部；
    判据 = 未解析路径在未解析根内，且真实路径落在 {未解析根, 根 realpath} 任一之内 */
-const realOr = (p) => { try { return fs.realpathSync(p); } catch (e) { return W.resolve(p); } };
+const realOr = (p) => { try { return fs.realpathSync.native(p); } catch (e) { return W.resolve(p); } };
 const realOf = (full) => {
   let cur = W.resolve(full);
   const tail = [];
@@ -423,7 +423,7 @@ if (!jOut.ok) {
 
   if (!jLib.ok) S('⑤ 库根=junction 回归', 'mklink 不可用：' + jLib.err);
   else {
-    const realOfFile = fs.realpathSync(path.join(LIB_JUNCTION, 'inside.txt'));
+    const realOfFile = fs.realpathSync.native(path.join(LIB_JUNCTION, 'inside.txt'));
     A('⑤ 前置：realpath(库根内文件) 落在**库根路径之外**（正是会误判的形态）',
       insideDir(realOfFile, LIB_JUNCTION) === false, 'realpath=' + realOfFile);
     A('⑤ 新判据在"库根是 junction"时**放行**正常文件（审计最小修法在这里全拒）',

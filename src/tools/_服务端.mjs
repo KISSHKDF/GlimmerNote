@@ -221,7 +221,7 @@ const insideApp = makeInside(APP);
    NTFS 重解析点（junction / symlink），`fs.readFile` 却**会跟随**它 ⇒ "路径字符串在库内"与
    "实际读到的文件在库外"可以同时成立（审计实测：库内 `mklink /J link C:\Windows` 后
    `GET /link/win.ini` 返回 200 并读出库外内容）。
-   现在多一道：读盘前 `fs.realpathSync(abs)`，再对**解析后的真实路径**重跑同一套判据。
+    现在多一道：读盘前 `fs.realpathSync.native(abs)`，再对**解析后的真实路径**重跑同一套判据。
    ⚠ 两个坑必须一起处理，否则会修出更坏的 bug：
      ① realpath 对**不存在**的路径会抛 ⇒ 调用方先 try，抛了按 404 处理（与旧行为一致，
         "缺文件"与"越界"不能混为一谈）；
@@ -229,7 +229,8 @@ const insideApp = makeInside(APP);
         就常是），只比 `insideRoot(real)` 会把**所有正常请求**判成越界、整站静态文件全 403。
         所以真值判据是：落在 {ROOT, APP, realpath(ROOT), realpath(APP)} **任一根**之内。
         （这一条是审计给的最小修法里没有的，本机布局必须补。） */
-const realOr = p => { try { return fs.realpathSync(p); } catch (e) { return p; } };
+/* Node v26.10.0 在 Windows 上普通 realpathSync 不解析 junction；native 才走 Win32 最终路径 API。 */
+const realOr = p => { try { return fs.realpathSync.native(p); } catch (e) { return p; } };
 const insideRealRoot = makeInside(realOr(ROOT));
 const insideRealApp = makeInside(realOr(APP));
 
@@ -715,7 +716,7 @@ function serveStatic(req, res, urlPath, origin) {
      顺序很关键：realpath 必须早于 readFile —— `fs.readFile` 会跟着 junction/symlink 走，
      而 `path.normalize` 不会，两者之间的落差就是漏洞本身。 */
   let real;
-  try { real = fs.realpathSync(abs); }
+  try { real = fs.realpathSync.native(abs); }
   catch (e) {
     /* realpath 对不存在的路径抛 ENOENT；语义与旧代码的 readFile→404 一致（"缺文件"≠"越界"） */
     return sendJson(res, 404, { ok: false, error: 'not found: ' + rel }, origin);

@@ -32,11 +32,18 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
-const TOOL = path.join(ROOT, 'src', 'tools', '_原卷台账.mjs');
+const SOURCE_TOOLS = path.join(ROOT, 'src', 'tools');
+const sourceBytes = new Map(fs.readdirSync(SOURCE_TOOLS).filter(name => name.endsWith('.mjs'))
+  .map(name => [name, fs.readFileSync(path.join(SOURCE_TOOLS, name))]));
 let worst = 0, passed = 0;
 const A = (n, ok, d) => { passed++; console.log(`${ok ? '[OK]  ' : '[FAIL]'} ${n}${d !== undefined ? '  → ' + String(d).slice(0, 240) : ''}`); if (!ok) worst++; };
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-lost-verify-'));
+/* 完整工具依赖随变异副本隔离，保留相对 import，又不在共享源码目录造临时文件。 */
+const TOOL_DIR = path.join(TMP, 'tools');
+fs.mkdirSync(TOOL_DIR);
+for (const [name, bytes] of sourceBytes) fs.writeFileSync(path.join(TOOL_DIR, name), bytes);
+const TOOL = path.join(TOOL_DIR, '_原卷台账.mjs');
 const LIB = path.join(TMP, 'lib');
 const STUDENT = '学生甲';
 const SUBJ = '数学';
@@ -157,9 +164,7 @@ try {
       "  if (false) {\n    return { ok: false, why: '库里找到与来源相关的文件");
     A('G1 掏得动（锚点匹配）', broken !== src, broken === src ? '锚点没匹配——用例与实现脱钩' : '已构造坏版本');
     if (broken !== src) {
-      /* ⚠ 坏版本必须放在**工具同目录**（它有相对 import `./_安全写.mjs`）——
-         放到 %TEMP% 会因解析不到同目录模块而**加载失败**（exit=1，但那是加载错误、不是复核拒绝）
-         ⇒ 自证会恒假。放 src/tools/ 下，用完必删（断言最后会核对磁盘未被污染）。 */
+      /* 坏版本与完整依赖同处临时工具树，不能只搬单个入口造成模块加载失败。 */
       const tmpTool = path.join(path.dirname(TOOL), '.tmp-broken-lost-tool.mjs');
       fs.writeFileSync(tmpTool, broken, 'utf8');
       try {
@@ -183,7 +188,8 @@ try {
       const out = String(r.stdout || '') + String(r.stderr || '');
       const wrote = JSON.stringify(readLedger()) !== before;
       A('★★ G2 坏版本下复核放行了不该放行的（= C2/C3 会红）',
-        r.status === 0 || wrote, 'exit=' + r.status + ' wrote=' + wrote + ' out=' + String(r.stdout||'').slice(0,200).replace(/\n/g,' | ') + ' err=' + String(r.stderr||'').slice(0,200).replace(/\n/g,' | '));
+        r.status === 0 && wrote && readLedger().cards[STUDENT + '|M0001'].lost === true,
+        'exit=' + r.status + ' wrote=' + wrote + ' out=' + String(r.stdout||'').slice(0,200).replace(/\n/g,' | ') + ' err=' + String(r.stderr||'').slice(0,200).replace(/\n/g,' | '));
       /* 还原台账（坏版本可能写了 lost） */
       const led = readLedger();
       delete led.cards[STUDENT + '|M0001'].lost;
@@ -202,6 +208,7 @@ try {
       fs.writeFileSync(tmpTool2, broken2, 'utf8');
       try {
       const ledH = readLedger();
+      ledH.cards[STUDENT + '|M0001'].source = built.lostCard.source;
       ledH.cards[STUDENT + '|M0001'].page = null;
       delete ledH.cards[STUDENT + '|M0001'].lost;
       fs.writeFileSync(path.join(LIB, '_原卷台账.json'), JSON.stringify(ledH, null, 1), 'utf8');
@@ -211,7 +218,8 @@ try {
       });
       const out = String(r.stdout || '') + String(r.stderr || '');
       A('★★ G4 坏版本下缺 --lost-note 也放行（= A1/A2 会红）',
-        r.status === 0 || !/--lost-note/.test(out), 'exit=' + r.status);
+        r.status === 0 && readLedger().cards[STUDENT + '|M0001'].lost === true,
+        'exit=' + r.status + ' out=' + out.slice(0, 160).replace(/\n/g, ' | '));
       const led = readLedger();
       delete led.cards[STUDENT + '|M0001'].lost;
       fs.writeFileSync(path.join(LIB, '_原卷台账.json'), JSON.stringify(led, null, 1), 'utf8');
@@ -221,6 +229,10 @@ try {
 } catch (e) {
   A('用例自身没崩', false, e && e.stack || e);
 } finally {
+  A('全过程共享工具源码逐字节不变且无变异文件', [...sourceBytes].every(([name, bytes]) =>
+    fs.readFileSync(path.join(SOURCE_TOOLS, name)).equals(bytes)) &&
+    !fs.existsSync(path.join(SOURCE_TOOLS, '.tmp-broken-lost-tool.mjs')) &&
+    !fs.existsSync(path.join(SOURCE_TOOLS, '.tmp-broken-lost-tool2.mjs')));
   const resolved = path.resolve(TMP);
   if (path.dirname(resolved) !== path.resolve(os.tmpdir()) || !path.basename(resolved).startsWith('gn-lost-verify-')) {
     throw new Error('拒绝清理非本测试分配的临时目录');

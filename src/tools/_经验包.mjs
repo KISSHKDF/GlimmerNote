@@ -87,7 +87,7 @@ const short = (hex) => String(hex || '').slice(0, 12);
 /** 两处路径是否指同一份东西（大小写不敏感；尽量用 realpath 比，拿不到就退回字符串比）。 */
 function samePath(a, b) {
   const norm = (p) => {
-    try { return fs.realpathSync(p).toLowerCase(); } catch { return path.normalize(p).toLowerCase(); }
+    try { return fs.realpathSync.native(p).toLowerCase(); } catch { return path.normalize(p).toLowerCase(); }
   };
   return norm(a) === norm(b);
 }
@@ -255,7 +255,7 @@ export function validatePack(dir, explicitRoot) {
     return finish();
   }
   let realPack;
-  try { realPack = fs.realpathSync(packDir); } catch (e) {
+  try { realPack = fs.realpathSync.native(packDir); } catch (e) {
     E('参数', '包目录', '无法解析真实路径：' + packDir + '（' + e.message + '）');
     return finish();
   }
@@ -599,7 +599,7 @@ function resolveInner(packDir, realPack, rawRel, what, E) {
 /** realpath 包含性：目标（若存在）真实路径必须仍在包根真实路径内。 */
 function realInside(packDir, realPack, abs, what, E) {
   let real;
-  try { real = fs.realpathSync(abs); } catch (e) {
+  try { real = fs.realpathSync.native(abs); } catch (e) {
     E('缺文件', what, '路径存在但真实路径解析失败：' + abs + '（' + e.message + '）');
     return false;
   }
@@ -673,7 +673,7 @@ function findPackDirs(root) {
   const walk = (dir, depth, isRoot) => {
     if (depth > WALK_MAX_DEPTH) return;
     let real;
-    try { real = fs.realpathSync(dir).toLowerCase(); } catch { return; }
+    try { real = fs.realpathSync.native(dir).toLowerCase(); } catch { return; }
     if (seen.has(real)) return;                       // 环 / 重复（junction 指回祖先等）
     seen.add(real);
     let ents;
@@ -975,6 +975,6 @@ function main() {
 
 /* 仅在被直接执行时跑 CLI；import 时不产生副作用（`_配方.mjs` 会 import 本模块）。 */
 const SELF = fileURLToPath(import.meta.url);
-if (process.argv[1] && (() => { try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(SELF); } catch { return false; } })()) {
+if (process.argv[1] && (() => { try { return fs.realpathSync.native(process.argv[1]) === fs.realpathSync.native(SELF); } catch { return false; } })()) {
   process.exit(main());
 }

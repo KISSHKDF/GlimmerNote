@@ -35,7 +35,7 @@ function A(name, ok, detail) {
 }
 const read = f => fs.readFileSync(path.join(ROOT, 'src', 'app', 'js', f), 'utf8');
 
-function loadModel(state) {
+function loadModel(state, modelSource) {
   const CTB = {};
   const ctx = {
     CTB, console, Date, Math, JSON, RegExp, String, Array, Object, Number, isNaN, parseInt, parseFloat,
@@ -48,7 +48,8 @@ function loadModel(state) {
   ctx.document = { addEventListener() { }, removeEventListener() { }, documentElement: {}, body: {}, createElement: () => ({ style: {}, addEventListener() { } }) };
   ctx.navigator = { userAgent: 'node' };
   vm.createContext(ctx);
-  for (const f of ['util.js', 'host.js', 'model.js']) vm.runInContext(read(f), ctx, { filename: f });
+  for (const f of ['util.js', 'host.js']) vm.runInContext(read(f), ctx, { filename: f });
+  vm.runInContext(modelSource || read('model.js'), ctx, { filename: 'model.js' });
   const M = CTB.model;
   if (state) M.applyState(state);
   return M;
@@ -118,6 +119,67 @@ const STATE = {
     A('★ 两者都没有 ⇒ ELO_INIT（不返回 NaN/undefined）', nodata.abilityOf('数学') === 1500, nodata.abilityOf('数学'));
   }
 
+  console.log('\n== ③b 全部学生范围：缺目标学科者不能串入其他学科能力 ==');
+  {
+    const mixed = {
+      data: [
+        { name: '学生A', ability: 1600, abilities: { 数学: 1800 }, subjects: [{ name: '数学', items: [mkCard('M1001', 1800)] }] },
+        { name: '学生B', ability: 1000, abilities: { 英语: 1000 }, subjects: [{ name: '英语', items: [mkCard('E1001', 1000)] }] },
+      ],
+      admit: { '学生A|M1001': { ok: true }, '学生B|E1001': { ok: true } },
+      blindFresh: {}, figState: {},
+    };
+    const all = loadModel(mixed);
+    all.student('全部');
+    A('★ 全部范围数学均值排除没有数学数据的学生', all.abilityOf('数学') === 1800, all.abilityOf('数学'));
+    const predicted = all.expectedOf({ kid: '学生A', subject: '数学', card: { id: 'M1001', elo: 1800 } });
+    A('★ 按该科能力预测不受仅有英语记录的学生影响', Math.abs(predicted - 0.5) < 1e-12, predicted.toFixed(6));
+
+    const fallback = {
+      data: [
+        { name: '学生A', ability: 1600, abilities: { 数学: 1800 }, subjects: [{ name: '数学', items: [mkCard('M1001', 1800)] }] },
+        { name: '学生B', ability: 1000, subjects: [{ name: '数学', items: [mkCard('M1002', 1000)] }] },
+      ],
+      admit: { '学生A|M1001': { ok: true }, '学生B|M1002': { ok: true } },
+      blindFresh: {}, figState: {},
+    };
+    const allWithFallback = loadModel(fallback);
+    allWithFallback.student('全部');
+    A('该科存在但缺按科学科估计时仍回退到学生级 ability', allWithFallback.abilityOf('数学') === 1400, allWithFallback.abilityOf('数学'));
+
+    const source = read('model.js');
+    const old = source.replace(
+      /    const all = !studentName && M\.isAll\(\);\n    \/\* 全部范围不能[\s\S]*?\n    \}\);/,
+      '    const pick = kids.filter(k => M.isAll() || k.name === M.student());');
+    A('阴性自证：旧版未筛目标学科的实现能被构造出来', old !== source);
+    if (old !== source) {
+      const bad = loadModel(mixed, old);
+      bad.student('全部');
+      A('阴性自证：旧实现把只有英语记录者混进数学均值（1800 → 1400）', bad.abilityOf('数学') === 1400, bad.abilityOf('数学'));
+      const wrongPrediction = bad.abilityOf('数学');
+      A('阴性自证：污染后的范围均值低于有数学数据者的1800', wrongPrediction < 1800, wrongPrediction);
+    }
+
+    const two = loadModel(fallback); two.student('全部');
+    const strong = { kid: '学生A', subject: '数学', card: mkCard('M1001', 1600) };
+    const weak = { kid: '学生B', subject: '数学', card: mkCard('M1002', 1600) };
+    const pStrong = two.expectedOf(strong), pWeak = two.expectedOf(weak);
+    A('全部范围同一道难度按各自学科能力预测，不用混合均值', pStrong > 0.75 && pWeak < 0.04);
+    const mixedPaper = two.paperPredict([strong, weak]);
+    A('混合学生卷是逐题概率之和', Math.abs(mixedPaper.expected - pStrong - pWeak) < 1e-12);
+    two.student('学生B');
+    A('切顶栏学生不改变已有题所属学生的预测', Math.abs(two.expectedOf(strong) - pStrong) < 1e-12);
+    A('显式未知学生不借当前学生能力，回退中性先验', two.abilityOf('数学', '不存在') === 1500);
+    two.student('全部');
+    A('全部范围缺归属回退中性1500，不猜混合均值', Math.abs(two.expectedOf({ subject: '数学', card: mkCard('X', 1500) }) - 0.5) < 1e-12);
+    const oldMean = source.replace(
+      "const ab = kid ? M.abilityOf(subject, kid) : (M.isAll() ? M.ELO_INIT : M.abilityOf(subject));",
+      'const ab = M.abilityOf(subject);');
+    A('阴性：均值旧逻辑可构造', oldMean !== source);
+    const oldPredict = loadModel(fallback, oldMean); oldPredict.student('全部');
+    A('阴性：均值旧逻辑抹掉不同学生的差异', Math.abs(oldPredict.expectedOf(strong) - oldPredict.expectedOf(weak)) < 1e-12);
+  }
+
   console.log('\n== ④ 按水平选题的规则 ==');
   const pool = M.reviewPool(M.cardsOf()).cards;
   A('④ 候选池非空（判据不是空转）', pool.length === 8, 'pool=' + pool.length);
@@ -144,10 +206,44 @@ const STATE = {
       '池内窗口题 ' + allInWin.map(x => x.card.id).join(',') + ' ｜ 选中 ' + pickedInWin.map(x => x.card.id).join(','));
   }
   {
+    /* 独立科目分布反例：数学有 3 道窗口内题，英语只有一道窗口外题。
+       窗口内仍有名额时不能为了轮转把英语远难题挤进来。 */
+    const state = {
+      data: [{ name: '学生A', ability: 1500, abilities: { 数学: 1500, 英语: 1500 }, subjects: [
+        { name: '数学', items: [mkCard('M1', 1400), mkCard('M2', 1420), mkCard('M3', 1440)] },
+        { name: '英语', items: [mkCard('E1', 2100)] },
+      ] }], admit: {}, blindFresh: {}, figState: {},
+    };
+    const candidates = [
+      { kid: '学生A', subject: '数学', card: mkCard('M1', 1400) },
+      { kid: '学生A', subject: '数学', card: mkCard('M2', 1420) },
+      { kid: '学生A', subject: '数学', card: mkCard('M3', 1440) },
+      { kid: '学生A', subject: '英语', card: mkCard('E1', 2100) },
+    ];
+    const local = loadModel(state);
+    const chosen = local.pickByAbility(candidates, 2);
+    A('★ 数学窗口题多于配额时，学科轮转不得让窗口外英语题挤占名额',
+      chosen.length === 2 && chosen.every(x => x.subject === '数学') && chosen.every(x => {
+        const p = local.expectedOf(x); return p >= local.ABLE_LO && p <= local.ABLE_HI;
+      }), chosen.map(x => x.card.id).join(','));
+
+    const modelSrc = read('model.js');
+    const oldLayering = '    takeBalanced(rows.filter(r => r.inWin), want, out);\n    if (out.length < want) takeBalanced(rows.filter(r => !r.inWin), want, out);';
+    const mutant = modelSrc.replace(oldLayering, '    takeBalanced(rows, want, out);');
+    A('窗口优先阴性自证：真实移除分层选择实现可以构造', mutant !== modelSrc);
+    if (mutant !== modelSrc) {
+      const bad = loadModel(state, mutant);
+      const badChosen = bad.pickByAbility(candidates, 2);
+      A('阴性自证：窗口内外混层后英语窗口外题再次挤占配额',
+        badChosen.some(x => x.subject === '英语') && badChosen.length === 2, badChosen.map(x => x.card.id).join(','));
+    }
+  }
+  {
     const a = M.pickByAbility(pool, 5), b = M.pickByAbility(pool, 5);
     A('★ 确定性：同输入两次结果全等', JSON.stringify(a.map(x => x.card.id)) === JSON.stringify(b.map(x => x.card.id)), '');
     A('④ n 超过候选数 ⇒ 返回全部（不重复）', M.pickByAbility(pool, 99).length === pool.length, '');
     A('④ n=0 / 负数 ⇒ 空数组', M.pickByAbility(pool, 0).length === 0 && M.pickByAbility(pool, -3).length === 0, '');
+    A('④ 小数配额向下取整，不超过n', M.pickByAbility(pool, 1.1).length === 1, '');
     A('④ 空候选 ⇒ 空数组（不抛）', M.pickByAbility([], 5).length === 0 && M.pickByAbility(null, 5).length === 0, '');
   }
   {
@@ -179,17 +275,13 @@ const STATE = {
     A('★ 工具侧真的产出 abilityBySubject（派生字段）', /index\.abilityBySubject\[sj\]/.test(fs.readFileSync(path.join(ROOT, 'src', 'tools', '_难度.mjs'), 'utf8')), '');
   }
 
-  console.log('\n== ⑥ 阴性自证：把窗口换成"只挑最远的"必须让④的窗口判据变红 ==');
+  console.log('\n== ⑥ 阴性自证：掏空窗口优先必须让④的窗口判据变红 ==');
   {
-    /* 变异：窗口判据恒为 false（模拟"窗口逻辑被掏空"），此时"多数落在窗口内"必红 */
-    const mutated = M.pickByAbility.toString();      // 只作锚点存在性证明
-    A('⑥ 锚点：pickByAbility 里确实有窗口判据', /inWin/.test(mutated), '');
-    const pool2 = pool.slice();
-    /* 直接构造一个"窗口被掏空"的等价选择：lo/hi 传成全区间外，验证判据对这些题确实不成立 */
-    const weird = M.pickByAbility(pool2, 4, { lo: 0.999, hi: 1.0 });
-    const inWinWeird = weird.filter(x => { const p = M.expectedOf(x); return p >= 0.999 && p <= 1.0; });
-    A('★ 窗口收窄到 0.999–1.0 后，落在窗内的题数应显著变少（判据有牙齿）',
-      inWinWeird.length < 3, inWinWeird.length + '/4 落在窗内');
+    /* 上一版只把 lo/hi 改成异常值，测试的是参数，不是生产窗口优先分支。
+       上面的真实变异直接掏掉窗口内/外分层并证明跨学科负例恢复。 */
+    const current = read('model.js');
+    A('⑥ 判据锚点仍直接检查生产源码窗口分层',
+      /rows\.filter\(r => r\.inWin\)/.test(current) && /rows\.filter\(r => !r\.inWin\)/.test(current));
   }
 
   console.log('\n──────────────────────────────');

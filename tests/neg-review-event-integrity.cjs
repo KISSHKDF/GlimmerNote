@@ -32,6 +32,27 @@ function replaceOnce(text, before, after) {
   if (text.split(before).length !== 2) throw new Error('阴性变异锚点不唯一：' + before);
   return text.replace(before, after);
 }
+const durableGuard = `    /* 恢复副本必须可读回；U.lsSet 的通用容错不能使首次写入在无恢复凭据时继续。 */
+    let durable;
+    try { durable = JSON.parse(localStorage.getItem(M.SESSION_KEY)); } catch (_) { }
+    if (!durable || durable.cram !== true || durable.practiceId !== s.practiceId ||
+      JSON.stringify(durable.cramRequests) !== JSON.stringify(s.cramRequests)) {
+      throw new Error('突击保存已中止：本机草稿未能可靠保存，请检查浏览器存储空间后重试。本次未发送新的提交请求。');
+    }
+`;
+async function storageProbe(kind, code = source) {
+  const e = boot(new Map(), code), calls = [];
+  e.M.student('学生甲'); e.M.startSession(e.M.cardsOf().slice(0, 1), { cram: true }); e.M.sessionGrade('对');
+  const old = e.store.get(e.M.SESSION_KEY), storage = e.ctx.localStorage;
+  const get = storage.getItem, set = storage.setItem;
+  if (kind === 'set-throw') storage.setItem = () => { throw new Error('QuotaExceededError'); };
+  if (kind === 'set-noop') storage.setItem = () => {};
+  if (kind === 'get-throw') storage.getItem = () => { throw new Error('SecurityError'); };
+  e.ctx.CTB.host.mark = async (action, payload) => { calls.push({ action, payload }); return { code: 0, out: 'C20261211-03' }; };
+  let error = ''; try { await e.M.endSession(); } catch (err) { error = err.message; }
+  storage.getItem = get; storage.setItem = set;
+  return { e, calls, old, error };
+}
 async function skipProbe(code) {
   const e = boot(new Map(), code), calls = [];
   e.M.student('学生甲'); e.M.startSession(e.M.cardsOf().slice(0, 2));
@@ -96,6 +117,93 @@ async function skipProbe(code) {
     A('部分批改失败后只保留未完成判分', failed && e.M.sessionPendingCount() === 1 && e.M.session.committed['学生甲|数学'].list[0].id === 'M0002');
     await e.M.endSession();
     A('重试不重复组卷或重复已成功的判分', calls.filter(x => x.act === '组卷').length === 1 && calls.filter(x => x.act === '批改' && x.data.results === 'M0001=对').length === 1 && e.M.session === null);
+  }
+  {
+    const e = boot(), calls = []; e.M.student('学生甲');
+    e.M.startSession(e.M.cardsOf().slice(0, 2), { cram: true });
+    const originalId = e.M.session.practiceId;
+    e.M.sessionGrade('错'); e.M.sessionGrade('对');
+    const restored = boot(e.store); restored.M.student('学生乙'); restored.M.restoreSession();
+    A('突击草稿恢复保留身份、会话ID与跨学生判定', restored.M.session.cram === true && restored.M.session.practiceId === originalId && restored.M.sessionPendingCount() === 2);
+    let failure = true;
+    restored.ctx.CTB.host.mark = async (act, data) => {
+      calls.push({ act, data });
+      if (failure) { failure = false; return { code: 1, err: '合成写入失败' }; }
+      return { code: 0, out: '已记录 C20261211-01' };
+    };
+    let rejected = false; try { await restored.M.endSession(); } catch { rejected = true; }
+    A('突击写入失败保留两条判定与草稿', rejected && restored.M.sessionPendingCount() === 2 && restored.store.has('ctb2.session'));
+    const out = await restored.M.endSession();
+    A('突击重试仅发突击动作且会话键稳定，不发正式组卷或批改', calls.length === 2 && calls.every(c => c.act === '突击') && calls[0].data.session === calls[1].data.session);
+    A('突击沿用原题所属学生并在成功后清理草稿', calls[1].data.student === '学生甲' && out[0].startsWith('C20261211-01') && restored.M.session === null && !restored.store.has('ctb2.session'));
+    const noCramSave = replaceOnce(source, '      cram: s.cram === true,', '');
+    const n = boot(new Map(), noCramSave); n.M.startSession(n.M.cardsOf().slice(0, 1), { cram: true });
+    const r = boot(n.store, noCramSave); r.M.restoreSession();
+    A('阴性：漏存突击身份会退化为正式复习，恢复判据能检出', r.M.session.cram !== true);
+  }
+  {
+    const e = boot(), calls = []; e.M.student('全部');
+    e.M.startSession([e.M.cards[0], e.M.cards[3]], { cram: true });
+    e.M.sessionGrade('对'); e.M.sessionGrade('错');
+    let second = true;
+    e.ctx.CTB.host.mark = async (act, data) => {
+      calls.push({ act, data });
+      if (data.student === '学生乙' && second) { second = false; return { code: 1, err: '第二组失败' }; }
+      return { code: 0, out: 'C20261211-02' };
+    };
+    try { await e.M.endSession(); } catch { }
+    A('突击部分成功只留下失败学生的判定', e.M.sessionPendingCount() === 1 && Object.values(e.M.session.results)[0].kid === '学生乙');
+    await e.M.endSession();
+    A('突击第二组重试不重发已成功学生', calls.filter(x => x.data.student === '学生甲').length === 1 && calls.filter(x => x.data.student === '学生乙').length === 2);
+  }
+  {
+    const { pathToFileURL } = require('url');
+    const C = await import(pathToFileURL(path.join(ROOT, 'src/tools/_突击练习.mjs')).href);
+    const e = boot(); e.M.student('学生甲'); e.M.startSession(e.M.cardsOf().slice(0, 2), { cram: true });
+    e.M.sessionGrade('对'); e.M.sessionGrade('错');
+    let log = { version: 1, events: [] }, lost = true; const calls = [];
+    const host = async (action, p) => {
+      calls.push(JSON.stringify(p));
+      const planned = C.planCramRecord(log, { student: p.student, subject: p.subject, sessionId: p.session,
+        date: p.date, results: C.parseCramResults(p.results), by: p.by, note: p.note }, '2026-12-11T01:02:03.000Z');
+      log = planned.log;
+      if (lost) { lost = false; return { code: 0, out: '' }; }
+      return { code: 0, out: planned.paperId };
+    };
+    e.ctx.CTB.host.mark = host;
+    let uncertain = false; try { await e.M.endSession(); } catch { uncertain = true; }
+    const snapshot = e.store.get('ctb2.session');
+    A('已提交丢回执仍保留首次发送的完整请求', uncertain && log.events.length === 1 && Object.keys(JSON.parse(snapshot).cramRequests).length === 1);
+    for (const removeAll of [false, true]) {
+      e.store.set('ctb2.session', snapshot);
+      const recovered = boot(e.store);
+      recovered.state.data[0].subjects[0].items = removeAll ? [] : recovered.state.data[0].subjects[0].items.filter(c => c.id !== 'M0001');
+      recovered.M.applyState(recovered.state); const r = recovered.M.restoreSession();
+      recovered.ctx.CTB.util.today = () => '2026-12-12'; recovered.ctx.CTB.host.mark = host;
+      const written = await recovered.M.endSession();
+      A('丢回执后' + (removeAll ? '所有已发送卡消失' : '一张已发送卡消失') + '仍按原输入结清唯一记录', r.restored && r.dropped === (removeAll ? 2 : 1) && written.length === 1 && log.events.length === 1 && recovered.M.session === null && calls[calls.length - 1] === calls[0]);
+    }
+    const noFreezeSave = replaceOnce(replaceOnce(source, durableGuard, ''), '      cramRequests: s.cramRequests || {},', '');
+    const saved = JSON.parse(snapshot); delete saved.cramRequests; e.store.set('ctb2.session', JSON.stringify(saved));
+    const old = boot(e.store, noFreezeSave); old.state.data[0].subjects[0].items.shift(); old.M.applyState(old.state); old.M.restoreSession(); old.ctx.CTB.host.mark = host;
+    let conflict = false; try { await old.M.endSession(); } catch (error) { conflict = /输入冲突/.test(error.message); }
+    A('阴性：漏存首次请求后删卡恢复再次触发同会话输入冲突', conflict && log.events.length === 1);
+  }
+  {
+    const noDurableGuard = replaceOnce(source, durableGuard, '');
+    for (const kind of ['set-throw', 'set-noop', 'get-throw']) {
+      const p = await storageProbe(kind);
+      A('突击草稿' + kind + '在首次host提交前响亮拒绝', /草稿未能可靠保存/.test(p.error) && p.calls.length === 0);
+      const saved = JSON.parse(p.e.store.get(p.e.M.SESSION_KEY));
+      A('存储异常' + kind + '保留内存判定及有效草稿', p.e.M.sessionPendingCount() === 1 && (kind === 'get-throw' ? Object.keys(saved.cramRequests).length === 1 : p.e.store.get(p.e.M.SESSION_KEY) === p.old));
+      const frozen = JSON.stringify(Object.values(p.e.M.session.cramRequests)[0].payload);
+      await p.e.M.endSession();
+      A('存储恢复' + kind + '沿用冻结输入完成一次提交', p.calls.length === 1 && JSON.stringify(p.calls[0].payload) === frozen && p.e.M.session === null && !p.e.store.has(p.e.M.SESSION_KEY));
+      const n = await storageProbe(kind, noDurableGuard);
+      A('阴性：删掉读回保护后' + kind + '仍会直接提交', n.calls.length === 1 && !n.error);
+    }
+    const normal = await storageProbe('normal');
+    A('正常可读回草稿只提交一次并清理会话', normal.calls.length === 1 && !normal.error && normal.e.M.session === null && !normal.e.store.has(normal.e.M.SESSION_KEY));
   }
   {
     const noSkipGuard = replaceOnce(source, "      if (ev.kind === 'skip' || !ev.id || !ev.kid || !ev.subject || !['对', '半对', '错'].includes(ev.res)) continue;", '');

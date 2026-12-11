@@ -14,8 +14,8 @@ const crypto = require('crypto');
 
 const SOURCE = path.resolve(__dirname, '..', 'src', 'tools', '_体检.mjs');
 const body = fs.readFileSync(SOURCE, 'utf8').replace(/^import .*$/gm, '');
-const tmpParent = fs.realpathSync(os.tmpdir());
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(tmpParent, 'gn-hc-summary-')));
+const tmpParent = fs.realpathSync.native(os.tmpdir());
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(tmpParent, 'gn-hc-summary-')));
 const lib = path.join(tmp, 'lib');
 const tools = path.join(tmp, 'app', 'tools');
 fs.mkdirSync(path.join(lib, '学生A'), { recursive: true });
@@ -142,7 +142,7 @@ try {
   A('全部体检执行保持合成库字节不变', snapshot() === before);
 } finally {
   /* 删除前核实它仍是本用例在系统临时目录亲自分配的绝对路径。 */
-  if (path.dirname(tmp) !== tmpParent || !path.basename(tmp).startsWith('gn-hc-summary-') || fs.realpathSync(tmp) !== tmp) {
+  if (path.dirname(tmp) !== tmpParent || !path.basename(tmp).startsWith('gn-hc-summary-') || fs.realpathSync.native(tmp) !== tmp) {
     throw new Error('拒绝清理非本用例临时目录');
   }
   fs.rmSync(tmp, { recursive: true, force: true });

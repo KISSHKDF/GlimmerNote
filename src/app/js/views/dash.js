@@ -62,7 +62,7 @@
         (exam.phase === 'final' ? '📅 ' : exam.phase === 'catchup' ? '📅 ' : exam.phase === 'normal' ? '📅 ' : '⚠ ') +
         U.esc(exam.text) +
         ((exam.phase === 'final' || exam.phase === 'catchup' || exam.phase === 'normal')
-          ? ' <button class="btn xs" data-a="examGo">进入考前冲刺</button>' : '') + '</div>' : '') +
+          ? ' <button class="btn xs" data-a="examGo">进入考前突击</button>' : '') + '</div>' : '') +
       '<div class="today-actions">' +
       (!M.students().length ? '<button class="btn primary" data-a="newStu">＋ 新建学生</button>' :
         !cards.length ? '<button class="btn primary" data-a="ingest">📥 录入第一道题</button>' :

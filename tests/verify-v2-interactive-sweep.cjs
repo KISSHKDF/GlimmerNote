@@ -237,6 +237,10 @@ window.__SWCLEAN = function () {
   try { if (!document.getElementById('drawerWrap').hidden) CTB.shell.closeDrawer(); } catch (e) { }
   try { if (!document.getElementById('lightbox').hidden) CTB.shell.closeLightbox(); } catch (e) { }
   try { if (!document.getElementById('paletteWrap').hidden) CTB.shell.closePalette(); } catch (e) { }
+  /* 交互穷举会点到复习页的「突击记录」按钮；该按钮进入一个模块内
+     的 historyMode，单靠重新 route('review') 不会回到 setup。先走真实
+     的返回按钮，确保后续深路径从配置屏开始。 */
+  try { var back = document.getElementById('cramBack'); if (back) back.click(); } catch (e) { }
   try { CTB.model.session = null; } catch (e) { }
   return 1;
 };
@@ -252,7 +256,15 @@ window.__SWSTUB = { calls: [], n: 0, dl: 0, confirms: 0, prints: 0 };
   var clone = function () { try { return JSON.parse(JSON.stringify(CTB.model.state)); } catch (e) { return null; } };
   /* 唯一写通道（组卷/批改/撤批/归档/状态）→ 返回合法形状，并给出可解析的批次号，
      让上层走完它的完整分支（比单纯 null 覆盖更多行，同时零写盘）。 */
-  CTB.host.mark = function (action, flags) { rec('mark', action); return Promise.resolve({ code: 0, out: 'SWEEP-STUB ' + (action || '') + ' P20261011-01 已生成（打桩，未写盘）' }); };
+  CTB.host.mark = function (action, flags) {
+    rec('mark', action);
+    /* 复习页的「突击记录与撤销」按钮也会被穷举点到；它要求 H.mark 返回
+       可解析的历史包，而不是普通写操作的文本回执。否则页面会留在历史
+       子界面，后续复习三屏无法进入，导致断言数量随页面状态偶然下降。 */
+    if (action === '突击记录') return Promise.resolve({ code: 0, out: JSON.stringify({ ok: true, batches: [] }) });
+    if (action === '撤突击') return Promise.resolve({ code: 0, out: JSON.stringify({ ok: true, batches: [] }) });
+    return Promise.resolve({ code: 0, out: 'SWEEP-STUB ' + (action || '') + ' P20261011-01 已生成（打桩，未写盘）' });
+  };
   CTB.host.regen = function () { rec('regen'); return Promise.resolve(clone()); };
   CTB.host.pendingResolve = function (rs) {
     rec('pendingResolve', (rs || []).length);
@@ -482,8 +494,10 @@ window.__SWSTUB = { calls: [], n: 0, dl: 0, confirms: 0, prints: 0 };
   /* 预置片段（overlay / 深路径场景：每次迭代都要先把被点掉的屏重新搭起来）。
      ⚠ 一律以 `window.__SWCLEAN()` 起手：先把上一轮点开又被点掉的浮层收干净，
      否则浮层会一层层叠着留下来（`.click()` 是程序化点击，被遮住也照样命中，反而掩盖问题）。 */
-  const PRE_CARD_DRAWER = `(async function(){window.__SWCLEAN();CTB.shell.route('bank');await new Promise(function(r){setTimeout(r,60)});var rb=document.getElementById('bkReset');if(rb)rb.click();var rows=[].slice.call(document.querySelectorAll('#view .lrow'));if(rows.length)rows[0].click();await new Promise(function(r){setTimeout(r,120)});return 1})()`;
-  const PRE_LIGHTBOX = `(async function(){window.__SWCLEAN();CTB.shell.route('bank');await new Promise(function(r){setTimeout(r,60)});var rb=document.getElementById('bkReset');if(rb)rb.click();var rows=[].slice.call(document.querySelectorAll('#view .lrow'));if(rows.length)rows[0].click();await new Promise(function(r){setTimeout(r,180)});var d=document.getElementById('drawer');var z=d&&d.querySelector('[data-open]');if(z)z.click();else{var b=d&&d.querySelector('#dvImg');if(b)b.click();}await new Promise(function(r){setTimeout(r,300)});return 1})()`;
+  /* 明确选带图的行，不能用当前排序第一行（它可能是合法的无图卡），
+     否则灯箱键盘断言会因 localStorage 中的排序/范围而被偶然跳过。 */
+  const PRE_CARD_DRAWER = `(async function(){window.__SWCLEAN();CTB.shell.route('bank');await new Promise(function(r){setTimeout(r,60)});var rb=document.getElementById('bkReset');if(rb)rb.click();var rows=[].slice.call(document.querySelectorAll('#view .lrow'));var row=rows.find(function(e){return !!e.querySelector('img.thumb')});if(!row)throw new Error('抽屉扫描缺少带图的合成题卡');row.click();await new Promise(function(r){setTimeout(r,120)});return 1})()`;
+  const PRE_LIGHTBOX = `(async function(){window.__SWCLEAN();CTB.shell.route('bank');await new Promise(function(r){setTimeout(r,60)});var rb=document.getElementById('bkReset');if(rb)rb.click();var rows=[].slice.call(document.querySelectorAll('#view .lrow'));var row=rows.find(function(e){return !!e.querySelector('img.thumb')});if(!row)throw new Error('灯箱扫描缺少带图的合成题卡');row.click();await new Promise(function(r){setTimeout(r,180)});var d=document.getElementById('drawer');var z=d&&d.querySelector('[data-open]');if(z)z.click();else{var b=d&&d.querySelector('#dvImg');if(b)b.click();}await new Promise(function(r){setTimeout(r,300)});return 1})()`;
   const PRE_PEND_LB = `(async function(){window.__SWCLEAN();CTB.shell.route('pending');await new Promise(function(r){setTimeout(r,180)});var z=document.querySelector('#view [data-zoom]');if(z)z.click();await new Promise(function(r){setTimeout(r,400)});return 1})()`;
   const PRE_PEND_ADD = `(async function(){window.__SWCLEAN();CTB.shell.route('pending');await new Promise(function(r){setTimeout(r,180)});var b=document.getElementById('pdAdd');if(b)b.click();await new Promise(function(r){setTimeout(r,280)});return 1})()`;
   const PRE_RV_CARD = `(async function(){window.__SWCLEAN();try{localStorage.setItem('ctb2.rvSj',JSON.stringify('全部'));localStorage.setItem('ctb2.rvSrc',JSON.stringify('due'));localStorage.setItem('ctb2.rvCap',JSON.stringify(15));}catch(e){}CTB.shell.route('review');await new Promise(function(r){setTimeout(r,200)});/* 不点 #rvSrc（见 prepView 注释） */var j=[].slice.call(document.querySelectorAll('#view #rvSj .chip')).filter(function(e){return (e.textContent||'').trim()==='全部'})[0];if(j)j.click();var b=document.getElementById('rvStart');if(b)b.click();await new Promise(function(r){setTimeout(r,280)});return 1})()`;

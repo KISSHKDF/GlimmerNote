@@ -23,8 +23,8 @@ function between(text, start, end) {
 }
 
 async function runAll() {
-  const parent = fs.realpathSync(os.tmpdir());
-  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(parent, 'gn-extra-sections-')));
+  const parent = fs.realpathSync.native(os.tmpdir());
+  const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(parent, 'gn-extra-sections-')));
   const oldData = process.env.CTB_DATA;
   process.env.CTB_DATA = tmp;
   try {
@@ -125,7 +125,7 @@ async function runAll() {
     A('N8 人工段夹在工具段之间仍只保留人工段', pick(titled).join('\n\n') === '## 记忆口诀\n\n必须保留。');
   } finally {
     if (oldData === undefined) delete process.env.CTB_DATA; else process.env.CTB_DATA = oldData;
-    if (path.dirname(tmp) !== parent || !path.basename(tmp).startsWith('gn-extra-sections-') || fs.realpathSync(tmp) !== tmp) throw new Error('拒绝清理非本用例临时目录');
+    if (path.dirname(tmp) !== parent || !path.basename(tmp).startsWith('gn-extra-sections-') || fs.realpathSync.native(tmp) !== tmp) throw new Error('拒绝清理非本用例临时目录');
     fs.rmSync(tmp, { recursive: true, force: true });
   }
   console.log(`\nRESULT=${fails ? 'FAIL' : 'PASS'} 断言=${total} 失败=${fails}`);

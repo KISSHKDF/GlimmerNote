@@ -43,8 +43,8 @@ const A = (n, ok, d) => { total++; console.log(`${ok ? '[OK]  ' : '[FAIL]'} ${n}
 /* ---------- Node 侧实现（ESM，动态 import） ---------- */
 let K = null, G = null, LIB = null;
 (async () => {
-  const parent = fs.realpathSync(os.tmpdir());
-  LIB = fs.realpathSync(fs.mkdtempSync(path.join(parent, 'gn-fig-declared-')));
+  const parent = fs.realpathSync.native(os.tmpdir());
+  LIB = fs.realpathSync.native(fs.mkdtempSync(path.join(parent, 'gn-fig-declared-')));
   try {
     K = await import(pathToFileURL(path.join(ROOT, 'src', 'tools', '_小问.mjs')).href);
     G = await import(pathToFileURL(path.join(ROOT, 'src', 'tools', '_图声明.mjs')).href);
@@ -59,7 +59,7 @@ let K = null, G = null, LIB = null;
     fs.writeFileSync(path.join(LIB, '_配图台账.json'), JSON.stringify({ cards: { '学生甲|M9001': { need: true, kind: 'svg', note: '合成矢量图' } } }), 'utf8');
     runAll();
   } finally {
-    if (path.dirname(LIB) !== parent || !path.basename(LIB).startsWith('gn-fig-declared-') || fs.realpathSync(LIB) !== LIB) throw new Error('拒绝清理非本用例临时目录');
+    if (path.dirname(LIB) !== parent || !path.basename(LIB).startsWith('gn-fig-declared-') || fs.realpathSync.native(LIB) !== LIB) throw new Error('拒绝清理非本用例临时目录');
     fs.rmSync(LIB, { recursive: true, force: true });
   }
 })().catch(e => { console.error('✖ 合成图声明测试失败：', e.stack || e); process.exitCode = 1; });

@@ -103,8 +103,8 @@ function runAll() {
   A('N4 客观题不会被误伤（题干无题型词 ⇒ 恒放行）', judgeOpenSubjective(objective).blocked === false);
 
   console.log('\n── 临时合成库：真实 CLI 正反对照 ──');
-  const parent = fs.realpathSync(os.tmpdir());
-  const lib = fs.realpathSync(fs.mkdtempSync(path.join(parent, 'gn-open-subjective-')));
+  const parent = fs.realpathSync.native(os.tmpdir());
+  const lib = fs.realpathSync.native(fs.mkdtempSync(path.join(parent, 'gn-open-subjective-')));
   try {
     const index = path.join(lib, '学生甲', '_索引.json');
     const cards = [objective, withScore, withPoints, specificCause].map((c, i) => ({
@@ -153,7 +153,7 @@ function runAll() {
     A('R4 只补客观评分依据便恢复放行', repaired.code === 0 && repaired.report.blocked === 0 && repaired.report.checked === 5);
     A('R4a 补依据后的候选仍在报告中', repaired.report.reported.some(r => r.key === '学生甲|T-BLOCK'));
   } finally {
-    if (path.dirname(lib) !== parent || !path.basename(lib).startsWith('gn-open-subjective-') || fs.realpathSync(lib) !== lib) throw new Error('拒绝清理非本用例临时目录');
+    if (path.dirname(lib) !== parent || !path.basename(lib).startsWith('gn-open-subjective-') || fs.realpathSync.native(lib) !== lib) throw new Error('拒绝清理非本用例临时目录');
     fs.rmSync(lib, { recursive: true, force: true });
   }
 

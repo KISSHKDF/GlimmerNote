@@ -527,7 +527,7 @@ namespace CTBShell2
            现在：界面上直接裁决（两个方向 + 依据框），壳只做**透明转发**（语义与校验全在工具侧，
            与 MARK_ACTIONS 的既有纪律一致）。`--as` 只有两个取值：「官方答案」/「红字参考」
            （「老师定案」已于 2026-11-07 废除，工具侧响亮拒绝）。 */
-        static readonly HashSet<string> MARK_ACTIONS = new HashSet<string> { "组卷", "批改", "撤批", "归档", "撤归档", "状态", "异议裁决" };
+        static readonly HashSet<string> MARK_ACTIONS = new HashSet<string> { "组卷", "批改", "撤批", "归档", "撤归档", "状态", "异议裁决", "突击", "撤突击", "突击记录" };
         public string Mark(string payload)
         {
             string action0 = ExtractString(payload, "action");
@@ -541,6 +541,7 @@ namespace CTBShell2
                 if (!held) return "{\"ok\":true,\"code\":125,\"out\":\"\",\"err\":\"另一进程正在重建/刷盘，稍后再试\"}";
                 string action = action0;
                 var args = new List<string> { ToolPath("_标记复习.mjs"), action };
+                if (action == "突击记录") args.Add("--json");
                 AddFlag(args, payload, "student", "--student");
                 AddFlag(args, payload, "subject", "--subject");
                 AddFlag(args, payload, "ids", "--ids");
@@ -557,6 +558,7 @@ namespace CTBShell2
                 AddFlag(args, payload, "causeConfirmed", "--cause-confirmed");
                 /* ★ 2026-11-21（合并录入）：组卷随发的「同一次打印」组号，透明转发（与 causeConfirmed 同纪律）。 */
                 AddFlag(args, payload, "printGroup", "--print-group");
+                AddFlag(args, payload, "session", "--session");
                 AddFlag(args, payload, "reason", "--reason");
                 AddFlag(args, payload, "at", "--at");
                 AddFlag(args, payload, "to", "--to");

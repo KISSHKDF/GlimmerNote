@@ -167,13 +167,49 @@
      起因：复习流到期题落库被这道门禁拦死（全库实测 24/24 张到期题全被挡，可练到期题 = 0）。
      口径必须与工具逐字同判，否则界面标红、工具却放行（或反过来），两边会互相打脸。 */
   const REPEAT_DAYS = 7;
-  let _ledgerCache = null;
+  let _ledgerCache = null, _ledgerError = '';
   function ledgerBatches() { return _ledgerCache || []; }
+  function validLedgerDate(value) {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const [y, m, d] = value.split('-').map(Number);
+    const date = new Date(y, m - 1, d);
+    return date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d;
+  }
+  function parseLedgerText(text) {
+    if (typeof text !== 'string' || !text.trim()) throw new Error('台账文件为空');
+    let led;
+    try { led = JSON.parse(text); }
+    catch (e) { throw new Error('台账 JSON 解析失败：' + e.message); }
+    if (!led || typeof led !== 'object' || Array.isArray(led) || !Array.isArray(led.batches)) {
+      throw new Error('台账结构无效：缺少 batches 数组');
+    }
+    for (let i = 0; i < led.batches.length; i++) {
+      const b = led.batches[i];
+      if (!b || typeof b !== 'object' || Array.isArray(b)) {
+        throw new Error('台账结构无效：batches[' + i + '] 必须是对象');
+      }
+      if (typeof b.paperId !== 'string' || !b.paperId.trim() || b.paperId !== b.paperId.trim()) {
+        throw new Error('台账结构无效：batches[' + i + '] 的 paperId 缺失或含首尾空白');
+      }
+      if (typeof b.student !== 'string' || !b.student.trim() || b.student !== b.student.trim()) {
+        throw new Error('台账结构无效：batches[' + i + '] 的 student 缺失或含首尾空白');
+      }
+      if (!validLedgerDate(b.date)) {
+        throw new Error('台账结构无效：batches[' + i + '] 的 date 必须是有效 YYYY-MM-DD 日期');
+      }
+      if (!Array.isArray(b.items) || !b.items.length || !b.items.every(id =>
+        typeof id === 'string' && !!id.trim() && id === id.trim())) {
+        throw new Error('台账结构无效：batches[' + i + '] 的 items 必须是非空规范题号数组');
+      }
+    }
+    return led;
+  }
   function loadLedgerCache() {
     return H.readFile('_组卷台账.json').then(r => {
-      try { _ledgerCache = (JSON.parse((r && r.text) || '{}').batches) || []; } catch (_) { _ledgerCache = []; }
+      try { _ledgerCache = parseLedgerText(r && r.text).batches; _ledgerError = ''; }
+      catch (e) { _ledgerCache = null; _ledgerError = e.message; }
       return _ledgerCache;
-    }).catch(() => { _ledgerCache = []; return _ledgerCache; });
+    }).catch(e => { _ledgerCache = null; _ledgerError = '台账读取失败：' + String(e && e.message || e); return null; });
   }
   /* key(kid|id) → {paperId,date,status}：取最近一次印它的批次 */
   function recentPrinted() {
@@ -201,6 +237,11 @@
   function paintRepeat() {
     const box = U.$id('ppRepeat');
     if (!box) return;
+    if (_ledgerError) {
+      box.innerHTML = '<div class="pp-note" style="border-left:4px solid var(--bad)">⚠ <b>防重复组卷提示不可用</b>：' + U.esc(_ledgerError) +
+        '。保存时仍会由工具侧硬门禁重新检查；请先修复或恢复台账，避免依赖不完整的界面提示。</div>';
+      return;
+    }
     const rep = repeatOfBasket();
     if (!rep.length) { box.innerHTML = ''; return; }
     const m = recentPrinted();
@@ -300,7 +341,7 @@
         const tone = pr.pct >= 80 ? 'ok' : pr.pct >= 55 ? 'warn' : 'bad';
         const advice = pr.pct >= 90 ? '偏简单——下次可把「按水平自动选题」的题数调多，或挑更难的'
           : pr.pct < 40 ? '偏难——孩子可能做不出来；建议减少题数或改用按水平选题'
-            : '把握适中（研究上最有效的练习区是 55–90%）';
+            : '把握适中（本工具以 55–90% 作为选题目标窗口，尚未作本地效果校准）';
         return '<div class="pp-note" style="margin-bottom:14px;border-left:4px solid var(--' + tone + ')">' +
           '⚖ <b>难度预估</b>：按当前水平，这份 ' + pr.n + ' 题预计能做对约 <b class="num">' +
           Math.round(pr.expected) + '</b> 题（<b class="num">' + pr.pct + '%</b>）—— ' + advice + '</div>';
@@ -354,6 +395,11 @@
        这里只是**告知+给选择**，真正的硬门禁在工具侧 —— 它会 exit 2 拦下（需 --force 才放行）。
        为什么两道都要有：界面这道是让人当场知道，工具那道是保证任何入口（含命令行/别的界面）都逃不掉。 */
     await loadLedgerCache();
+    if (_ledgerError && !await S.confirm({
+      title: '⚠ 防重复组卷提醒不可用，仍要尝试保存吗？',
+      bodyText: '当前无法读取完整组卷台账，界面不能判断题目是否刚刚印过。继续不会绕过工具侧防重复硬门禁；工具仍会重新读取台账并拒绝危险重复。请尽快修复或恢复台账。\n\n原因：' + _ledgerError,
+      ok: '继续尝试', danger: true,
+    })) return;
     const repNow = repeatOfBasket(sheet.refs);
     if (repNow.length) {
       const rm = recentPrinted();
@@ -903,8 +949,8 @@
       raw = r && r.text;
     } catch (e) { put('<div class="empty small">读台账失败（文件读不到）：' + U.esc(e.message) + '</div>'); return; }
     let led;
-    try { led = JSON.parse(raw || '{}') || {}; }   /* F-32：空文件/null 不再把「解析失败」说成读失败 */
-    catch (e) { put('<div class="empty small">台账 JSON 解析失败：' + U.esc(e.message) + '</div>'); return; }
+    try { led = parseLedgerText(raw); }
+    catch (e) { put('<div class="empty small">台账不可用：' + U.esc(e.message) + '。请恢复或修复后重试。</div>'); return; }
     {
       /* ⚠ 2026-10-12（用户报障「顶栏选学生A却看着学生B的卷子」）：台账**按当前学生档过滤**。
          「全部」档下列全部并标出归属；具体孩子档只列他的批次。计数跟着过滤走，不报全库数。 */

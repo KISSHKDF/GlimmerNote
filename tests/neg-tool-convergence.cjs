@@ -84,7 +84,7 @@ console.log('\n══ T2 · 空真判据：有索引却 0 张卡 ⇒ 判红（�
   A('★ T2 _原卷台账 报红时写清归因（索引文件数 + 台账条数）',
     /空真/.test(led) && /扫到索引文件/.test(led) && /扫到 0 张卡/.test(led));
   /* 行为级：合成一个"有索引、0 张卡"的库，三道门禁都必须 exit≠0 且输出点名"空真" */
-  const tmp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'gn-conv-'));
+  const tmp = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'gn-conv-'));
   const lib = path.join(tmp, 'lib');
   fs.mkdirSync(path.join(lib, '学生甲'), { recursive: true });
   fs.writeFileSync(path.join(lib, '学生甲', '_索引.json'),
@@ -133,7 +133,7 @@ console.log('\n══ T3 · 子进程超时：全部有 timeout；超时杀整�
   A('★ T3 _服务端 的超时分支一律 killProcessTree（杀进程树），没有裸 p.kill()',
     killCalls >= 3 && bareKills === 0, 'killProcessTree=' + killCalls + ' 裸 p.kill=' + bareKills);
   /* ③ 行为级：永不退出的子进程必须被超时干掉，且**孙进程**不许继续跑 */
-  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'gn-conv-to-'));
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'gn-conv-to-'));
   const marker = path.join(dir, 'mark.txt');
   fs.writeFileSync(marker, '');
   const gcCode = 'const fs=require("fs");setInterval(()=>fs.appendFileSync(process.argv[1],"G"),100)';
@@ -272,7 +272,7 @@ console.log('\n══ T6 · 题库发现：两处消费方都不再各写一份 
     A('★ T6 ' + f + '：显式用 MAX_DEPTH_2（深度语义保持「最多 2 层」）', /MAX_DEPTH_2/.test(c));
   }
   /* 行为级：深度 2 与旧 findIndexes(base,2) 逐字对拍 */
-  const tmp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'gn-conv-lib-'));
+  const tmp = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'gn-conv-lib-'));
   const mk = rel => { const d = path.join(tmp, rel); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, '_索引.json'), '{"student":"x"}', 'utf8'); };
   mk('学生甲'); mk(path.join('学生甲', '数学')); mk(path.join('学生甲', '数学', 'M0001')); mk('学生乙');
   mk(path.join('学生乙', '假期作业'));

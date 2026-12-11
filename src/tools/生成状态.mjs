@@ -38,6 +38,7 @@ import { scanReviewQueue } from './_复核队列.mjs';
 /* ★ 2026-12-10（组卷难度按 ability 动态）：按学科能力的**只读预览**（零写盘）。
    老库（有 reviews/ability 但还没建 `eloState`）靠它现算；已建过的直接读索引里的派生字段。 */
 import { abilityBySubjectPreview } from './_难度.mjs';
+import { refreshFsrsShadow } from './_FSRS影子评估.mjs';
 
 const argv = process.argv.slice(2);
 /* ★ 2026-11-04（M1·实测）：参数解析改走**唯一实现** `_参数.mjs`。
@@ -76,23 +77,6 @@ log('[生成状态] 库根=' + ROOT);
    现在 `_题库发现.mjs` 新增了 `maxDepth` 参数（口径已用实测对拍校准，见该文件注释），
    这里传 `MAX_DEPTH_2` 显式保留原语义。 */
 
-/** 从某个起点递归找 `_索引.json`，最多 2 层（库根\学生、库根\学生\学科） */
-const indexFiles = libIndexFiles(ROOT, [], MAX_DEPTH_2).sort();
-if (!indexFiles.length) {
-  log('[生成状态] 库里没有 _索引.json');
-}
-
-/* ★ 2026-12-10：组卷台账**提前到第 2 节之前读一次**。
-   为什么要提前：按学科能力（`_难度.mjs::abilityBySubjectPreview`）要拿 legacy 历史评分当依据，
-   而 legacy 的主要来源就是组卷台账的 `results`。第 4 节那份解析照旧保留（它还要建 `papers` 给界面），
-   这里只是**同一份文件的一次额外只读解析**（真库实测 ~40ms，可接受）。
-   ⚠ 读失败一律给 `null`（和原图台账同一个处理：交给 dataHealth 报红，不让生成器挂死）。 */
-let PAPER_LEDGER = null;
-try {
-  const lf = path.join(ROOT, '_组卷台账.json');
-  if (fs.existsSync(lf)) PAPER_LEDGER = readJson(lf);
-} catch { PAPER_LEDGER = null; }
-
 /* ══════════════ 1.5) 取库写锁（★ 2026-10-31 codex A03，已实测复现）══════════════
  * 缺陷：生成器**从不取锁**。它与 CLI 写入并发时会出现"跨事务拼接的快照"：
  *   ① 生成器读旧 `_索引.json`（reviewCount=0）；
@@ -101,7 +85,7 @@ try {
  *   ⇒ 同一份状态包里"试卷已批改"与"卡片还没复习"并存（实测：snapshotReview=0 + paperStatus=graded）。
  * 影响：`_状态.json` 虽是派生缓存，却是**界面唯一读的东西** —— 用户会看到自相矛盾的报表，
  *   而且下次重建前一直是错的（不是"慢一拍"，是"两份真源各取一半"）。
- * 修法：在**第一次读真源之前**取库写锁，持有到进程退出（含异常/提前 exit 路径）。
+ * 修法：在**发现索引快照成员及第一次读真源之前**取库写锁，持有到进程退出（含异常/提前 exit 路径）。
  *   子进程（四个门禁通道）靠 `_安全写.mjs` 的 token 继承机制直接放行，不会自死锁。
  *   注意：`--out -`（只输出到 stdout）是纯读，不取锁，避免阻塞只读调用。
  *   ⚠ 释放必须挂 `exit` 钩子：本文件有多处 `process.exit()`，`finally` 对它是无效的。
@@ -111,6 +95,26 @@ if (OUT !== '-') {
   releaseLibLock = acquireLibLock(ROOT, { label: '生成状态' });
   process.on('exit', () => { try { if (releaseLibLock) releaseLibLock(); } catch (e) { } });
 }
+
+/* 索引发现本身也定义了这次状态快照包含哪些学生/学科。若在取锁前枚举目录，
+   写事务锁内新增索引后，本生成器虽能从准入通道读到新卡，却仍按旧文件列表拼 data，
+   会生成漏学生但门禁含该卡的不一致状态包。深度与排除规则沿用唯一实现。 */
+/** 从某个起点递归找 `_索引.json`，最多 2 层（库根\学生、库根\学生\学科） */
+const indexFiles = libIndexFiles(ROOT, [], MAX_DEPTH_2).sort();
+if (!indexFiles.length) log('[生成状态] 库里没有 _索引.json');
+
+/* ★ 2026-12-10：组卷台账**必须在取锁之后**读。
+   按学科能力（`_难度.mjs::abilityBySubjectPreview`）要拿 legacy 历史评分当依据，
+   而 legacy 的主要来源就是组卷台账的 `results`。此前这份预读位于 acquireLibLock
+   之前，生成器等待别的写事务时会先拿到旧台账，随后在锁内拿到新索引，形成混合快照。
+   第 4 节那份解析照旧保留（它还要建 `papers` 给界面）；这里只是**同一份文件的一次额外只读解析**。
+   `--out -` 是明确的无锁只读模式，因此该模式仍允许在无锁条件下读取。
+   ⚠ 读失败一律给 `null`（和原图台账同一个处理：交给 dataHealth 报红，不让生成器挂死）。 */
+let PAPER_LEDGER = null;
+try {
+  const lf = path.join(ROOT, '_组卷台账.json');
+  if (fs.existsSync(lf)) PAPER_LEDGER = readJson(lf);
+} catch { PAPER_LEDGER = null; }
 
 /* ══════════════ 2) 索引 → data[]（一个学生一项，一个学科一项） ══════════════ */
 
@@ -421,6 +425,21 @@ catch (e) {
   dataHealth.reviewQueue = '快录复核队列读取失败，请重试或检查任务记录';
 }
 
+/* 影子结果是独立派生缓存，正式源不变；普通重建已持库锁，stdout模式只算不写。
+   失败显式展示错误，不回退到旧文件冒充本次评估，也不影响复习准入。 */
+let fsrsShadow;
+try {
+  const now = new Date();
+  const day = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
+  const report = refreshFsrsShadow(ROOT, { today: day, write: OUT !== '-' });
+  fsrsShadow = { ok: true, schemaVersion: report.schemaVersion, algorithmVersion: report.algorithmVersion,
+    eventVersion: report.eventVersion, generatedOn: report.generatedOn, sourceFingerprint: report.sourceFingerprint,
+    source: report.source, summary: report.summary, metrics: report.metrics };
+} catch (e) {
+  fsrsShadow = { ok: false, error: String(e.message || e) };
+  log('[生成状态] FSRS影子评估失败（正式排程未改）：' + fsrsShadow.error);
+}
+
 const state = {
   version: 3,
   generatedAt: new Date().toISOString(),
@@ -432,6 +451,7 @@ const state = {
   dataHealth: dataHealth,
   admit: admitMap,
   reviewQueue,
+  fsrsShadow,
   _pendingSrc: {},
   _genBy: '生成状态.mjs',
 };

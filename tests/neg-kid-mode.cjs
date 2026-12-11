@@ -17,6 +17,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 const E = require('./_测试环境.cjs');
 
 let worst = 0, passed = 0;
@@ -58,8 +59,13 @@ console.log('\n══ ③ 做题屏的家长向信号都在 adm 覆盖内 ══
     ['「错因未经孩子口述确认」提示', /cause-warn adm"/],
   ];
   for (const [what, re] of cases) A(`  ${what}`, re.test(review), '');
+  const gradeCondition = review.match(/\((M\.session[^\n]+)\n\s*\? '<button class="btn ok gr-yes"/);
+  const hidesSchedule = (session, child, expression = gradeCondition && gradeCondition[1]) =>
+    !!expression && !!vm.runInNewContext(expression, { M: { session }, S: { kidMode: () => child } });
   A('★ 孩子模式下判分按钮不再承诺「下次≈N 天」（排程承诺是家长向信息）',
-    /S\.kidMode\(\)/.test(review) && /M\.session && M\.session\.quick \|\| S\.kidMode\(\)/.test(review), '');
+    hidesSchedule({ quick: false, cram: false }, true) && !hidesSchedule({ quick: false, cram: false }, false), '');
+  A('速测和突击均不展示下一建议日承诺', hidesSchedule({ quick: true }, false) && hidesSchedule({ cram: true }, false));
+  A('阴性：摘掉孩子模式条件会被同一行为判据抓住', gradeCondition && !hidesSchedule({}, true, gradeCondition[1].replace('S.kidMode()', 'false')));
   A('开关按钮存在并绑定了 toggleKidMode',
     /id="rvKid"/.test(review) && /kidBtn\.onclick\s*=\s*\(\)\s*=>\s*S\.toggleKidMode\(\)/.test(review), '');
   A('开关按钮绑定时**判空**（本文件老教训：$id 取不到就是 null）',

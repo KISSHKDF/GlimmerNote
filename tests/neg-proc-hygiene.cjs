@@ -207,7 +207,7 @@ const PREFIX_EXEMPT = new Set(['gn-not-registered-']);
     [...actual].every(p => /^[a-z][a-z0-9-]*-$/.test(p)), actual.size + ' 个前缀全部匹配字面量形状');
   // 真正的新未跟踪文件必须进入同一判据；探针只含源码文本，不执行其中的目录创建。
   const probePrefix = ['gn', 'proc', 'untracked', 'negative', ''].join('-');
-  const testsRoot = fs.realpathSync(path.join(REPO, 'tests'));
+  const testsRoot = fs.realpathSync.native(path.join(REPO, 'tests'));
   const probe = path.join(testsRoot, 'gn-proc-untracked-' + process.pid + '.cjs');
   if (path.dirname(probe) !== testsRoot || fs.existsSync(probe)) throw new Error('拒绝覆盖已有前缀探针');
   fs.writeFileSync(probe, ['fs.mkd', 'tempSync(path.join(os.tmpdir(), ', JSON.stringify(probePrefix), '));\n'].join(''), 'utf8');
@@ -216,7 +216,7 @@ const PREFIX_EXEMPT = new Set(['gn-not-registered-']);
     A('③iii 新未跟踪文件实际进入前缀检查（不依赖 git add）', withProbe.has(probePrefix));
     A('③iv 未登记新前缀使同一覆盖判据判红', missingPrefixes(withProbe).includes(probePrefix));
   } finally {
-    if (path.dirname(probe) !== testsRoot || fs.realpathSync(probe) !== probe) throw new Error('拒绝清理异常探针路径');
+    if (path.dirname(probe) !== testsRoot || fs.realpathSync.native(probe) !== probe) throw new Error('拒绝清理异常探针路径');
     fs.unlinkSync(probe);
   }
   A('③v 自建未跟踪探针已撤回，不留仓库过程件', !fs.existsSync(probe));

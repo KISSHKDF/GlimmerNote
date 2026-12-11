@@ -105,8 +105,8 @@ function refreshSynthetic(dir, migrate = false) {
  * 只在所有单元用例跑完后增强同一份临时库，绝不改仓库夹具或用户库。
  */
 function prepareDesktopLibrary(root) {
-  const dir = path.resolve(root), temp = fs.realpathSync(os.tmpdir());
-  if (!path.basename(dir).startsWith('gn-synthlib-') || fs.realpathSync(path.dirname(dir)) !== temp || fs.realpathSync(dir) !== dir) {
+  const dir = path.resolve(root), temp = fs.realpathSync.native(os.tmpdir());
+  if (!path.basename(dir).startsWith('gn-synthlib-') || fs.realpathSync.native(path.dirname(dir)) !== temp || fs.realpathSync.native(dir) !== dir) {
     throw new Error('桌面合成前置只允许当前临时目录下的物化库');
   }
   const manifestFile = path.join(dir, '_影像清单.json');

@@ -107,7 +107,7 @@ function canon(p) {
  *   · 允许"恰好等于 base"；
  *   · 小写比较（Windows 大小写不敏感）。
  * ⚠ 只用**字符串**判据，不 realpath：调用方要挡重解析点逃逸，得自己再比一次
- *   `fs.realpathSync` 之后的结果（经验包就是这么做的：两道判据互不替代）。
+  *   `fs.realpathSync.native` 之后的结果（Windows junction 必须走 native；两道判据互不替代）。
  */
 export function isInside(base, abs) {
   if (typeof base !== 'string' || !base.trim()) return false;
@@ -333,6 +333,6 @@ function main() {
 }
 
 // 仅在被直接执行时跑 CLI；import 时不产生副作用。
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
+if (process.argv[1] && fs.realpathSync.native(process.argv[1]) === fs.realpathSync.native(fileURLToPath(import.meta.url))) {
   main();
 }

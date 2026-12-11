@@ -21,7 +21,7 @@ const hash = x => crypto.createHash('sha256').update(x).digest('hex');
 const json = f => readJsonStrict(f, { shape: j => j && typeof j === 'object' && !Array.isArray(j), label: path.basename(f) });
 
 function inside(root, file) {
-  const rel = path.relative(fs.realpathSync(root), fs.realpathSync(file));
+  const rel = path.relative(fs.realpathSync.native(root), fs.realpathSync.native(file));
   if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) throw new Error('复核文件越出库根');
   return file;
 }

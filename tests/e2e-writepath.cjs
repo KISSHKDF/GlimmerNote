@@ -116,13 +116,13 @@ process.on('exit', code => {
   await send('Runtime.enable');
 
   const host = await ev('({mode:CTB.host.mode,root:CTB.host.dataRoot})');
-  const root = fs.realpathSync(E.LIB), temp = fs.realpathSync(os.tmpdir());
+  const root = fs.realpathSync.native(E.LIB), temp = fs.realpathSync.native(os.tmpdir());
   const manifestPath = path.join(root, '_影像清单.json');
   const manifest = fs.existsSync(manifestPath) ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')) : null;
-  must('写盘库是 TEMP 下物化的合成库', path.basename(root).startsWith('gn-synthlib-') && fs.realpathSync(path.dirname(root)) === temp &&
+  must('写盘库是 TEMP 下物化的合成库', path.basename(root).startsWith('gn-synthlib-') && fs.realpathSync.native(path.dirname(root)) === temp &&
     manifest && manifest.files && Object.keys(manifest.files).length > 0, root);
   must('真实桌面桥与测试进程指向同一合成库', host && host.mode === 'shell' && !!host.root &&
-    fs.realpathSync(host.root) === root && fs.realpathSync(process.env.CTB_DATA || E.LIB) === root, JSON.stringify(host));
+    fs.realpathSync.native(host.root) === root && fs.realpathSync.native(process.env.CTB_DATA || E.LIB) === root, JSON.stringify(host));
 
   console.log('--- [1] mark 状态（只读）---');
   const r1 = await ev(`CTB.host.mark('状态',{})`);
@@ -189,6 +189,29 @@ process.on('exit', code => {
   const ledgerPath = path.join(root, '_组卷台账.json');
   const ledgerBefore = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
   must('基线：组卷台账可读取且含 batches 数组', Array.isArray(ledgerBefore.batches), ledgerPath);
+
+  // 新的独立突击必须走真实桌面桥；主台账/索引都逐字节保持不变。
+  const indexBytes = new Map();
+  for (const rel of E.findIndexes(root)) { const file = path.join(root, rel); indexBytes.set(file, fs.readFileSync(file)); }
+  const ledgerBytes = fs.readFileSync(ledgerPath);
+  const cramSession = 'desktop-cram-' + process.pid + '-' + Date.now();
+  const cramPayload = { student: pick.student, subject: pick.subject, date: pick.day,
+    session: cramSession, results: pick.ids.slice(0, 2).map((id, i) => id + '=' + (i ? '错' : '对')).join(','), by: '家长', note: '桌面突击合成回归' };
+  const cram = await ev(`CTB.host.mark('突击',${JSON.stringify(cramPayload)})`);
+  must('真实桌面突击写入成功', cram && cram.code === 0, cram && (cram.out || cram.err));
+  const cramPaper = (String(cram.out || '').match(/C\d{8}-\d+/) || [])[0];
+  must('真实桌面突击返回C批次收据', !!cramPaper);
+  const cramAgain = await ev(`CTB.host.mark('突击',${JSON.stringify(cramPayload)})`);
+  A('桌面同会话重试返回同一突击批次', cramAgain && cramAgain.code === 0 && String(cramAgain.out || '').includes(cramPaper));
+  const cramHistory = await ev("CTB.host.mark('突击记录',{})");
+  let cramRecord; try { cramRecord = JSON.parse(cramHistory.out); } catch { }
+  must('桌面突击查询是可解析JSON且包含唯一已记录批次', cramHistory && cramHistory.code === 0 && cramRecord && cramRecord.batches.filter(b => b.paperId === cramPaper && b.status === '已记录').length === 1);
+  const undoCram = await ev(`CTB.host.mark('撤突击',{paper:${JSON.stringify(cramPaper)},date:${JSON.stringify(pick.day)},by:'家长'})`);
+  must('桌面突击撤销成功', undoCram && undoCram.code === 0);
+  const afterCram = await ev("CTB.host.mark('突击记录',{})");
+  const afterCramHistory = JSON.parse(afterCram.out);
+  A('桌面突击撤销保留原事件与undo关联', afterCramHistory.batches.some(b => b.paperId === cramPaper && b.status === '已撤销') && afterCramHistory.events.some(e => e.type === 'undo' && e.paperId === cramPaper));
+  A('独立突击全过程不改主台账和任何索引字节', fs.readFileSync(ledgerPath).equals(ledgerBytes) && [...indexBytes].every(([file, bytes]) => fs.readFileSync(file).equals(bytes)));
   recoverPaper = () => {
     const ledger = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
     const matches = ledger.batches.filter(b => b.title === PAPER_TITLE && b.student === pick.student && b.subject === pick.subject &&

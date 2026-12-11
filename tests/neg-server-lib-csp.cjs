@@ -56,7 +56,7 @@ const { findFreePorts, seedState, warmAndSnapshot, librarySnapshot, removeOwnedT
 const { A, end } = counter();
 let PORT, CNT_PORT, DBG_PORT, MUT_APPCSP_PORT, MUT_OLDCSP_PORT, MUT_NOLIBCSP_PORT,
   MUT_LIBCSP_PORT, MUT_TYPE_PORT, MUT_OLDBOTH_PORT; // 串行用例在 19030..19039 选九个空闲口
-const OUT = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'gn-libcsp-'));
+const OUT = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'gn-libcsp-'));
 const LIB = path.join(OUT, 'lib');                 // 自建临时库：绝不碰用户真库
 const PROFILE = path.join(OUT, 'edge-profile');
 const REPOS = path.join(OUT, 'repos');

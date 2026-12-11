@@ -22,6 +22,10 @@
  *          仅限「ids 顺序尚未印成卷」的纯 CLI 场景；v2 桌面版从 v2.7 起界面洗牌后必须传此开关关闭。）；
  *          错误次数 ≥ --leech-at（默认 4）的题会额外提示「拆卡/补前置知识卡/标记题目问题」三选一）
  *   批改  --paper P20261006-01 --results "M0001=对,M0006=错,M0011=半对" [--date 2026-10-08] [--note 备注] [--by 家长|孩子|AI辅助]
+ *   突击  --student 学生B --subject 数学 --session 稳定会话ID --results "M0001=对,M0006=错" [--date 日期] [--by 家长|孩子|AI辅助] [--note 备注] [--json] [--dry]
+ *   撤突击 --paper C20261006-01 [--date 日期] [--by 家长|孩子|AI辅助] [--note 备注] [--json] [--dry]
+ *   突击记录 [--student 学生B] [--subject 数学] [--paper C20261006-01] [--session 会话ID] [--json]
+ *         （独立事件账；不改普通复习、掌握度或长期统计。突击动作不接受 --refresh / --force。）
  *   撤批  --paper P20261006-01
  *         （撤销整卷：批次从台账移除，卷上题目恢复**未组卷**——未批改的直接回池；
  *          已批改的把该卷判分流水一并回滚、错误次数回退、连对/建议复习日按剩余记录重算。
@@ -57,6 +61,7 @@ import { isRealInkConflict } from './_红字冲突.mjs';
 /* ★ 2026-11-13（批次 4 / 后接 Elo）：难度在线估计（零副作用纯函数）。 */
 import { recordEloResult, removeEloPaper, replayElo, resolveEloCard } from './_难度.mjs';
 import { reviewAdmissionBlocks } from './_复核队列.mjs';
+import { CRAM_VERSION, cramLogPath, loadCramLog, cramBatches, parseCramResults, planCramRecord, planCramUndo } from './_突击练习.mjs';
 
 /* ══════════════════════════════════════════════════════════════════════════
    ★ 2026-11-14（方案批次 4-1，调研 Top10-2 Anki revlog）：**追加式复习日志**。
@@ -138,8 +143,8 @@ const argv = process.argv.slice(2);
    绝不能进带值表（会把下一个 flag 吃掉 —— 见 _参数.mjs 头部注释的 auto/apply 教训）。 */
 /* ★ 2026-11-05（合并评审 P2-2）：本工具管组卷门禁，进严格模式 —— 拼错的 flag（如 --dryy）当场报错，
    不再静默丢弃后真写盘。布尔开关清单与 opt.* 用法、壳的 mark 映射（CTBShellV2.cs op: mark）逐一核对过。 */
-const { action, opt } = parseArgs(argv, {
-  valueFlags: [...COMMON_VALUE_FLAGS, 'review-task', 'review-token', 'review-revision'],
+const { action, opt, positional } = parseArgs(argv, {
+  valueFlags: [...COMMON_VALUE_FLAGS, 'review-task', 'review-token', 'review-revision', 'session'],
   boolFlags: ['force', 'dry', 'json', 'refresh', 'interleave', 'no-interleave', 'help', 'h'],
 });
 const dstr = x => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;  // 本地日期，勿用 toISOString（UTC+8 会倒退一天）
@@ -243,11 +248,28 @@ function itemsOf(j) {
   return out;
 }
 
+function validLedgerShape(ledger) {
+  if (!ledger || typeof ledger !== 'object' || Array.isArray(ledger) || !Array.isArray(ledger.batches)) return false;
+  return ledger.batches.every((b) => {
+    if (!b || typeof b !== 'object' || Array.isArray(b)) return false;
+    /* 台账键直接参与防重复比较；只用 trim() 验非空却保留原值，会让
+       " 学生名 " / " M0001 " 通过形状检查、随后又匹配不到规范卡键。拒绝非规范空白，
+       不在读取时静默改写历史真源。 */
+    if (typeof b.paperId !== 'string' || !b.paperId.trim() || b.paperId !== b.paperId.trim()) return false;
+    if (typeof b.student !== 'string' || !b.student.trim() || b.student !== b.student.trim()) return false;
+    if (typeof b.date !== 'string') return false;
+    try { if (validDate(b.date, '组卷台账批次 date') !== b.date) return false; } catch { return false; }
+    return Array.isArray(b.items) && b.items.length > 0 && b.items.every((id) =>
+      typeof id === 'string' && !!id.trim() && id === id.trim());
+  });
+}
+
 function loadLedger() {
   if (!fs.existsSync(LEDGER)) return { note: '组卷/复习批次台账：一批次=一次纸质重做卷；只改状态不删行。', batches: [] };
   /* 旧写法"形状不对就换成空台账"= 静默清空（BUG-02）。组卷台账记的是每次重做卷的批改结果，
-     清空后所有在途批次消失 → 复习流水断链。所以形状异常必须响亮拒绝。 */
-  return readJsonStrict(LEDGER, { shape: l => Array.isArray(l.batches), what: 'batches 数组', label: '_组卷台账.json' });
+     清空后所有在途批次消失 → 复习流水断链。所以形状异常必须响亮拒绝。
+     重复印卷的硬门禁还依赖每批的 student/date/items；缺任何一个都会让历史悄悄退出比较窗口。 */
+  return readJsonStrict(LEDGER, { shape: validLedgerShape, what: '含规范 student/date/paperId/items 的批次数组', label: '_组卷台账.json' });
 }
 function pendingMap(ledger) {
   const m = {};
@@ -537,6 +559,64 @@ function byOf(v) {
   }
   return s;
 }
+
+/** 突击不走普通组卷写路径；只复用其准入裁判，不提供强制绕过。 */
+function assertCramAdmission(batch) {
+  const matches = new Map(batch.items.map(id => [id, []]));
+  for (const f of indexFiles(ROOT)) {
+    const j = readIndex(f);
+    if (j.student !== batch.student) continue;
+    for (const row of itemsOf(j)) if (matches.has(row.item.id)) matches.get(row.item.id).push(row);
+  }
+  const blocked = reviewAdmissionBlocks(ROOT, { student: batch.student });
+  for (const id of batch.items) {
+    const rows = matches.get(id);
+    /* 三道已有门禁以 student|id 为键；同号跨科会覆盖结果，须在运行裁判前拒绝歧义。 */
+    if (rows.length > 1) throw new Error('突击卡片身份歧义：' + batch.student + '|' + id + ' 在多个学科/索引重复；拒绝猜测');
+    const row = rows.find(x => x.subject === batch.subject);
+    if (!row) throw new Error('突击编号 ' + id + ' 不在 ' + batch.student + ' 的 ' + batch.subject + ' 库中');
+    const it = row.item;
+    /* 与前端 M.inBook / M.canGroup 同口径：只有明确「在册」才允许突击。
+       已掌握、缺失、未知状态都不是可练池；不能把“不是已归档”误当成在册。 */
+    if (it.status !== '在册') throw new Error('突击出库门禁：' + id + '[' + (it.status || '状态缺失') + ']，只有在册卡可突击');
+    if (blocked.has(batch.student + '|' + id)) throw new Error('突击严谨复核门禁：' + id + '：' + blocked.get(batch.student + '|' + id));
+    if (!blindVerified(it)) throw new Error('突击盲解门禁：' + id + '[' + (it.blindStatus || '未盲解') + ']');
+    if (!answerSourceOk(it) || teacherConflictOpen(it)) throw new Error('突击答案来源门禁：' + id + '[' + (teacherConflictOpen(it) ? '教师异议待裁决' : answerSourceWhy(it)) + ']');
+  }
+  const gates = [['_盲解复核.mjs', '盲解指纹新鲜度'], ['_作答门禁.mjs', '作答契约'], ['_题干门禁.mjs', '题干']];
+  for (const [tool, label] of gates) {
+    const args = ['门禁', '--json'];
+    if (tool === '_盲解复核.mjs') args.push('--student', batch.student, '--subject', batch.subject, '--ids', batch.items.join(','));
+    const run = runGateTool(tool, args);
+    let gate = null;
+    try { if (run.ok) gate = JSON.parse(run.stdout.trim()); } catch { /* 下方失败即拒绝 */ }
+    if (!gate || !gate.cards || typeof gate.cards !== 'object' || Array.isArray(gate.cards)) throw new Error('突击' + label + '门禁结果不可用，拒绝写入');
+    for (const id of batch.items) {
+      const key = batch.student + '|' + id, result = gate.cards[key];
+      if (!Object.prototype.hasOwnProperty.call(gate.cards, key) || (tool === '_盲解复核.mjs' ? result !== '有效' : !result || result.ok !== true)) {
+        throw new Error('突击' + label + '门禁拦截：' + key + '（结论无效或未检查到该卡）');
+      }
+    }
+    /* 盲解还有双路/图形层等同卡 problems，不能只看新鲜度字符串。 */
+    if (tool === '_盲解复核.mjs' && gate.ok !== true) throw new Error('突击盲解门禁拦截：' + JSON.stringify(gate.problems || []));
+  }
+}
+function cramOptions(allowed) {
+  if (positional.length) throw new Error(action + ' 不接受位置参数：' + positional.join(' ') + '；未写入突击记录');
+  for (const key of Object.keys(opt)) if (!allowed.includes(key)) throw new Error(action + ' 不接受 --' + key + '；未写入突击记录');
+}
+function saveCramPlan(result) {
+  if (!result.changed || opt.dry) return;
+  tx().trackDir(path.dirname(cramLogPath(ROOT)));
+  writeJson(cramLogPath(ROOT), result.log);
+}
+function printCramPlan(result) {
+  const output = { ok: true, version: CRAM_VERSION, paperId: result.paperId, batch: result.batch,
+    changed: result.changed && !opt.dry, idempotent: result.idempotent, dry: !!opt.dry };
+  if (opt.json) console.log(JSON.stringify(output));
+  else console.log((opt.dry ? '预览 ' : '') + (result.batch.status === '已撤销' ? '已撤销突击 ' : '已记录突击 ') + result.paperId +
+    '（' + result.batch.student + ' · ' + result.batch.subject + ' · ' + result.batch.items.length + ' 题' + (result.idempotent ? ' · 幂等重试' : '') + '）');
+}
 function actGrading(paperId, resultsStr, date, note, by, ledgerBeforeSync = null) {
   /* ★ 2026-11-04（F02 纵深防御）：actGrading 还有别的调用方（同步路径 b.gradedAt || b.date），
      四个入口各自校验之外，这里再校验一次 —— 它拿到的 date 必须已合法。 */
@@ -686,6 +766,40 @@ function actUnarchive(student, ids, to, note, write = false, subject = '') {
 }
 
 switch (action) {
+
+  case '突击': {
+    cramOptions(['student', 'subject', 'session', 'results', 'date', 'by', 'note', 'json', 'dry']);
+    const result = planCramRecord(loadCramLog(ROOT), { student: opt.student, subject: opt.subject, sessionId: opt.session,
+      results: parseCramResults(opt.results), date: opt.date === undefined ? today() : opt.date, by: opt.by, note: opt.note });
+    if (result.changed) assertCramAdmission(result.batch);
+    saveCramPlan(result);
+    /* 成功信息须在提交后打印，避免 commit 失败时 stdout 留下假成功批次号。 */
+    commitTx();
+    printCramPlan(result);
+    break;
+  }
+
+  case '撤突击': {
+    cramOptions(['paper', 'date', 'by', 'note', 'json', 'dry']);
+    const result = planCramUndo(loadCramLog(ROOT), { paperId: opt.paper,
+      date: opt.date === undefined ? today() : opt.date, by: opt.by, note: opt.note });
+    saveCramPlan(result);
+    commitTx();
+    printCramPlan(result);
+    break;
+  }
+
+  case '突击记录': {
+    cramOptions(['student', 'subject', 'paper', 'session', 'json']);
+    for (const key of ['student', 'subject', 'paper', 'session']) if (opt[key] !== undefined && (typeof opt[key] !== 'string' || !opt[key].trim())) throw new Error('突击记录 --' + key + ' 需要非空值');
+    const log = loadCramLog(ROOT);
+    const batches = cramBatches(log).filter(b => (!opt.student || b.student === opt.student.trim()) &&
+      (!opt.subject || b.subject === opt.subject.trim()) && (!opt.paper || b.paperId === opt.paper.trim()) && (!opt.session || b.sessionId === opt.session.trim()));
+    const papers = new Set(batches.map(b => b.paperId));
+    if (opt.json) console.log(JSON.stringify({ ok: true, version: CRAM_VERSION, batches, events: log.events.filter(e => papers.has(e.paperId)) }));
+    else for (const b of batches) console.log(b.paperId + ' · ' + b.student + ' · ' + b.subject + ' · ' + b.date + ' · ' + b.items.length + ' 题 · ' + b.status);
+    break;
+  }
 
   case '准入': {
     /* 只读：把「哪张卡进不了组卷池、卡在哪一道门禁」一次列清楚。
@@ -1559,7 +1673,7 @@ switch (action) {
   }
 
   default:
-    console.log('未知动作：' + action + '\n可用：组卷 / 批改 / 撤批 / 归档 / 撤归档 / 迁移 / 同步 / 状态');
+    console.log('未知动作：' + action + '\n可用：组卷 / 批改 / 撤批 / 突击 / 撤突击 / 突击记录 / 归档 / 撤归档 / 迁移 / 同步 / 状态');
     process.exitCode = 2;
 }
 

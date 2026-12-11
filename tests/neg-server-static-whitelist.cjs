@@ -39,8 +39,8 @@ const { findFreePorts, seedState, warmAndSnapshot, librarySnapshot, removeOwnedT
 
 const { A, end } = counter();
 let PORT, MUT_PORT;          // 19030..19039 中选择两个空闲口（主控串行）
-const LIB = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'gn-whitelist-lib-'));
-const MUT_REPO = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'gn-whitelist-mut-'));
+const LIB = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'gn-whitelist-lib-'));
+const MUT_REPO = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'gn-whitelist-mut-'));
 const servers = [];
 const snapshots = [];
 async function warm(port, label) { snapshots.push({ label, snap: await warmAndSnapshot(port, LIB, req) }); }

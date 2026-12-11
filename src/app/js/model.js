@@ -523,9 +523,15 @@
   /** 当前范围下某学科的能力估计：优先用按学科的派生值（`_难度.mjs` 的 abilityBySubject），
    *  没配过计划/没数据时回落到学生级 `ability`，再回落 ELO_INIT。
    *  ⚠ '全部' 范围：取该学科在各学生上的均值（没有该科学科数据的学生不参与平均）。 */
-  M.abilityOf = function (subject) {
+  M.abilityOf = function (subject, studentName) {
     const kids = (M.state && M.state.data) || [];
-    const pick = kids.filter(k => M.isAll() || k.name === M.student());
+    const all = !studentName && M.isAll();
+    /* 全部范围不能把「只有别科记录」的学生的全局 ability 混进本科学科平均。
+       若学生确有该科但还没有按科估计，才沿用既有 fallback 到学生级 ability。 */
+    const pick = kids.filter(k => {
+      if (!all) return k.name === (studentName || M.student());
+      return Array.isArray(k.subjects) && k.subjects.some(s => s && s.name === subject);
+    });
     const vals = [];
     for (const k of pick) {
       const per = (k.abilities && Number.isFinite(k.abilities[subject])) ? k.abilities[subject] : null;
@@ -540,7 +546,10 @@
     const card = x && x.card ? x.card : x;
     const subject = (x && x.subject) || '';
     const elo = M.eloOf(card);
-    const ab = M.abilityOf(subject);
+    /* 有归属的题始终按所属学生估计，不因顶栏范围切换而改变。
+       全部范围缺归属时不猜学生、不借别人的均值，明确回退中性先验。 */
+    const kid = x && x.kid;
+    const ab = kid ? M.abilityOf(subject, kid) : (M.isAll() ? M.ELO_INIT : M.abilityOf(subject));
     return 1 / (1 + Math.pow(10, (elo - ab) / 400));
   };
   /** 一份卷子的预测正确率（用于预览时给家长一个可理解的预期）。 */
@@ -554,14 +563,14 @@
    *  规则（写清，免得后人调反）：
    *   ① 只在给定候选里挑（调用方保证已过 `M.canGroup` 准入，本函数不再判断门禁）；
    *   ② 预测成功率落在 [ABLE_LO, ABLE_HI] 的优先；不够时按"离窗口中点最近"补足（宁可偏差也不空手）；
-   *   ③ 学科均衡：每科内按预测成功率**从低到高**（先难后易地挑进窗口内最需要练的），再按学科轮转取，
-   *      避免某一科把名额吃光；
+    *   ③ 学科均衡：窗口内、窗口外两层各自按学科轮转；每科内按离窗口中点的距离挑，
+    *      兼顾目标难度与学科分布；
    *   ④ 结果按**预测成功率从高到低**（易 → 难）排序 —— 卷面先易后难，孩子上手不被第一题劝退；
    *   ⑤ 同一 (学生,卡号) 只出现一次（防跨学科撞号重复选）。
    *  返回值最多 `n` 条，永不超过。 */
   M.pickByAbility = function (list, n, opts) {
     const pool = (Array.isArray(list) ? list : []).filter(x => x && x.card && x.card.id);
-    const want = Math.max(0, Math.min(Number(n) || 0, pool.length));
+    const want = Math.max(0, Math.min(Math.floor(Number(n) || 0), pool.length));
     if (!want) return [];
     const lo = (opts && Number.isFinite(opts.lo)) ? opts.lo : M.ABLE_LO;
     const hi = (opts && Number.isFinite(opts.hi)) ? opts.hi : M.ABLE_HI;
@@ -575,28 +584,35 @@
       const p = M.expectedOf(x);
       rows.push({ x: x, p: p, inWin: p >= lo && p <= hi, dist: Math.abs(p - mid), subject: x.subject || '' });
     }
-    /* ② 窗口内优先，窗口外按离中点距离补 */
-    rows.sort((a, b) => (b.inWin - a.inWin) || (a.dist - b.dist) || String(a.x.card.id).localeCompare(String(b.x.card.id)));
-    /* ③ 学科轮转：按学科分桶，桶内保持上面的优先级顺序，然后逐轮取一个 */
-    const buckets = new Map();
-    for (const r of rows) {
-      if (!buckets.has(r.subject)) buckets.set(r.subject, []);
-      buckets.get(r.subject).push(r);
-    }
-    const keys = [...buckets.keys()];
-    const out = [];
-    let guard = 0;
-    while (out.length < want && guard < want * (keys.length + 1) + 1000) {
-      let progressed = false;
-      for (const k of keys) {
-        if (out.length >= want) break;
-        const b = buckets.get(k);
-        if (!b.length) continue;
-        out.push(b.shift()); progressed = true;
+    const cmp = (a, b) => (a.dist - b.dist) || String(a.x.card.id).localeCompare(String(b.x.card.id));
+    /* 每个优先级层内做学科轮转。若把窗口内外先混在各科桶里轮转，
+       单科窗口题多、另一科窗口题少时，窗口外题会抢在仍可用的窗口题前。 */
+    function takeBalanced(candidates, limit, out) {
+      const buckets = new Map();
+      for (const r of candidates) {
+        if (!buckets.has(r.subject)) buckets.set(r.subject, []);
+        buckets.get(r.subject).push(r);
       }
-      if (!progressed) break;
-      guard++;
+      for (const b of buckets.values()) b.sort(cmp);
+      const keys = [...buckets.keys()];
+      let guard = 0;
+      while (out.length < limit && guard < limit * (keys.length + 1) + 1000) {
+        let progressed = false;
+        for (const k of keys) {
+          if (out.length >= limit) break;
+          const b = buckets.get(k);
+          if (!b.length) continue;
+          out.push(b.shift()); progressed = true;
+        }
+        if (!progressed) break;
+        guard++;
+      }
     }
+    /* ② 所有窗口内题优先；仅窗口内不足时才从窗口外按离中点距离补足。
+       ③ 两层内部各自学科轮转，既守目标难度也不偏科。 */
+    const out = [];
+    takeBalanced(rows.filter(r => r.inWin), want, out);
+    if (out.length < want) takeBalanced(rows.filter(r => !r.inWin), want, out);
     /* ④ 卷面顺序：易 → 难（预测成功率高 → 低），同学科内保持稳定 */
     out.sort((a, b) => (b.p - a.p) || String(a.x.card.id).localeCompare(String(b.x.card.id)));
     return out.map(r => r.x);
@@ -618,6 +634,9 @@
     U.lsSet(M.SESSION_KEY, {
       startedAt: s.startedAt,
       quick: s.quick === true,
+      cram: s.cram === true,
+      practiceId: s.practiceId,
+      cramRequests: s.cramRequests || {},
       idx: s.idx,
       results: s.results,
       gradeLog: s.gradeLog || [],           // ★ 2026-12-01：判定事件栈（撤销的真相源）
@@ -647,6 +666,18 @@
     const queueKeys = new Set(saved.refs.flatMap(r => [r.kid + '|' + r.id, refKey(r)]));
     if (saved.idx !== undefined && (!Number.isInteger(saved.idx) || saved.idx < 0 || saved.idx > saved.refs.length)) invalidSession('idx');
     if (saved.quick !== undefined && typeof saved.quick !== 'boolean') invalidSession('quick');
+    if (saved.cram !== undefined && typeof saved.cram !== 'boolean') invalidSession('cram');
+    if (saved.quick && saved.cram) invalidSession('quick/cram');
+    if (saved.practiceId !== undefined && !text(saved.practiceId)) invalidSession('practiceId');
+    if (saved.cramRequests !== undefined) {
+      if (!object(saved.cramRequests) || (!saved.cram && Object.keys(saved.cramRequests).length)) invalidSession('cramRequests');
+      for (const [key, request] of Object.entries(saved.cramRequests)) {
+        if (!object(request) || !Array.isArray(request.keys) || !request.keys.length || !object(request.payload)) invalidSession('cramRequests.' + key);
+        const p = request.payload;
+        for (const name of ['student', 'subject', 'date', 'session', 'results', 'by']) if (!text(p[name])) invalidSession('cramRequests.' + key + '.' + name);
+        if (typeof p.note !== 'string' || request.keys.some(k => typeof k !== 'string' || !refs.has(k))) invalidSession('cramRequests.' + key + '.keys');
+      }
+    }
     if (saved.startedAt !== undefined && !text(saved.startedAt)) invalidSession('startedAt');
     for (const name of ['results', 'skipped', 'committed']) {
       if (saved[name] !== undefined && !object(saved[name])) invalidSession(name);
@@ -696,10 +727,17 @@
     const queue = [];
     let dropped = 0;
     const positions = [];
+    const frozenKeys = new Set(Object.values(saved.cramRequests || {}).flatMap(r => r.keys));
     for (const [i, ref] of saved.refs.entries()) {
       positions[i] = queue.length;
       const x = M.cards.find(c => c.kid === ref.kid && c.subject === ref.subject && c.card.id === ref.id);
-      if (x) queue.push(ref._rq ? Object.assign({}, x, { _rq: ref._rq }) : x); else dropped++;
+      if (x) queue.push(ref._rq ? Object.assign({}, x, { _rq: ref._rq }) : x);
+      else {
+        dropped++;
+        /* 已发送的突击输入不能因删卡而变；仅保留待核收据的身份占位，不重新出题。 */
+        const key = ref.kid + '|' + ref.subject + '|' + ref.id;
+        if (saved.cram && frozenKeys.has(key)) queue.push({ kid: ref.kid, subject: ref.subject, card: { id: ref.id, question: '已移除题目的突击收据待确认' }, key });
+      }
     }
     positions[saved.refs.length] = queue.length;
     if (!queue.length) { U.lsDel(M.SESSION_KEY); return { restored: false, dropped }; }
@@ -707,6 +745,9 @@
       queue,
       idx: positions[U.clamp(Number(saved.idx) || 0, 0, saved.refs.length)],
       quick: saved.quick === true,
+      cram: saved.cram === true,
+      practiceId: saved.practiceId || saved.startedAt || new Date().toISOString(),
+      cramRequests: saved.cramRequests || {},
       results: saved.results || {},
       gradeLog: Array.isArray(saved.gradeLog) ? saved.gradeLog : [],
       skipped: saved.skipped || {},
@@ -749,7 +790,9 @@
   };
   M.startSession = function (queue, opts) {
     if (!queue.length) return null;
-    M.session = { queue: queue.slice(), idx: 0, quick: !!(opts && opts.quick), results: {}, gradeLog: [], committed: {}, startedAt: new Date().toISOString() };
+    const startedAt = new Date().toISOString();
+    M.session = { queue: queue.slice(), idx: 0, quick: !!(opts && opts.quick), cram: !!(opts && opts.cram) && !(opts && opts.quick),
+      practiceId: startedAt + '-' + Math.random().toString(36).slice(2), results: {}, gradeLog: [], committed: {}, startedAt };
     sessionSave();
     return M.session;
   };
@@ -928,6 +971,7 @@
     const s = M.session;
     if (!s) return [];
     if (s.quick) throw new Error('随机速测不写入复习记录');
+    if (s.cram) return M.endCramSession();
     s.committed = s.committed || {};
     const groups = M.sessionGroups();
     const stamp = U.today();
@@ -995,6 +1039,51 @@
     M.session = null;
     U.lsDel(M.SESSION_KEY);
     M.emit();
+    return out;
+  };
+
+  /** 独立突击：每组用稳定会话键提交，失败/跨日恢复重试不产生第二份练习。
+   *  不发组卷/批改，不改正式 reviews、建议复习日、掌握与 Elo。 */
+  M.endCramSession = async function () {
+    const s = M.session;
+    if (!s || !s.cram || s.quick) throw new Error('当前不是突击会话');
+    const groups = new Map();
+    for (const r of Object.values(s.results || {})) {
+      const key = JSON.stringify([r.kid, r.subject, r.date || U.today(), r.by || gradByKid()]);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(r);
+    }
+    s.cramRequests = s.cramRequests || {};
+    for (const [key, rows] of groups) {
+      if (s.cramRequests[key]) continue;
+      const [student, subject, date, by] = JSON.parse(key);
+      s.cramRequests[key] = { keys: rows.map(r => r.kid + '|' + r.subject + '|' + r.id), payload: { student, subject, date, by,
+        session: (s.practiceId || s.startedAt) + '|' + key,
+        results: rows.map(r => r.id + '=' + r.res).join(','),
+        note: rows.filter(r => r.note).map(r => r.id + '：' + r.note).join('；').slice(0, 400) } };
+    }
+    sessionSave(); // 首次await前冻结完整输入，丢回执后删卡或改判也不改变幂等请求。
+    /* 恢复副本必须可读回；U.lsSet 的通用容错不能使首次写入在无恢复凭据时继续。 */
+    let durable;
+    try { durable = JSON.parse(localStorage.getItem(M.SESSION_KEY)); } catch (_) { }
+    if (!durable || durable.cram !== true || durable.practiceId !== s.practiceId ||
+      JSON.stringify(durable.cramRequests) !== JSON.stringify(s.cramRequests)) {
+      throw new Error('突击保存已中止：本机草稿未能可靠保存，请检查浏览器存储空间后重试。本次未发送新的提交请求。');
+    }
+    const out = [];
+    for (const [key, request] of Object.entries(s.cramRequests)) {
+      const result = await CTB.host.mark('突击', request.payload);
+      if (!result || result.code !== 0) throw new Error('突击保存失败（判定已保留，可重试）：' + String(result && (result.err || result.out) || '').slice(-400));
+      const hit = String(result.out || '').match(/C\d{8}-\d+/);
+      if (!hit) throw new Error('突击已提交但收据缺少批次号；使用同一会话重试，不会重复记账');
+      out.push(hit[0] + '（' + request.keys.length + ' 题）');
+      const written = new Set(request.keys);
+      for (const k of written) delete s.results[k];
+      s.gradeLog = (s.gradeLog || []).filter(ev => !written.has(ev.key));
+      delete s.cramRequests[key];
+      sessionSave();
+    }
+    M.session = null; U.lsDel(M.SESSION_KEY); M.emit();
     return out;
   };
 

@@ -52,12 +52,14 @@ let longOpen = false, maskOpen = false;
      ⇒ 随机池静默重洗，与"画界面不重抽、点「🎲 换一批」才重洗"的承诺矛盾。
      卡数进键 = 数据重读后卡集变了自动重洗（重洗可见，不是静默错配）。 */
   let randomCache = null;   // { key, list }
+  let historyMode = false, historyRows = [], historyError = '', historyBusy = false;
 
   V.sub = () => M.session ? ('进行中 ' + Math.min(M.session.idx + 1, M.session.queue.length) + '/' + M.session.queue.length) : '选好范围，先答题再对答案';
 
   V.render = function (el) {
     const key = M.session && !M.sessionDone() && M.session.queue[M.session.idx] ? M.session.queue[M.session.idx].key : null;
     if (key !== lastKey) { reveal = false; lastKey = key; longOpen = false; maskOpen = false; }
+    if (!M.session && historyMode) return drawCramHistory(el);
     if (!M.session) return setup(el);
     if (M.sessionDone()) return summary(el);
     card(el);
@@ -84,7 +86,7 @@ let longOpen = false, maskOpen = false;
        计划无效/已过期时**不**挂这个池（由首页与设置处显式提示，不在这里假装能用）。 */
     const examPlan = M.examPlan();
     const examUsable = !!examPlan && (examPlan.phase === 'final' || examPlan.phase === 'catchup' || examPlan.phase === 'normal');
-    if (examUsable) pools.exam = ['📅 考前冲刺', M.examPool(all)];
+    if (examUsable) pools.exam = ['📅 考前突击', M.examPool(all)];
     /* ⚠ 2026-10-11 修（用户实测报错：总览点「进入复习流」→「视图渲染出错 Cannot read properties of undefined (reading '1')」）：
        总览的 CTA 走 `S.route('review', { queue: 'pick' })`，而 pools 只有 due/all/basket **没有 pick** ⇒
        下一行 `pools[src][1]` 直接 TypeError。侧栏切页不带参数（走 due）所以一直没暴露。
@@ -174,7 +176,7 @@ let longOpen = false, maskOpen = false;
         /* ★ 2026-12-10（W-4 考前冲刺）：考试计划入口。**只写 localStorage，不落库、不走壳通道**
            （计划是"这次考前怎么练"的临时意图，不是题库数据；换机器/清缓存就该重新设）。
            设置项直接内联在这里而不是新开页面：它只影响这一个题源，多一层跳转反而藏起来。 */
-        '<details class="advanced-options"' + (examPlan ? ' open' : '') + '><summary>📅 考试计划（考前冲刺题源）' +
+         '<details class="advanced-options"' + (examPlan ? ' open' : '') + '><summary>📅 考试计划（考前突击题源）' +
         (examPlan && (examPlan.phase === 'final' || examPlan.phase === 'catchup' || examPlan.phase === 'normal')
           ? ' · ' + U.esc(examPlan.subject) + ' ' + U.esc(examPlan.date) + '（还有 ' + examPlan.daysLeft + ' 天）' : '') +
         '</summary><div class="opt-row">' +
@@ -189,14 +191,16 @@ let longOpen = false, maskOpen = false;
         (examPlan && examPlan.phase === 'invalid' ? '<div class="small rv-warn">⚠ ' + U.esc(examPlan.text) + '</div>' : '') +
         (examPlan && examPlan.phase === 'over' ? '<div class="small muted">' + U.esc(examPlan.text) + '</div>' : '') +
         '<div class="small muted">考前 3 天内：这一科全部可练题都进队列（对标 RemNote 的"终末复盘"）；' +
-        '考前 3–7 天：先清到期题与还没掌握的题。计划只存在本机浏览器里，不进题库、不上传。</div></details>' +
+         '考前 3–7 天：先清到期题与还没掌握的题。计划只存在本机浏览器里，不进题库、不上传。</div></details>' +
+         '<div class="small muted">考前突击单独保存练习与撤销，不改建议复习日、掌握与长期能力。正式复习仍用「到期优先 / 全部未复习 / 已选题」。</div>' +
+         '<button class="btn sm" id="rvCramHistory">📒 突击记录与撤销</button>' +
         '</div></div>' +
         '<div class="card">' + (q.length ?
           '<div class="row"><div class="rv-grow"><b class="num">' + q.length + '</b> 题进场' +
           /* ★ 2026-12-10（W-4）：考前冲刺题源的说明就是计划那句话（含距考试天数与阶段口径），
              其余题源保持原有说明文案不变。 */
           '<div class="small muted">' + (src === 'exam'
-            ? U.esc(examPlan ? examPlan.text : '')
+            ? U.esc(examPlan ? examPlan.text : '') + ' 本场是独立突击，保存后长期复习排程保持原样。'
             : src === 'due' ? '按建议复习日期排序，逾期较久的题优先。'
               : src === 'basket' ? '在题库选入的题，直接在屏幕上重做；也可以到组卷页打印。'
                 : src === 'random' ? '从可练的题里随机抽，答完只在本屏对答案，<b>不计入复习记录</b>，下次建议日期保持原样。'
@@ -226,17 +230,17 @@ let longOpen = false, maskOpen = false;
       el.querySelectorAll('[data-a]').forEach(b => b.onclick = () => (acts[b.dataset.a] || (() => { }))(b));
       const capEl = U.$id('rvCap');
       if (capEl) capEl.onchange = e => { cap = U.clamp(+e.target.value || 15, 1, 60); U.lsSet('ctb2.rvCap', cap); draw(); };
-      /* ★ 2026-12-10（W-4）：考试计划两个控件。学科选空 ⇒ **清掉计划**（不是留一个半截计划）；
-         日期非法/为空 ⇒ 也清掉，并让 model.examPlan 的 invalid 分支去解释（不在这里自己写判据）。 */
+      /* 两个控件必须允许分步填写。保留有学科但未填日期的草稿，由 model 显示 invalid；
+         重入 setup 才能重算 examPlan/pools，不能只 draw 闭包里的旧题源。 */
       const exSj = U.$id('rvExamSj'), exDate = U.$id('rvExamDate');
       if (exSj && exDate) {
         const saveExam = () => {
           const subject = String(exSj.value || '').trim();
           const date = String(exDate.value || '').trim();
-          if (!subject || !date) { U.lsDel(M.EXAM_KEY); }
+          if (!subject) { U.lsDel(M.EXAM_KEY); }
           else { U.lsSet(M.EXAM_KEY, { subject: subject, date: date }); }
-          src = src === 'exam' ? 'due' : src;      // 计划没了就别停在冲刺题源上
-          draw();
+          U.lsSet('ctb2.rvSrc', subject && U.parseDay(date) != null ? 'exam' : 'due');
+          S.render();
         };
         exSj.onchange = saveExam;
         exDate.onchange = saveExam;
@@ -249,13 +253,52 @@ let longOpen = false, maskOpen = false;
         const ile = U.$id('rvIle').checked;
         let list = q;
         if (ile) list = interleave(list);
-        M.startSession(list, { quick: src === 'random' });
+        M.startSession(list, { quick: src === 'random', cram: src === 'exam' });
         /* ★ 2026-11-09 随机速测：场级标记——结算屏据此走"不落库"分叉（不写台账、不弹"判定丢失"）。 */
         S.render();
       };
       const pEl = U.$id('rvPaper'); if (pEl) pEl.onclick = () => S.route('paper');   // 空态分支可能不带它
+      const history = U.$id('rvCramHistory'); if (history) history.onclick = () => { historyMode = true; loadCramHistory(); S.render(); };
     }
     draw();
+  }
+  async function loadCramHistory() {
+    if (historyBusy) return;
+    historyBusy = true; historyError = '';
+    try {
+      const r = await H.mark('突击记录', {});
+      if (!r || r.code !== 0) throw new Error(String(r && (r.err || r.out) || '读取失败'));
+      const parsed = JSON.parse(String(r.out || '').trim());
+      if (!parsed || parsed.ok !== true || !Array.isArray(parsed.batches)) throw new Error('突击记录格式无效');
+      historyRows = parsed.batches;
+    } catch (e) { historyError = '突击记录读取失败：' + String(e.message || e); }
+    finally { historyBusy = false; if (S.currentRoute() === 'review' && !M.session) S.render(); }
+  }
+  function drawCramHistory(el) {
+    const rows = historyRows.filter(b => M.isAll() || b.student === M.student()).slice().reverse();
+    el.innerHTML = '<div class="card"><div class="card-h"><b>📒 突击记录与撤销</b></div>' +
+      '<p class="small muted">仅记录独立突击练习；不计入正式复习次数、掌握或能力，不改变下次建议日期。撤销保留原记录与撤销事件。</p>' +
+      '<div class="row"><button class="btn" id="cramBack">← 返回复习</button><button class="btn" id="cramRefresh"' + (historyBusy ? ' disabled' : '') + '>' + (historyBusy ? '读取中…' : '重读突击记录') + '</button></div>' +
+      (historyError ? '<p role="alert">' + U.esc(historyError) + '；修复后点重读。当前列表可能不是最新数据。</p>' : '') +
+      (rows.length ? rows.map(b => '<div class="row" style="margin-top:12px;flex-wrap:wrap"><b class="num">' + U.esc(b.paperId) + '</b>' +
+        '<span>' + U.esc(b.student + ' · ' + b.subject + ' · ' + b.date) + '</span>' +
+        '<span>' + U.esc((b.items || []).length + ' 题 · ' + b.status) + '</span>' +
+        '<span class="small muted">' + U.esc(Object.entries(b.results || {}).map(([id, result]) => id + '=' + result).join('、')) + '</span>' +
+        (b.status === '已记录' && !historyError ? '<button class="btn sm" data-cram-undo="' + U.esc(b.paperId) + '">撤销这次突击</button>' : '') + '</div>').join('')
+        : '<p class="muted">' + (historyBusy ? '正在读取…' : historyError ? '暂不能确认记录数量。' : '当前范围还没有突击记录。') + '</p>') + '</div>';
+    U.$id('cramBack').onclick = () => { historyMode = false; S.render(); };
+    U.$id('cramRefresh').onclick = () => { loadCramHistory(); S.render(); };
+    el.querySelectorAll('[data-cram-undo]').forEach(b => b.onclick = async () => {
+      const paper = b.dataset.cramUndo;
+      if (!await S.confirm({ title: '撤销这次突击？', bodyText: paper + '\n保留练习与撤销记录。长期复习状态保持原样。', ok: '撤销突击', danger: true })) return;
+      b.disabled = true;
+      try {
+        const r = await H.mark('撤突击', { paper, date: U.today(), by: S.kidMode() ? '孩子' : '家长' });
+        if (!r || r.code !== 0) throw new Error(String(r && (r.err || r.out) || '撤销失败'));
+        S.toast('已撤销突击：' + paper, 'ok');
+        await loadCramHistory();
+      } catch (e) { S.toast('撤销失败：' + String(e.message || e), 'bad', 10000); b.disabled = false; }
+    });
   }
   function interleave(list) {
     const bySj = {}; for (const x of list) (bySj[x.subject] = bySj[x.subject] || []).push(x);
@@ -403,7 +446,7 @@ let longOpen = false, maskOpen = false;
       /* 随机速测不落库 ⇒ 不承诺"下次≈N天"（界面承诺与实际行为同口径；正常场次文案不变）。
          ★ 2026-11-12（批次 3 / UX-11）：**孩子模式**下同样不显示"下次≈N 天"——
          那是排程承诺（家长向信息），自评时看到它会诱导"挑好判的判对"（与 UX-10 同源）。 */
-      (M.session && M.session.quick || S.kidMode()
+      (M.session && (M.session.quick || M.session.cram) || S.kidMode()
         ? '<button class="btn ok gr-yes" data-grade="对">✓ 对 (1)</button>' +
           '<button class="btn warn gr-half" data-grade="半对">◐ 半对 (2)</button>' +
           '<button class="btn danger gr-no" data-grade="错">✗ 错 (3)</button>'
@@ -486,7 +529,8 @@ let longOpen = false, maskOpen = false;
       '<div class="row rv-done-cnt">' + ztag('ok', '对', cnt['对'], 1) + ztag('warn', '半对', cnt['半对'], 1) + ztag('bad', '错', cnt['错'], 1) + '</div>' +
       '<div class="small muted rv-done-x">' + (s.quick
         ? '🎲 随机速测——本屏判分只帮你核对思路，<b>不写入复习记录</b>（建议日与组卷池都没动）。要计入复习请用「到期优先 / 全部未复习」的场。'
-        : '「对」累计连对 2 次 = 已掌握；「错」下次建议回到 1 天档') + '</div>' +
+        : s.cram ? '📅 考前突击——仅保存本场练习，不改建议复习日、长期掌握、Elo 与正式复习统计。'
+          : '「对」累计连对 2 次 = 已掌握；「错」下次建议回到 1 天档') + '</div>' +
       (heldRows.length ?
         '<div class="rv-rows"><div class="row small" style="color:var(--warn)"><b>已建批、待补批改 ' + heldRows.length + ' 题</b>' +
         '<span class="muted">上一轮试卷已保存，但结果未写入；点下面的「保存本次复习」只补录对错，不会重复建卷。</span></div>' +
@@ -512,14 +556,16 @@ let longOpen = false, maskOpen = false;
           '<button class="btn sm" id="rvMore2">重选范围</button></div></div>')) +
       '</div>' +
       (H.mode === 'shell' && pendingN && !s.quick ?
-        '<div class="card"><div class="row"><div class="rv-grow"><b>保存本次复习' + (heldRows.length ? '（待补对错 ' + heldRows.length + ' 题）' : '') + '</b><div class="small muted">保存后更新复习记录和下次建议日期；已有试卷不会重复创建。</div></div>' +
-        '<button class="btn" id="rvDrop">丢弃本次判分</button><button class="btn primary" id="rvCommit">💾 保存本次复习</button></div></div>' : '') +
+        '<div class="card"><div class="row"><div class="rv-grow"><b>' + (s.cram ? '保存本次突击' : '保存本次复习') + (heldRows.length ? '（待补对错 ' + heldRows.length + ' 题）' : '') + '</b><div class="small muted">' +
+        (s.cram ? '保存独立练习记录，可在「突击记录与撤销」撤销；长期复习状态保持原样。' : '保存后更新复习记录和下次建议日期；已有试卷不会重复创建。') + '</div></div>' +
+        '<button class="btn" id="rvDrop">丢弃本次判分</button><button class="btn primary" id="rvCommit">💾 ' + (s.cram ? '保存本次突击' : '保存本次复习') + '</button></div></div>' : '') +
       (skippedN && (rows.length || heldRows.length) ? '<div class="card"><div class="row"><div class="rv-grow"><b>还有 <span class="num">' + skippedN + '</span> 题跳过了</b>' +
         '<div class="small muted">跳过的题不会进本场判定（既不入账也不改变建议日），下次还会被捞出来。</div></div>' +
         '<button class="btn" id="rvRedoSkipped">只练这 ' + skippedN + ' 题</button></div></div>' : '') +
       '<div class="row"><button class="btn" id="rvMore">再来一场</button><span class="tb-sp"></span></div></div>';
     const c1 = U.$id('rvCommit'); if (c1) c1.onclick = commit;
     const d1 = U.$id('rvDrop'); if (d1) d1.onclick = async () => {
+      if (commitBusy) return S.toast('正在保存，请等待收据后再操作', 'warn');
       if (await S.confirm({ title: '丢弃本次判分？', body: '未保存的判分将清空，题库和已有复习记录不会删除。', ok: '丢弃', danger: true })) { M.discardSession(); S.render(); }
     };
     /* ★ 2026-10-31（codex D02，已复现）：**"离开本场"必须与"丢弃不写"同口径**。
@@ -529,6 +575,7 @@ let longOpen = false, maskOpen = false;
        修法：凡是还有未写回台账的东西（`M.sessionPendingCount() > 0`）就先问，
        与 rvDrop 用同一个 S.confirm 口径（壳里原生 confirm 会冻整页，只能用 S.confirm）。 */
     const leaveSession = async (next) => {
+      if (commitBusy) return S.toast('正在保存，请等待收据后再操作', 'warn');
       /* 随机速测本来就"不落库"：判定不写台账是设计行为，不是丢失 ⇒ 不弹"判定会丢"确认。
          正常场次的口径不变（有未写回判定必须先问）。 */
       const pend = s.quick ? 0 : M.sessionPendingCount();
@@ -549,8 +596,8 @@ let longOpen = false, maskOpen = false;
     el.querySelectorAll('#rvRedoSkipped').forEach(b => b.onclick = () => {
       if (!skippedRefs.length) return;
       /* 速测场的"只练跳过的"必须继承速测身份，否则新场会静默变成可落库的正常场。 */
-      const wasQuick = !!s.quick;
-      leaveSession(() => { M.startSession(skippedRefs, { quick: wasQuick }); });
+      const wasQuick = !!s.quick, wasCram = !!s.cram;
+      leaveSession(() => { M.startSession(skippedRefs, { quick: wasQuick, cram: wasCram }); });
     });
   }
 
@@ -590,6 +637,7 @@ let longOpen = false, maskOpen = false;
       ok: '仍要落库', danger: true,
     })) return;
     commitBusy = true;
+    const isCram = !!(M.session && M.session.cram);
     const cb = U.$id('rvCommit'); if (cb) { cb.disabled = true; cb.textContent = '⏳ 保存中…'; }
     S.toast('正在保存本次复习…');
     /* 用户在「防重复印卷」确认框里选「仍要落库」后，本场后续重试一律带 --force */
@@ -607,12 +655,16 @@ let longOpen = false, maskOpen = false;
           S.render();
           return;
         }
-        S.toast('已保存本次复习：' + papers.join('；'), 'ok', 8000);
+        S.toast('已保存本次' + (isCram ? '突击（长期复习状态未改）' : '复习') + '：' + papers.join('；'), 'ok', 8000);
         commitBusy = false; M.discardSession();
         S.regenBackground();          // 非阻塞：后台重建磁盘快照（壳侧写闸排队）
         S.render();
         return;
       } catch (e) {
+        if (isCram) {
+          commitBusy = false;
+          S.toast(String(e.message || e), 'bad', 12000); S.render(); return;
+        }
         /* ⚠ 2026-10-11（F-21，高）：此前从**错误文本**里正则捞 `[MPLCEY]\d{4}`，命中即建议剔除。
            错误信息里出现批次号（P20261011 会命中 `P\d{4}`）或任何无关卡号时，会把与失败**无关**的
            判定一起从本场删掉（静默少落库）。现在两道闸：① 捞到的编号必须**确实在本场 results 里**；

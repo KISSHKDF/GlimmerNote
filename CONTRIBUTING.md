@@ -207,6 +207,10 @@ node tools\verify-pr.mjs --pr 12       # 拉下来、隔离跑门禁、给结论
 
 快录链的行为回归集中在 `neg-ingest-quick.cjs`（分阶段与幂等入库）、`neg-review-queue.cjs`（并发租约、版本绑定、逐空映射、混合页欠账及真实组卷准入）和 `neg-ingest-quick-ui.cjs`（刷新内容、离页继续、学生及批次隔离）。后者的 `--browser` 档还验证真实浏览器的双主题与窄窗口几何；内存 DOM 通过不能替代该档或完整桌面验收。
 
+组卷与状态快照的回归入口：`neg-paper-ability-pick.cjs` 覆盖学科能力回退和窗口内优先；`neg-paper-reject-sync.cjs` 覆盖台账错误提示、取消保存与部分成功后的选择清理；`neg-paper-no-repeat.cjs` 用真实 CLI 验证畸形历史拒写且原字节保留；`neg-state-gen-mixed-snapshot.cjs` 通过真实等锁握手，验证索引发现、台账和内容读取在同一把锁内。后两项的旧实现阴性对照只在临时工具树执行，不得改动开发源码来制造并行测试竞态。
+
+突击回归入口为 `neg-cram-practice.cjs`（真实合成 CLI、准入、幂等和撤销后正式源字节不变）及 `neg-review-event-integrity.cjs`（草稿身份、部分成功与跨学生恢复）；`e2e-writepath.cjs` 在 full 中验证真实桌面通道。`neg-fsrs-evaluation.cjs` 守前向预测、同日排除和异常源保留旧收据。影子评估是独立派生缓存，`生成状态.mjs` 在已有库锁内更新，`--out -` 只计算；CLI `node src/tools/影子评估.mjs --data <临时库> --write` 自己持锁，默认无 `--write` 则只读。正式 `reviews/nextDue/Elo` 不能消费突击或 FSRS 影子输出。
+
 ## 八、经验贡献与复核（把"纠正理由"变成可公开的方法）
 
 一条经验 = 你对某道题 / 某条方法的纠正理由。它可以按**白名单**整理成一份"可以先看、再决定分享"

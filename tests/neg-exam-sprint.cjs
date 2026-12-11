@@ -184,7 +184,7 @@ console.log('\n== ⑥ 接线：review 的 exam 题源 + dash 的入口 ==');
     /if \(src === 'exam'\) return M\.examPool\(all\)/.test(REVIEW), '');
   A('★ 考试计划写入 localStorage 的键来自 model（唯一真源，不是各写一份）',
     /U\.lsSet\(M\.EXAM_KEY/.test(REVIEW) && /M\.EXAM_KEY/.test(read('model.js')), '');
-  A('★ 清空学科时删掉计划（不留半截计划）', /U\.lsDel\(M\.EXAM_KEY\)/.test(REVIEW), '');
+   A('★ 清空学科时删掉计划（不留无学科计划）', /U\.lsDel\(M\.EXAM_KEY\)/.test(REVIEW), '');
   A('★ dash 有「进入考前冲刺」入口且接到 exam 题源',
     /examGo/.test(DASH) && /queue:\s*'exam'/.test(DASH), '');
   A('★ 两个视图都用 M.examPlan 的派生结论（口径唯一实现，不各算一遍天数）',

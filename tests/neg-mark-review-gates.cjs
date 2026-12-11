@@ -81,19 +81,20 @@ console.log('\n═══ F06 参数解析：--note --force 不再打开 force �
   A('★ 对照：显式 --force 真的放行（判据不是恒假）', forced.code === 0, 'exit=' + forced.code);
   A('静态：_标记复习.mjs 已 import _参数.mjs（迁移在场）', /import \{ parseArgs/.test(TOOL_SRC));
   /* 变异自证：换回旧解析器 ⇒ --note --force 必须凭空开 force（指纹门禁被绕过） */
-  /* 2026-11-05：解析器调用改成多行（加了 boolFlags 严格模式），锚点改用正则匹配整段调用 */
-  const oldParser = /const \{ action, opt \} = parseArgs\(argv, \{[\s\S]*?\n\}\);|const \{ action, opt \} = parseArgs\(argv, \{ valueFlags: \[\.\.\.COMMON_VALUE_FLAGS\] \}\);/;
-  const legacy = 'const action = argv[0]; const opt = {}; for (let i = 1; i < argv.length; i++) { const t = argv[i]; if (!t.startsWith("--")) continue; const k = t.slice(2); if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) { opt[k] = argv[++i]; } else { opt[k] = true; } }';
-  const mutSrc = TOOL_SRC.replace(oldParser, legacy);
-  A('变异锚点命中（解析器行可替换）', mutSrc !== TOOL_SRC, mutSrc === TOOL_SRC ? '锚点没命中' : '');
+  /* 解析器调用含严格模式配置；解构可带位置参数，必须唯一命中真实调用才执行变异。 */
+  const oldParser = /^const \{ action, opt(?:, positional)? \} = parseArgs\(argv, \{[\s\S]*?\n\}\);|^const \{ action, opt(?:, positional)? \} = parseArgs\(argv, \{ valueFlags: \[\.\.\.COMMON_VALUE_FLAGS\] \}\);/gm;
+  const parserHits = [...TOOL_SRC.matchAll(oldParser)].length;
+  const legacy = 'const action = argv[0]; const opt = {}; const positional = []; for (let i = 1; i < argv.length; i++) { const t = argv[i]; if (!t.startsWith("--")) continue; const k = t.slice(2); if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) { opt[k] = argv[++i]; } else { opt[k] = true; } }';
+  const mutSrc = parserHits === 1 ? TOOL_SRC.replace(oldParser, legacy) : TOOL_SRC;
+  A('变异锚点命中（解析器行可替换）', parserHits === 1 && mutSrc !== TOOL_SRC, '解析器调用=' + parserHits);
   if (mutSrc !== TOOL_SRC) {
     const bak = TOOL + '.mutbak';
     try {
       fs.writeFileSync(bak, TOOL_SRC, 'utf8');
       fs.writeFileSync(TOOL, mutSrc, 'utf8');
       const rm = E.runToolSync('_标记复习.mjs', ['组卷', '--student', '测试生', '--ids', 'M0003', '--note', '--force'], { data: lib });
-      A('★ 自证 · 旧解析器下 --note --force 凭空开 force ⇒ 指纹门禁被绕过（不再 exit 2）',
-        rm.code !== 2 || !/新鲜度不可用/.test(rm.err || ''), 'exit=' + rm.code);
+      A('★ 自证 · 旧解析器下 --note --force 凭空开 force ⇒ 指纹门禁被绕过并组卷入账',
+        rm.code === 0 && ledgerAt().batches.some(b => b.student === '测试生' && Array.isArray(b.items) && b.items.includes('M0003')), 'exit=' + rm.code);
     } finally {
       fs.writeFileSync(TOOL, TOOL_SRC, 'utf8');
       try { fs.unlinkSync(bak); } catch { }

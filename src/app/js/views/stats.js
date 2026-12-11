@@ -1,9 +1,24 @@
 /* 错题本 2.0 · 统计分析
  * 原则（调研 C·JLA 综述 + 厂商 A/B 双面）：只呈现「负荷与风险」，不预测分数；每张图挂一个下一步动作；
- * 不做同伴排名。掌握度双轨口径暂以工具既有 passStreak 为准（BKT/FSRS 属未来项，不在试用版写盘）。 */
+ * 不做同伴排名。长期掌握由正式复习推导；FSRS 仅呈现本机影子比较，不消费其结果安排复习。 */
 (function () {
   const U = CTB.util, M = CTB.model, H = CTB.host, S = CTB.shell;
   const V = CTB.views.stats = {};
+
+  V.shadowPanel = function (shadow) {
+    if (!shadow) return '';
+    const header = '<div class="card" style="margin-bottom:16px"><div class="card-h"><b>本机记忆模型比较</b><span class="hint">全库正式复习 · 仅供观察</span></div>';
+    if (!shadow.ok) return header + '<p role="alert">' + U.esc(shadow.error || '影子评估不可用') + '</p><p class="small muted">旧结果未作为本次评估展示；正式复习排程保持原样。</p></div>';
+    const summary = shadow.summary || {}, metrics = shadow.metrics || {};
+    const metric = n => Number.isFinite(n) ? n.toFixed(4) : '—';
+    return header + '<p class="small muted">' + U.esc(shadow.algorithmVersion) + ' · ' + U.esc(shadow.generatedOn) +
+      ' · 独立样本 ' + U.esc(summary.evaluatedCount || 0) + '，同日重复排除 ' + U.esc(summary.sameDayExcludedCount || 0) +
+      '。只比较索引中仍保留的历史；突击不进入正式评估。</p>' +
+      '<table style="width:100%"><thead><tr><th>模型</th><th>概率均方误差</th><th>对数损失</th></tr></thead><tbody>' +
+      [['FSRS 默认参数', metrics.fsrs], ['此前独立日期通过率（平滑）', metrics.priorLaplacePassRate]].map(([name, row]) =>
+        '<tr><td>' + name + '</td><td class="num">' + metric(row && row.brier) + '</td><td class="num">' + metric(row && row.logLoss) + '</td></tr>').join('') +
+      '</tbody></table><p class="small muted">两项误差越低越好，无独立样本显示「—」。半对按费力通过处理；比较基线不是正式阶梯排程的概率。样本量小且复习同批相关，本表不证明学习收益，不改变建议复习日或掌握判定。</p></div>';
+  };
 
   V.sub = () => '范围：' + M.student() + ' · 全库 ' + M.cards.length + ' 题';
 
@@ -144,6 +159,7 @@
       '<button class="btn sm" id="stPdf" title="不依赖打印机：直接生成单文件 PDF 落到 组卷\\ 下">📄 存为 PDF</button>' +
       '<span class="small muted">报告记录当前情况，不含答案，不会修改题库。</span>' +
       '</div>' +
+      V.shadowPanel(M.state && M.state.fsrsShadow) +
       '<div class="grid g3" style="margin-bottom:16px">' +
       '<div class="card"><div class="card-h"><b>错因分布</b><span class="hint">知识 / 逻辑 / 习惯</span></div>' +
       '<div class="row" style="gap:18px;align-items:center">' + CTB.chart.donut(layerItems, { center: '题', size: 130, label: '错因分布' }) +

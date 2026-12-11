@@ -452,6 +452,9 @@ if (mode === 'fixture') {
     ['neg-test-env-isolation.cjs', '默认合成数据、父子进程库同源、物化与清理归属（临时库）'],
     ['neg-shell-drawer-owner.cjs', '确认队列替换、面板归属和快捷键隔离（合成内存 DOM）'],
     ['neg-review-event-integrity.cjs', '跳过/速测身份/跨学生恢复/历史判分与失败重试（合成卡）'],
+    ['neg-cram-practice.cjs', '独立突击事件、幂等、撤销与正式真源不变（合成CLI）'],
+    ['neg-cram-ui.cjs', '突击题源、保存、历史撤销和影子摘要（合成DOM）'],
+    ['neg-fsrs-evaluation.cjs', 'FSRS本地影子前向比较、毒源拒绝与持久收据（合成库）'],
     ['neg-workspace-actions.cjs', '题库异步读取与跨学生关联、纸卷刷新、批量回录表单恢复'],
     ['neg-selection-flow.cjs', '选题即时反馈、搜索离页、原复习保护和纸卷并发保存'],
     ['neg-interface-polish.cjs', '导航、输入焦点与搜索面板的可访问性和主题契约'],
@@ -1239,6 +1242,9 @@ const unitTests = [
      D₀(G)=w4-e^(w5(G-1))+1、通过档 SInc≥1、答错后 S 不升；另守"影子模式"本身：
      `_标记复习.mjs` / `model.js` 不得引用 _fsrs（否则复习日会被偷偷改掉）。 */
   ['neg-fsrs-shadow.cjs'],
+  ['neg-fsrs-evaluation.cjs'],
+  ['neg-cram-practice.cjs'],
+  ['neg-cram-ui.cjs'],
   /* ★ 2026-12-10（W-4 考前冲刺，依据 RemNote 官方「Preparing for an Exam」原文）：
      复习流新增 `exam` 题源 —— 考前 3 天内该科**全部**可练题进队列（对标 Final Review Period），
      3–7 天先清到期与未掌握（Catch Up），更早按常规只出到期题（Prioritization）。

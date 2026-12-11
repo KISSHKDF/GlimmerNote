@@ -405,6 +405,8 @@ const TMP_PREFIXES = [
   'ctb-txn-recovery-', // 事务恢复阻断故障注入
   'gn-layout-profile-', // 双主题浏览器布局验收
   'gn-paper-repeat-', // 独立防重复组卷合成库
+  'gn-cram-practice-', // 独立突击练习真实CLI合成库
+  'glimmer-fsrs-eval-', // 本地影子评估合成历史与故障注入
   'ctb-dupid-',       // neg-dupid*.cjs 判重夹具
   'ctb-neg-openfile-',
   'ctb-neg-reswl-',

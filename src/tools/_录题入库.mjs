@@ -239,7 +239,7 @@ function imageAbs(task) {
   const rootAbs = path.resolve(ROOT());
   if (!abs.startsWith(rootAbs + path.sep) && abs !== rootAbs) return null;   // 越出库根 ⇒ 不认
   try {
-    const relReal = path.relative(fs.realpathSync(rootAbs), fs.realpathSync(abs));
+    const relReal = path.relative(fs.realpathSync.native(rootAbs), fs.realpathSync.native(abs));
     if (relReal === '..' || relReal.startsWith('..' + path.sep) || path.isAbsolute(relReal)) return null;
     return fs.statSync(abs).isFile() ? abs : null;
   } catch { return null; }

@@ -945,6 +945,6 @@ function main() {
 
 /* 仅在被直接执行时跑 CLI；import 时不产生副作用（用例要 import 上面的纯函数对拍）。 */
 const SELF = fileURLToPath(import.meta.url);
-if (process.argv[1] && (() => { try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(SELF); } catch { return false; } })()) {
+if (process.argv[1] && (() => { try { return fs.realpathSync.native(process.argv[1]) === fs.realpathSync.native(SELF); } catch { return false; } })()) {
   process.exit(main());
 }

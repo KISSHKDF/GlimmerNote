@@ -66,6 +66,9 @@ function makeEnv(overrides) {
     + '  CTB.views.paper.__getSheet = () => sheet;\n'
     + '  CTB.views.paper.__commit = commitPaper;\n'
     + '  CTB.views.paper.__renderSheets = renderSheets;\n'
+    + '  CTB.views.paper.__loadLedgerCache = loadLedgerCache;\n'
+    + '  CTB.views.paper.__paintRepeat = paintRepeat;\n'
+    + '  CTB.views.paper.__ledgerError = () => _ledgerError;\n'
     + '})();\n');
   const paperSrc = ov['views/paper.js'] || read('views/paper.js');
   const patched = patch(paperSrc);
@@ -74,6 +77,8 @@ function makeEnv(overrides) {
 
   const { util: U, host: H, model: M, shell: S, views: V } = CTB;
   const calls = [];
+  const confirmations = [];
+  const repeatBox = { innerHTML: '' };
   H.readFile = async () => ({ text: JSON.stringify({ batches: [] }) });
   H.mark = async (op, a) => {
     calls.push({ op, ids: a.ids });
@@ -81,17 +86,17 @@ function makeEnv(overrides) {
     if (a.ids.includes('E0001')) return { code: 1, err: 'Error: 作答契约门禁 E0001：题干有 1 个空但没有逐空答案' };
     return { code: 0, out: '✔ 已组卷 P20261031-01' };
   };
-  S.confirm = async () => true;
+  S.confirm = async x => { confirmations.push(x); return true; };
   S.toast = () => { };
   S.render = () => { };
-  U.$id = () => null;
+  U.$id = id => id === 'ppRepeat' ? repeatBox : null;
   /* 篮子用内存实现（不碰浏览器 localStorage 的真实键名，避免污染） */
   let basket = [];
   M.basket = () => basket.slice();
   M.basketSet = list => { basket = list.slice(); };
   M.canGroup = () => true;
   M.state = { papers: [] };
-  return { CTB, U, H, M, S, V, calls, el, setBasket: l => { basket = l.slice(); }, basket: () => basket.slice() };
+  return { CTB, U, H, M, S, V, calls, confirmations, repeatBox, el, setBasket: l => { basket = l.slice(); }, basket: () => basket.slice() };
 }
 const srcOr = (a, b) => a || b;
 
@@ -111,6 +116,71 @@ function refs(ids) {
     await env.V.paper.__commit();
     A('正向基线 · 两题都入账时篮子被清空', env.basket().length === 0, '剩余 ' + JSON.stringify(env.basket()));
     A('正向基线 · 卷面仍含两题', /E0001/.test(env.V.paper.__renderSheets()) && /E0002/.test(env.V.paper.__renderSheets()), '');
+  }
+
+  /* 防重复提醒必须区分「空台账」与「台账读坏/读不到」：工具侧硬门禁仍保护写入，
+     但 UI 不得把失败伪装成没有历史、也不得静默继续。 */
+  console.log('\n== 台账读取失败不可伪装成空历史 ==');
+  {
+    const env = makeEnv();
+    env.H.readFile = async () => { throw new Error('权限不足 <测试>'); };
+    const batches = await env.V.paper.__loadLedgerCache();
+    env.V.paper.__paintRepeat();
+    A('读失败时缓存不是空数组（不能冒充无历史）', batches === null, String(batches));
+    A('读失败原因进入明确错误状态', /台账读取失败/.test(env.V.paper.__ledgerError()), env.V.paper.__ledgerError());
+    A('配卷页显示防重复提示不可用且安全转义错误文本', /防重复组卷提示不可用/.test(env.repeatBox.innerHTML) && !env.repeatBox.innerHTML.includes('<测试>'), env.repeatBox.innerHTML);
+
+    env.S.confirm = async x => { env.confirmations.push(x); return false; };
+    env.V.paper.__setSheet({ title: '失败提示测试卷', ans: true, form: {}, refs: refs(['E0001']) });
+    await env.V.paper.__commit();
+    A('保存前明确询问是否继续，并说明工具侧硬门禁仍在', env.confirmations.some(x => /防重复组卷提醒不可用/.test(x.title) && /工具侧防重复硬门禁/.test(x.bodyText || '')));
+    A('用户取消后没有调用写入工具', env.calls.length === 0, 'mark调用=' + env.calls.length);
+  }
+
+  {
+    const env = makeEnv();
+    env.H.readFile = async () => ({ text: '{"batches":{}}' });
+    const batches = await env.V.paper.__loadLedgerCache();
+    env.V.paper.__paintRepeat();
+    A('结构损坏时拒绝接受非数组 batches', batches === null && /缺少 batches 数组/.test(env.V.paper.__ledgerError()));
+    A('结构损坏时显示不可用状态而非「无重复题」', /防重复组卷提示不可用/.test(env.repeatBox.innerHTML));
+  }
+
+  console.log('\n== UI 台账字段契约与工具侧一致：坏历史必须显式不可用 ==');
+  {
+    const base = { paperId: 'P20261210-01', student: '测试生', date: '2026-12-10', items: ['M0001'], status: '待批改' };
+    const corruptions = [
+      ['缺少 paperId', b => { delete b.paperId; }],
+      ['paperId 有首尾空白', b => { b.paperId = ' ' + b.paperId + ' '; }],
+      ['缺少 student', b => { delete b.student; }],
+      ['student 有首尾空白', b => { b.student = ' 测试生 '; }],
+      ['缺少 date', b => { delete b.date; }],
+      ['date 有首尾空白', b => { b.date = ' 2026-12-10 '; }],
+      ['不存在的日期', b => { b.date = '2026-02-30'; }],
+      ['items 为空', b => { b.items = []; }],
+      ['items 含 null', b => { b.items = [null]; }],
+      ['题号有首尾空白', b => { b.items = [' M0001 ']; }],
+    ];
+    for (const [label, corrupt] of corruptions) {
+      const batch = JSON.parse(JSON.stringify(base));
+      corrupt(batch);
+      const env = makeEnv();
+      env.H.readFile = async () => ({ text: JSON.stringify({ batches: [batch] }) });
+      const batches = await env.V.paper.__loadLedgerCache();
+      env.V.paper.__paintRepeat();
+      A('★ ' + label + ' 被 UI 判为台账不可用（非空历史不能当空历史）',
+        batches === null && !!env.V.paper.__ledgerError());
+      A(label + ' 在配卷页显示不可用提示而非无重复题', /防重复组卷提示不可用/.test(env.repeatBox.innerHTML));
+    }
+  }
+
+  {
+    const env = makeEnv();
+    env.H.readFile = async () => ({ text: JSON.stringify({ batches: [] }) });
+    const batches = await env.V.paper.__loadLedgerCache();
+    env.V.paper.__paintRepeat();
+    A('真实空台账仍是正常空数组', Array.isArray(batches) && batches.length === 0 && !env.V.paper.__ledgerError());
+    A('真实空台账不显示读取故障提示', !/防重复组卷提示不可用/.test(env.repeatBox.innerHTML));
   }
 
   /* 主判据：E0001 被拦 ⇒ 剔除并继续 */

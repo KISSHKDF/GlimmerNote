@@ -124,12 +124,12 @@ async function warmAndSnapshot(port, lib, request = requestBytes) {
 
 /** 删除前验证绝对路径、临时父目录、前缀和非链接；只供本用例亲自 mkdtemp 的根。 */
 function removeOwnedTemp(dir, prefix) {
-  const abs = path.resolve(dir), parent = fs.realpathSync(os.tmpdir());
+  const abs = path.resolve(dir), parent = fs.realpathSync.native(os.tmpdir());
   if (path.dirname(abs).toLowerCase() !== parent.toLowerCase() || !path.basename(abs).startsWith(prefix)) {
     throw new Error('拒绝清理未核定临时路径');
   }
   if (!fs.existsSync(abs)) return;
-  if (fs.lstatSync(abs).isSymbolicLink() || fs.realpathSync(abs).toLowerCase() !== abs.toLowerCase()) {
+  if (fs.lstatSync(abs).isSymbolicLink() || fs.realpathSync.native(abs).toLowerCase() !== abs.toLowerCase()) {
     throw new Error('拒绝清理重解析临时根');
   }
   fs.rmSync(abs, { recursive: true, force: true });
@@ -351,7 +351,7 @@ async function main() {
     asserts++; if (!cond) fails++;
     console.log('  ' + (cond ? '✔ ' : '✖ ') + name + (detail ? ' [' + detail + ']' : ''));
   };
-  const out = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'gn-svg-' + process.pid + '-'));
+  const out = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'gn-svg-' + process.pid + '-'));
   const lib = path.join(out, 'lib'), outside = path.join(out, 'outside'), profile = path.join(out, 'edge-profile');
   const observer = path.join(out, 'observe-http.cjs');
   const servers = [], snapshots = [], hits = [];
