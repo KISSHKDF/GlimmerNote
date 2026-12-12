@@ -19,6 +19,7 @@
  *      通过真实派生桥验证每条异议是否出现，并用去掉裁决标记的反例证明防线有效。
  *   §4 改卡不许抹掉已裁决的记录（2026-11-29 第三个缺陷：改卡无条件重置 teacherConflict
  *      ⇒ 卡面写着"✔ 已裁决"、索引却显示未裁决 ⇒ 待办复活）。
+ *      显式变更红字后旧裁决失效；新冲突不得继承裁决，变成无冲突须清除旧对象。
  *
  * 数据纪律：所有样本均为内存数据或自造的 %TEMP%\gn-testlib-* 夹具；
  *   已登记前缀 ⇒ 退出即清。不读取或复制用户库。
@@ -232,6 +233,54 @@ const A = (label, ok, detail) => {
     A('★ 裁决痕迹 resolvedAt/resolvedAs 保留',
       it.teacherConflict && it.teacherConflict.resolvedAt === '2026-11-02' && it.teacherConflict.resolvedAs === '官方答案',
       JSON.stringify(it.teacherConflict));
+  }
+
+  /* 每种情形独立从已裁决 B/C 起步，防止前一用例结果成为下一用例的隐含前提。 */
+  for (const sample of [
+    { name: '仍冲突', teacher: 'D', changed: true, state: 'open' },
+    { name: '变无冲突', teacher: 'C', changed: true, state: 'none' },
+    { name: '归一化同值', teacher: ' Ｂ ', changed: false, state: 'resolved' },
+  ]) {
+    const base = E.allocTempDir('gn-testlib-');
+    const idxFile = path.join(base, '测试生', '_索引.json');
+    const cardDir = path.join(base, '测试生', '数学', 'M9001-测试卡');
+    fs.mkdirSync(cardDir, { recursive: true });
+    fs.writeFileSync(idxFile, JSON.stringify({
+      student: '测试生', grade: '九年级', subjects: { 数学: { items: [{
+        id: 'M9001', dir: 'M9001-测试卡', question: '测试题面', answer: 'C', studentAnswer: 'A',
+        answerSource: '官方答案', answerSourceNote: '菁优网同题页，答案 C', causeCode: 'K1',
+        confidence: 'high', sourceImageSha256: '0'.repeat(64), teacherAnswer: 'B', inkAttribution: '老师',
+        teacherConflict: { teacher: 'B', adopted: 'C', source: '官方答案', note: '旧红字冲突', at: '2026-11-01',
+          resolvedAt: '2026-11-02', resolvedAs: '官方答案', resolvedNote: '旧红字裁决依据' },
+      }] } },
+    }, null, 1), 'utf8');
+    fs.writeFileSync(path.join(cardDir, '错题记录.md'), '# M9001\n\n## 正确答案\n\n**C**\n', 'utf8');
+    const cardsFile = path.join(base, 'cards.json');
+    fs.writeFileSync(cardsFile, JSON.stringify({ cards: [{
+      id: 'M9001', subject: '数学', title: '测试卡', questionText: '测试题面', answer: 'C', studentAnswer: 'A',
+      answerSource: '官方答案', answerSourceNote: '菁优网同题页，答案 C', causeCode: 'K1',
+      confidence: 'high', sourceImageSha256: '0'.repeat(64), teacherAnswer: sample.teacher, inkAttribution: '老师',
+      notes: '合成红字变更回归',
+    }] }, null, 1), 'utf8');
+    const env = Object.assign({}, process.env, { CTB_DATA: base, CTB_TXN_DIR: path.join(base, '_txn') });
+    delete env.CTB_LOCK_TOKEN;
+    const r = spawnSync(process.execPath, [path.join(REPO, 'src', 'tools', '_录题入库.mjs'),
+      '改卡', 'M9001', '--file', cardsFile, '--student', '测试生', '--subject', '数学'],
+    { encoding: 'utf8', maxBuffer: 32e6, env, cwd: REPO, windowsHide: true });
+    const after = JSON.parse(fs.readFileSync(idxFile, 'utf8')).subjects.数学.items[0];
+    const tc = after.teacherConflict;
+    A('红字变更/' + sample.name + '：真实 CLI 成功', r.status === 0,
+      'exit=' + r.status + ' ' + String(r.stderr || '').slice(-240));
+    A('红字变更/' + sample.name + '：红字原文如实更新', after.teacherAnswer === sample.teacher, after.teacherAnswer);
+    const stateOk = sample.state === 'none' ? tc === null : !!tc && tc.teacher === sample.teacher && tc.adopted === 'C' &&
+      (sample.state === 'open'
+        ? ['resolvedAt', 'resolvedAs', 'resolvedNote'].every(k => !Object.prototype.hasOwnProperty.call(tc, k))
+        : tc.resolvedAt === '2026-11-02' && tc.resolvedAs === '官方答案' && tc.resolvedNote === '旧红字裁决依据');
+    A('红字变更/' + sample.name + '：冲突与裁决状态符合新红字', stateOk, JSON.stringify(tc));
+    const audit = String(r.stderr || '');
+    A('红字变更/' + sample.name + '：仅实际变更允许失效并留下原因', sample.changed
+      ? audit.includes('允许丢弃裁决痕迹') && audit.includes('红字内容已显式变更，旧裁决失效')
+      : !audit.includes('允许丢弃裁决痕迹'), audit.slice(-240));
   }
 
   /* ═══ §5 索引写守卫：裁决痕迹不许被静默丢掉 ═══ */

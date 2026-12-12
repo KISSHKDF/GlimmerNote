@@ -274,7 +274,8 @@ function sharedAreaChecks(root, students) {
   const sorted = students.slice().sort((a, b) => b.length - a.length);   // 长名优先，避免前缀歧义
   const out = [];
   const add = (area, p, r) => out.push({ area, path: p, name: path.basename(p), ok: !!r.ok, why: r.why || '', student: r.student || null });
-  const kids = (d) => listEntries(d) || [];
+  /* N12：任意层级的备份目录不属于 N13 命名样本，也不进合规率分母；同名文件与近名目录仍判。 */
+  const kids = (d) => (listEntries(d) || []).filter((e) => !(e.isDir && e.name === BACKUP_DIR));
 
   for (const e of kids(path.join(root, '_收件箱'))) add('_收件箱', path.join(root, '_收件箱', e.name), checkInboxName(e.name, sorted));
   for (const e of kids(path.join(root, '_盲解'))) add('_盲解', path.join(root, '_盲解', e.name), checkBlindName(e.name, sorted));

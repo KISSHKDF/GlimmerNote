@@ -314,6 +314,44 @@ greenCase('N12 `_备份-真源\\` 下沉到 `<小名>\\`（backupJson 写在被�
 greenCase('N12 `_备份-真源\\` 下沉到 `<小名>\\<学科>\\`，且其内的 `.bak` 属豁免', (lib) => {
   wf(path.join(lib, '小甲', '数学', '_备份-真源', '_索引.json.bak-20261106-235959'), '{}\n');
 });
+/* N12 同样适用于 G11 枚举的每一层：备份不是 N13 共用区样本，不进合规率分母。
+   每次只加一处，避免一个共用区的假阳掩盖另一个；备份内故意保留不合 N13 的历史名字。 */
+const SHARED_BACKUP_PARENTS = [
+  ['_收件箱'], ['_盲解'], ['_录题'], ['_撤卡留档'], ['组卷'],
+  ['_笔形'], ['_笔形', '小甲'], ['_笔形', '小甲', 'A'],
+];
+for (const parent of SHARED_BACKUP_PARENTS) {
+  const lib = freshLib();
+  const before = gateJson(lib);
+  wf(path.join(lib, ...parent, '_备份-真源', '历史不合命名.json.bak'), '{}\n');
+  const after = gateJson(lib);
+  A('【N12/G11】' + parent.join('/') + '/_备份-真源：合法备份不判红、不进命名分母',
+    before.code === 0 && after.code === 0 && after.json && after.json.violations.length === 0
+    && JSON.stringify(after.json.g11) === JSON.stringify(before.json.g11),
+    'exit=' + after.code + (after.json && after.json.violations.length ? ' ' + after.json.violations[0].why : ''));
+}
+/* 豁免只认精确目录名：同名文件、近名目录和备份旁的真违规仍必须红。 */
+for (const parent of SHARED_BACKUP_PARENTS) {
+  negCase('G11', parent.join('/') + '/_备份-真源 是文件而非目录', (lib) => {
+    wf(path.join(lib, ...parent, '_备份-真源'), '{}\n');
+  }, path.join(...parent, '_备份-真源'));
+  negCase('G11', parent.join('/') + '/_备份-真源-近名目录不享例外', (lib) => {
+    fs.mkdirSync(path.join(lib, ...parent, '_备份-真源-近名'), { recursive: true });
+    /* _笔形/<小名> 下标签自由命名；近名标签自身合法，但其中坏样本仍须判红。 */
+    wf(path.join(lib, ...parent, '_备份-真源-近名', '坏样本.json'), '{}\n');
+  }, path.join(...parent, '_备份-真源-近名'));
+}
+{
+  const lib = freshLib();
+  wf(path.join(lib, '_盲解', '_备份-真源', '历史.json.bak'), '{}\n');
+  const bad = path.join(lib, '_盲解', '小甲-数学-盲解清稿-第1路.md');
+  wf(bad, '# 不合规的真实形态（合成内容）\n');
+  const r = gateJson(lib);
+  A('【N12/G11】备份旁边的 -第1路 清稿仍精确点名判红',
+    r.code === 2 && V(r.json, 'G11').some(v => v.path === bad)
+    && !V(r.json, 'G11').some(v => v.path.includes('_备份-真源')),
+    'exit=' + r.code + ' ' + V(r.json, 'G11').map(v => v.path).join(' '));
+}
 greenCase('N5 描述正好 40 字符（上限边界正例）', (lib) => {
   mkCard(path.join(lib, '小甲', '数学'), 'M0003-' + '边'.repeat(DESC_MAX));
 });
@@ -845,19 +883,23 @@ if (!process.env.CTB_DATA_GATE) {
   A('⑥b 判据确实被改坏（patch 命中，不是空操作）', patched !== src, '');
   fs.writeFileSync(mutated, patched, 'utf8');
   let child;
+  /* 父进程在夹具卫生段已清理物化库；不要把已失效的 CTB_TEST_LIB / CTB_DATA 传给子进程。 */
+  const childEnv = Object.assign({}, process.env, { CTB_DATA_GATE: mutated });
+  delete childEnv.CTB_TEST_LIB;
+  delete childEnv.CTB_DATA;
   try {
     const out = execFileSync(process.execPath, [SELF], {
       encoding: 'utf8', cwd: REPO, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
-      env: Object.assign({}, process.env, { CTB_DATA_GATE: mutated }),
+      env: childEnv,
     });
     child = { code: 0, out: String(out) };
   } catch (e) {
-    child = { code: e.status == null ? -1 : e.status, out: String(e.stdout || '') };
+    child = { code: e.status == null ? -1 : e.status, out: String(e.stdout || ''), err: String(e.stderr || '') };
   }
   const failLines = child.out.split(/\r?\n/).filter((l) => l.startsWith('[FAIL]'));
   A('⑥c 判据改永假 ⇒ 阴性对照非零退出（判据是活的，不是恒真）', child.code !== 0, 'child exit=' + child.code + ' ｜ ' + (child.out.match(/RESULT=.*/) || [''])[0]);
   A('⑥d 失败点正是被改坏的那条判据（G9），不是别的原因', failLines.length > 0 && failLines.every((l) => l.includes('[G9]')),
-    failLines.length + ' 条 FAIL，首条：' + (failLines[0] || '（无）').slice(0, 160));
+    failLines.length + ' 条 FAIL，首条：' + (failLines[0] || '（无）').slice(0, 160) + (child.err ? '；子进程错误：' + child.err.slice(0, 240) : ''));
 }
 
 console.log('\nRESULT=' + (fails ? 'FAIL(' + fails + ')' : 'PASS') + ' 断言=' + asserts + (fails ? ' 失败=' + fails : ''));

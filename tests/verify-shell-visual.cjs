@@ -22,6 +22,34 @@ function cdpTimeout() { const v = Number(process.env.CTB_CDP_TIMEOUT); return Nu
 const PORT = +(process.env.CTB_CDP_PORT || 9223);
 const BASE = 'http://127.0.0.1:' + PORT;
 const OUT = path.join(ROOT, '_probe', 'shell-shots');
+function osWindowMonitor() {
+  const exe = path.join(ROOT, 'src', 'app', '拾光小册.exe').replace(/'/g, "''");
+  const command = [
+    "$ErrorActionPreference='Stop'",
+    'Add-Type \'using System; using System.Runtime.InteropServices; public static class WindowDpi { [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c); }\'',
+    'Add-Type -AssemblyName System.Windows.Forms',
+    `$p=@(Get-Process -Name '拾光小册' -ErrorAction Stop | Where-Object {$_.Path -eq '${exe}' -and $_.MainWindowHandle -ne 0})`,
+    'if($p.Count -ne 1){throw "Expected one development shell window"}',
+    '$h=$p[0].MainWindowHandle',
+    '$previous=[WindowDpi]::SetThreadDpiAwarenessContext([WindowDpi]::GetWindowDpiAwarenessContext($h))',
+    'if($previous -eq [intptr]::Zero){throw "Cannot read host monitor bounds"}',
+    'try {$b=[System.Windows.Forms.Screen]::FromHandle($h).Bounds; $dpi=[WindowDpi]::GetDpiForWindow($h)} finally {[void][WindowDpi]::SetThreadDpiAwarenessContext($previous)}',
+    '$previous=[WindowDpi]::SetThreadDpiAwarenessContext([intptr](-4))',
+    'if($previous -eq [intptr]::Zero){throw "Cannot read physical monitor bounds"}',
+    'try {$physical=[System.Windows.Forms.Screen]::FromHandle($h).Bounds} finally {[void][WindowDpi]::SetThreadDpiAwarenessContext($previous)}',
+    '[pscustomobject]@{pid=$p[0].Id;x=$b.X;y=$b.Y;width=$b.Width;height=$b.Height;physicalWidth=$physical.Width;physicalHeight=$physical.Height;dpi=$dpi}|ConvertTo-Json -Compress',
+  ].join('; ');
+  const text = require('child_process').execFileSync('powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', command],
+    { encoding: 'utf8', timeout: 10000, windowsHide: true }).trim();
+  return JSON.parse(text);
+}
+function pixelDimensionsMatch(cssW, cssH, dpr, pixels) {
+  const tolerance = Math.max(2, dpr);
+  return [cssW, cssH, dpr, pixels.width, pixels.height].every(x => Number.isFinite(x) && x > 0) &&
+    Math.abs(cssW * dpr - pixels.width) <= tolerance &&
+    Math.abs(cssH * dpr - pixels.height) <= tolerance;
+}
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const dec = u => { try { return decodeURIComponent(u || ''); } catch { return u || ''; } };
 let fails = 0, skips = 0, total = 0;   /* ★ 2026-11-13：total 供 `断言=N` 对账用（run.mjs 的断言数对账 fail-closed） */
@@ -135,8 +163,8 @@ class Cdp {
    * 现在测真正该测的**不变量**（换任何机器都成立）：
    *     · CSS 视口宽 ≤ 屏幕宽（窗口不可能比屏幕还宽）
    *     · CSS 视口 = 屏幕宽 × 剩余比例，且内缩量在合理范围（窗体确实铺满了屏幕）
-   *     · dpr = 系统实际缩放（用 JS 独立推一遍并与之比对，而非写死 1.25）
-   *     · 高分屏下 CSS 宽应是物理宽 ÷ dpr（这条能抓住"把设备像素当 CSS 像素"的真 bug）
+   *     · CSS 视口 × dpr 与实际截图像素一致（独立于宿主 DPI）
+   *     · CSS 屏幕 × dpr 与 OS 按开发壳 HWND 及其 DPI 上下文读出的边界一致
    */
   const vp = await c.evalJs(`JSON.stringify({w:innerWidth,h:innerHeight,dpr:devicePixelRatio,screenW:screen.width,screenH:screen.height,aw:outerWidth,ah:outerHeight})`);
   console.log('== 真实壳视口 ==', vp);
@@ -154,34 +182,38 @@ class Cdp {
      实测本机内缩=-1px ⇒ 不变量 1 通过、不变量 2 判红。
      ⇒ 判据统一成「内缩 ≥ -1px（允许 1px 边框差）且 ≤ 8% 屏宽」。 */
   A('★ 窗口铺满屏幕（左右内缩 ≤ 8% 屏宽，容许 1px 边框差）', inset >= -1 && inset <= V.screenW * 0.08, `内缩=${inset}px / 屏宽=${V.screenW}`);
-  /* 不变量 3：dpr 自洽 + 物理像素在合理区间。
-     ⚠⚠ 这里连踩两个坑，必须写下来：
-       坑1：`screen.width` 在 Chromium 里**已经是 CSS 像素**（本机实测 screen.width=2458 == innerWidth=2458，
-            而 Windows 报的**物理**分辨率是 3072 = 2458×1.25）。所以判"有没有把设备像素当 CSS 像素"
-            **不能**写成 `w ≈ screen.width / dpr` —— 我第一版就这么写，又造出一条恒红断言。
-       坑2：物理像素**不能要求是 8 的倍数**。Chromium 的 CSS 宽是取整过的（2458），
-            乘 1.25 得 3072.5 而不是 3072。要求整除同样会恒红（我第二版的错）。
-     正确判法：dpr 必须是常见系统缩放档位，且 物理像素 ≈ 屏幕宽×dpr 落在常见桌面分辨率区间内。 */
-  const phys = V.screenW * V.dpr;
-  A('★ dpr 落在常见系统缩放档位上', [1, 1.25, 1.5, 1.75, 2].some(x => Math.abs(V.dpr - x) < 0.01), `dpr=${V.dpr}（本机实测值，不写死）`);
-  A('★ 物理像素自洽：screen.width(CSS) × dpr 落在常见桌面分辨率区间',
-    phys >= 1280 && phys <= 8192,
-    `物理像素≈${phys.toFixed(0)}（${V.screenW} × ${V.dpr}）`);
-  // 自证：确保上面不是恒真 —— 错误的 dpr 必须让它判红。
-  // ⚠ 注意写法：这里断言的是"**错误的 dpr 不该通过**"，所以判据本身要写成
-  //   「错误值确实不满足主判据」。上次我写成 `![档位].some(...1.0...)`，
-  //   结果 1.0 恰好也不在档位里 → 表达式为 true → 恒真 → 门禁报红。教训见 L-422。
-  const inTier = d => [1, 1.25, 1.5, 1.75, 2].some(x => Math.abs(d - x) < 0.01);
-  A('★ 自证 · 判据有牙齿（错误的 dpr 不满足档位判据）',
-    inTier(1.3) === false && inTier(V.dpr) === true,
-    `坏 dpr=1.3（非系统档位）→ inTier=${inTier(1.3)}（应为 false）；实测 dpr=${V.dpr} → inTier=${inTier(V.dpr)}（应为 true）`);
-  // 自证二：不合理的 dpr 也必须让"物理像素区间"判红
-  const physOk = d => { const x = V.screenW * d; return x >= 1280 && x <= 8192; };
-  /* ⚠ 2026-10-16 修：坏值 4.0 在 2458 CSS 宽屏上超界，但在 1536 宽屏上 4.0×1536=6144 仍在界内 ⇒ 恒红。
-     改用 10.0：任何 ≥820 CSS px 的桌面屏都超界，跨机器成立。 */
-  A('★ 自证二 · 物理像素判据有牙齿（dpr 误取 10.0 时超出区间）',
-    physOk(10.0) === false && physOk(V.dpr) === true,
-    `假 ${V.screenW}×10=${(V.screenW * 10).toFixed(0)} 超界；实测 ${V.screenW}×${V.dpr}=${phys.toFixed(0)} 在界内`);
+  /* 不变量 3：dpr 自洽 + 与同一显示器的 OS 物理边界相符。
+      ⚠⚠ 这里连踩两个坑，必须写下来：
+        坑1：`screen.width` 在 Chromium 里**已经是 CSS 像素**（本机实测 screen.width=2458 == innerWidth=2458，
+             而 Windows 报的**物理**分辨率是 3072 = 2458×1.25）。所以判"有没有把设备像素当 CSS 像素"
+             **不能**写成 `w ≈ screen.width / dpr` —— 我第一版就这么写，又造出一条恒红断言。
+        坑2：物理像素**不能要求是 8 的倍数**。Chromium 的 CSS 宽是取整过的（2458），
+             乘 1.25 得 3072.5 而不是 3072。要求整除同样会恒红（我第二版的错）。
+      坑3："桌面常见分辨率至少 1280px"不是产品不变量；小屏设备也可能是真实桌面。
+      正确判法：先用实际截图核 DPR，再按开发壳 HWND 的 DPI 上下文比较显示器边界。
+      DPI 不感知宿主会被 Windows 虚拟化：本机宿主 1097×617 对应物理 1920×1080；
+      宿主 DPI=96 不是 WebView2 DPR（1.25），两者不能强制相等。 */
+  const monitor = osWindowMonitor();
+  const png = Buffer.from((await c.send('Page.captureScreenshot', { format: 'png' })).data, 'base64');
+  const raster = { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
+  const screenOk = (w, h, d) => pixelDimensionsMatch(w, h, d, monitor);
+  const rasterOk = d => pixelDimensionsMatch(V.w, V.h, d, raster);
+  const wrongDpr = V.dpr + 0.25;
+  console.log('== 开发壳 HWND 所在显示器（Windows）==', JSON.stringify(monitor));
+  A('★ dpr 与实际截图像素 / CSS 视口自洽', rasterOk(V.dpr), `CSS=${V.w}×${V.h}；截图=${raster.width}×${raster.height}；dpr=${V.dpr}`);
+  A('★ CSS 屏幕 × dpr 与同一显示器 OS 宿主坐标边界相符',
+    screenOk(V.screenW, V.screenH, V.dpr),
+    `浏览器≈${Math.round(V.screenW * V.dpr)}×${Math.round(V.screenH * V.dpr)}；OS宿主=${monitor.width}×${monitor.height}；OS物理=${monitor.physicalWidth}×${monitor.physicalHeight}`);
+  A('★ 自证 · 判据有牙齿（错误 dpr 不匹配实际截图）',
+    !rasterOk(wrongDpr) && rasterOk(V.dpr),
+    `坏 dpr=${wrongDpr}→${rasterOk(wrongDpr)}；实测 dpr=${V.dpr}→${rasterOk(V.dpr)}`);
+  // 自证二：错误 DPR 与错误宽度都必须被同一显示器边界判据拒绝。
+  const wrongWidth = V.screenW + Math.max(100, Math.round(V.screenW * 0.1));
+  A('★ 自证二 · 物理像素判据有牙齿（错 dpr 与错宽度都判红）',
+    screenOk(V.screenW, V.screenH, V.dpr) &&
+    !screenOk(V.screenW, V.screenH, wrongDpr) &&
+    !screenOk(wrongWidth, V.screenH, V.dpr),
+    `OS宿主=${monitor.width}×${monitor.height}；正确=${screenOk(V.screenW, V.screenH, V.dpr)}；坏dpr→${screenOk(V.screenW, V.screenH, wrongDpr)}；错误宽=${wrongWidth}→${screenOk(wrongWidth, V.screenH, V.dpr)}`);
 
   /* ② 通道标识：宿主模式应为 shell */
   const mode = await c.evalJs(`String(window.ctbMode||(CTB.host&&CTB.host.mode)||'?')`);

@@ -28,6 +28,34 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+function osWindowMonitor() {
+  const exe = path.join(ROOT, 'src', 'app', '拾光小册.exe').replace(/'/g, "''");
+  const command = [
+    "$ErrorActionPreference='Stop'",
+    'Add-Type \'using System; using System.Runtime.InteropServices; public static class WindowDpi { [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c); }\'',
+    'Add-Type -AssemblyName System.Windows.Forms',
+    `$p=@(Get-Process -Name '拾光小册' -ErrorAction Stop | Where-Object {$_.Path -eq '${exe}' -and $_.MainWindowHandle -ne 0})`,
+    'if($p.Count -ne 1){throw "Expected one development shell window"}',
+    '$h=$p[0].MainWindowHandle',
+    '$previous=[WindowDpi]::SetThreadDpiAwarenessContext([WindowDpi]::GetWindowDpiAwarenessContext($h))',
+    'if($previous -eq [intptr]::Zero){throw "Cannot read host monitor bounds"}',
+    'try {$b=[System.Windows.Forms.Screen]::FromHandle($h).Bounds; $dpi=[WindowDpi]::GetDpiForWindow($h)} finally {[void][WindowDpi]::SetThreadDpiAwarenessContext($previous)}',
+    '$previous=[WindowDpi]::SetThreadDpiAwarenessContext([intptr](-4))',
+    'if($previous -eq [intptr]::Zero){throw "Cannot read physical monitor bounds"}',
+    'try {$physical=[System.Windows.Forms.Screen]::FromHandle($h).Bounds} finally {[void][WindowDpi]::SetThreadDpiAwarenessContext($previous)}',
+    '[pscustomobject]@{pid=$p[0].Id;x=$b.X;y=$b.Y;width=$b.Width;height=$b.Height;physicalWidth=$physical.Width;physicalHeight=$physical.Height;dpi=$dpi}|ConvertTo-Json -Compress',
+  ].join('; ');
+  const text = require('child_process').execFileSync('powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', command],
+    { encoding: 'utf8', timeout: 10000, windowsHide: true }).trim();
+  return JSON.parse(text);
+}
+function pixelDimensionsMatch(cssW, cssH, dpr, pixels) {
+  const tolerance = Math.max(2, dpr);
+  return [cssW, cssH, dpr, pixels.width, pixels.height].every(x => Number.isFinite(x) && x > 0) &&
+    Math.abs(cssW * dpr - pixels.width) <= tolerance &&
+    Math.abs(cssH * dpr - pixels.height) <= tolerance;
+}
 
 /* ★ 2026-10-23 程序与数据分家：工具在 src\tools\，数据在库根（见 tests\_测试环境.cjs） */
 const E = require('./_测试环境.cjs');
@@ -382,27 +410,31 @@ window.__SWSTUB = { calls: [], n: 0, dl: 0, confirms: 0, prints: 0 };
      （本机实测 screen.width=2458 == innerWidth=2458；Windows 报的物理分辨率是 3072 = 2458×1.25）。
      所以"有没有把设备像素当 CSS 像素"**不能**写成 `w ≈ screen.width / dpr` ——
      我第一版就这么写，又造出一条恒红断言（期望 1966 vs 实际 2458）。
-     正确判法：dpr 在常见档位 + 物理像素落在常见桌面分辨率区间。
+      坑3："常见桌面分辨率至少 1280px"不是产品不变量，小屏设备也可能是真实桌面。
+      正确判法：实际截图核 DPR，再按开发壳 HWND 的 DPI 上下文比较显示器边界。
+      DPI 不感知宿主的坐标会被 Windows 虚拟化，宿主 DPI=96 不能与 WebView2 DPR 强等。
       ⚠⚠ 连踩两坑（写下来免得再犯）：坑1 `screen.width` 已是 CSS 像素（2458==2458，物理 3072=2458×1.25）
       ⇒ 不能写 `w ≈ screen.width/dpr`（我第一版的错）；坑2 物理像素不能要求 8 的倍数
       （CSS 宽取整过，2458×1.25=3072.5，我第二版的错）。 */
-  const phys = Math.round(vp.sw * vp.dpr);
+  const monitor = osWindowMonitor();
+  const png = Buffer.from((await c.send('Page.captureScreenshot', { format: 'png' })).data, 'base64');
+  const raster = { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
+  const screenOk = (w, h, d) => pixelDimensionsMatch(w, h, d, monitor);
+  const rasterOk = d => pixelDimensionsMatch(vp.w, vp.h, d, raster);
+  const wrongDpr = vp.dpr + 0.25;
+  console.log('== 开发壳 HWND 所在显示器（Windows）==', JSON.stringify(monitor));
   A('★ CSS 视口宽 ≤ 屏幕宽', vp.w <= vp.sw + 1, `w=${vp.w} screen=${vp.sw}`);
-  A('★ dpr 落在常见系统缩放档位（本机实测，不写死）', [1, 1.25, 1.5, 1.75, 2].some(x => Math.abs(vp.dpr - x) < 0.01), `dpr=${vp.dpr}`);
-  A('★ 物理像素自洽：screen.width(CSS) × dpr 落在常见桌面分辨率区间',
-    phys >= 1280 && phys <= 8192, `物理像素≈${phys}（${vp.sw} × ${vp.dpr}）`);
-  /* 自证条（⚠ 上次写成恒真，教训见 L-422）：
-     断言的是"错误的 dpr 不该满足主判据"，不是"错误的 dpr 该满足"。
-     写法必须是 inTier(坏值)===false && inTier(实测值)===true —— 这样才既证明有牙齿、又能真绿。 */
-  const inTier = d => [1, 1.25, 1.5, 1.75, 2].some(x => Math.abs(d - x) < 0.01);
-  const physOk = d => { const x = Math.round(vp.sw * d); return x >= 1280 && x <= 8192; };
-  /* ⚠ 2026-10-16 修：坏值原先用 4.0 —— 在写测试的那台 2458 CSS 宽屏上 4.0×2458=9832>8192 超界成立，
-     但在 1536 CSS 宽的机器上 4.0×1536=6144<8192 **仍在界内** ⇒ 断言恒红（又一个"写死当年机器"的坑）。
-     改用 10.0：任何 ≥820 CSS px 的真实桌面屏都超界（1024×10=10240>8192），跨机器成立。 */
-  A('★ 自证 · 判据有牙齿（错误 dpr 不满足档位与区间判据）',
-    inTier(1.3) === false && inTier(10.0) === false && physOk(10.0) === false
-    && inTier(vp.dpr) === true && physOk(vp.dpr) === true,
-    `坏 dpr=1.3/10.0 → 档位 ${inTier(1.3)}/${inTier(10.0)}（应 false），区间 ${physOk(10.0)}（应 false）；实测 dpr=${vp.dpr} → 档位 ${inTier(vp.dpr)}（应 true）区间 ${physOk(vp.dpr)}（应 true）`);
+  A('★ dpr 与实际截图像素 / CSS 视口自洽', rasterOk(vp.dpr), `CSS=${vp.w}×${vp.h}；截图=${raster.width}×${raster.height}；dpr=${vp.dpr}`);
+  A('★ CSS 屏幕 × dpr 与同一显示器 OS 宿主坐标边界相符',
+    screenOk(vp.sw, vp.sh, vp.dpr),
+    `浏览器≈${Math.round(vp.sw * vp.dpr)}×${Math.round(vp.sh * vp.dpr)}；OS宿主=${monitor.width}×${monitor.height}；OS物理=${monitor.physicalWidth}×${monitor.physicalHeight}`);
+  /* 自证条：实际截图与 OS 边界不动，只改变 DPR 或 CSS 宽，两个错误都必须被拒绝。 */
+  const wrongWidth = vp.sw + Math.max(100, Math.round(vp.sw * 0.1));
+  A('★ 自证 · 判据有牙齿（错误 dpr 与错误宽度都不匹配 OS 边界）',
+    !rasterOk(wrongDpr) && rasterOk(vp.dpr) &&
+    screenOk(vp.sw, vp.sh, vp.dpr) && !screenOk(vp.sw, vp.sh, wrongDpr) &&
+    !screenOk(wrongWidth, vp.sh, vp.dpr),
+    `坏 dpr=${wrongDpr}→截图匹配${rasterOk(wrongDpr)}；坏宽=${wrongWidth}；OS宿主=${monitor.width}×${monitor.height}；正确=${screenOk(vp.sw, vp.sh, vp.dpr)}，坏dpr=${screenOk(vp.sw, vp.sh, wrongDpr)}，坏宽=${screenOk(wrongWidth, vp.sh, vp.dpr)}`);
 
   /* ---- 1 localStorage 状态隔离（L-405） ---- */
   const LS_SNAP = await c.evalJs(`(function(){var o={};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);o[k]=localStorage.getItem(k);}return JSON.stringify(o);})()`);

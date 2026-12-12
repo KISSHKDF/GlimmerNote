@@ -18,11 +18,13 @@
  *   D. 阴性自证：没有样式 / 样式被藏 / 题面要加点却没标记 / 两个字一个标记 —— 判定函数必须报红
  *      （否则门禁永远绿 = 假门禁，同 L-175）。
  *
- * 全部样本在内存中构造，不读用户库、不起壳。退出码 0=全绿。
+ * 样本只在内存与临时合成库中构造，不读用户库、不起壳。退出码 0=全绿。
  */
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { spawnSync } = require('child_process');
+const E = require('./_测试环境.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 let fails = 0, total = 0;   /* ★ 2026-11-13：total 供 `断言=N` 对账用 */
@@ -154,6 +156,60 @@ function runAll() {
     ]) {
       const broken = GATE.judgeCss('.rd{position:relative}.rd::after{' + body + '}.other{background:red;border-radius:50%}');
       A('D9 ' + name + ' 不能借别处背景或圆角假绿', !broken.ok && broken.problems.some(p => p.code === 'style-invisible'));
+    }
+  }
+
+  /* ================= C. 真实 CLI 的开发/部署布局 ================= */
+  {
+    const wf = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text, 'utf8'); };
+    const run = (tool, lib) => {
+      const r = spawnSync(process.execPath, [tool, '门禁', '--json'], {
+        encoding: 'utf8', timeout: 10000,
+        env: Object.assign({}, process.env, { CTB_DATA: lib }),
+      });
+      let json = null;
+      try { json = JSON.parse(r.stdout); } catch { }
+      return { code: r.status, json, err: r.error ? r.error.message : r.stderr };
+    };
+    for (const layout of ['源码', '部署']) for (const folder of ['plain', '路径 含空格%#']) {
+      const base = path.join(E.allocTempDir('gn-testlib-'), folder);
+      const app = path.join(base, layout === '源码' ? 'src' : 'app');
+      const tools = path.join(app, 'tools');
+      const web = layout === '源码' ? path.join(app, 'app') : app;
+      E.copyToolDeps(['_着重号门禁.mjs'], tools);
+      wf(path.join(web, 'index.html'), '<!doctype html>\n');
+      const cssFile = path.join(web, 'css', 'app.css');
+      wf(cssFile, css);
+      const lib = path.join(base, 'data');
+      wf(path.join(lib, '_索引.json'), JSON.stringify({ student: '合成', subject: '语文', items: [
+        { id: 'Y0001', dir: 'Y0001-加点', question: SAMPLES[0].question },
+      ] }));
+      const stemFile = path.join(lib, 'Y0001-加点', '题干.html');
+      wf(stemFile, SAMPLES[0].stem);
+      const tool = path.join(tools, '_着重号门禁.mjs');
+      const tag = layout + '/' + folder;
+      const good = run(tool, lib);
+      A('C1 ' + tag + '：真实 CLI 正确读取界面根 CSS，合法卡全绿',
+        good.code === 0 && good.json && good.json.ok && good.json.style.ok
+        && good.json.stats.total === 1 && good.json.stats.withMarks === 1,
+        'exit=' + good.code + ' ' + (good.json ? JSON.stringify(good.json.style) : good.err));
+
+      /* 部署时即使错误的 app/app/css 里有好样式，也不能掩盖实际界面样式损坏。 */
+      if (layout === '部署') wf(path.join(web, 'app', 'css', 'app.css'), css);
+      wf(cssFile, '.other{background:red}\n');
+      const badCss = run(tool, lib);
+      A('C2 ' + tag + '：实际 CSS 缺 .rd 仍 exit 1（不借错误目录样式变绿）',
+        badCss.code === 1 && badCss.json && !badCss.json.ok && !badCss.json.style.ok
+        && badCss.json.style.problems.some(p => p.code === 'style-missing'),
+        'exit=' + badCss.code);
+
+      wf(cssFile, css);
+      wf(stemFile, '<p>读出加点字的读音：春风。</p>');
+      const badCard = run(tool, lib);
+      A('C3 ' + tag + '：样式正常而题面缺标记仍 exit 1',
+        badCard.code === 1 && badCard.json && !badCard.json.ok && badCard.json.style.ok
+        && badCard.json.stats.block === 1 && badCard.json.cards['合成|Y0001'].ok === false,
+        'exit=' + badCard.code);
     }
   }
 

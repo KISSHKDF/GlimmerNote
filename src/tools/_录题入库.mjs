@@ -994,6 +994,8 @@ function cmdFix() {
     if (c.difficulty !== undefined) it.difficulty = c.difficulty || '中';
     if (c.answerSource !== undefined) it.answerSource = c.answerSource || '未能确认';
     if (c.answerSourceNote !== undefined) it.answerSourceNote = c.answerSourceNote || '';
+    /* 必须在覆盖旧红字之前比较；省略或仅归一化写法不同不使既有裁决失效。 */
+    const inkChanged = typeof c.teacherAnswer === 'string' && normInk(c.teacherAnswer) !== normInk(it.teacherAnswer);
     it.teacherAnswer = typeof c.teacherAnswer === 'string' ? c.teacherAnswer : (it.teacherAnswer || '');
     /* ★ 2026-11-07（红字归属）：改卡时归属一并更新；没给归属但有红字 ⇒ 回落「未确认」，
        不许默默沿用旧归属（红字内容变了，归属可能也变了）。 */
@@ -1012,9 +1014,8 @@ function cmdFix() {
          ② 本次改卡**没产生冲突**（红字没变、或红字只是描述/答案片段）⇒ **保留原冲突对象**
             （含裁决痕迹），不再置 null。
          ③ 改卡**明确换掉了红字**（本次给了不同的 teacherAnswer）⇒ 旧裁决针对的是旧红字，
-            **裁决失效**，重置为新冲突（未裁决）——这是唯一允许清掉裁决痕迹的情形。 */
+             **裁决失效**，重置为新冲突（未裁决）——这是唯一允许清掉裁决痕迹的情形。 */
     const prevConflict = (it.teacherConflict && typeof it.teacherConflict === 'object') ? it.teacherConflict : null;
-    const inkChanged = c.teacherAnswer !== undefined && normInk(c.teacherAnswer) !== normInk(it.teacherAnswer);
     if (teacherConflictOf(c)) {
       const nc = { teacher: c.teacherAnswer, adopted: c.answer || '', source: c.answerSource, note: String(c.notes || '').slice(0, 300), at: today() };
       if (prevConflict && prevConflict.resolvedAt && !inkChanged) {
@@ -1036,11 +1037,11 @@ function cmdFix() {
     hit.j.updatedAt = today();
     /* ★ 2026-11-29：走**索引写守卫**（裁决痕迹单调性保护）。
        这条路径正是 2026-11-28 抹掉 E0080~E0085 裁决痕迹的元凶（改卡无条件重置 teacherConflict）。
-       现在上面那三情形已把痕迹保住，守卫是**第二道防线**：万一将来又有别的写法漏了，
-       它会**响亮拒绝写入**而不是静默丢字段。 */
+       只有显式变更红字可让旧裁决失效，其余丢痕迹仍由守卫**响亮拒绝写入**。 */
     writeIndexGuarded(hit.idxFile, hit.j, {
       write: (f, o) => tx.writeJson(f, o, { backup: !DRY, newline: true }),
-      label: '_录题入库 改卡 ' + cardId,
+      allowDropAdjudication: inkChanged,
+      label: '_录题入库 改卡 ' + cardId + (inkChanged ? '（红字内容已显式变更，旧裁决失效）' : ''),
     });
 
     /* ④e 配图登记（如实登记，见入库器里同一段注释的说明）：

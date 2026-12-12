@@ -26,7 +26,7 @@
  */
 import fs from 'fs';
 import path from 'path';
-import { libraryRoot } from './_库根.mjs';
+import { libraryRoot, WEB_ROOT } from './_库根.mjs';
 /* ★ 2026-11-04（M1·实测）：参数解析改走**唯一实现** `_参数.mjs`。
    本工具只有 `--json` 一个开关（布尔），没有带值 flag。 */
 import { parseArgs, COMMON_VALUE_FLAGS } from './_参数.mjs';
@@ -34,7 +34,7 @@ import { indexFiles } from './_题库发现.mjs';
 
 const ROOT = libraryRoot();
 const STEM = '题干.html';
-const CSS_FILES = ['css/app.css'];          // 相对 WEB_APP：界面样式唯一真源
+const CSS_FILES = ['css/app.css'];          // 相对 WEB_ROOT：界面样式唯一真源
 
 const argv = process.argv.slice(2);
 /* ★ 2026-11-04（M1·实测）：参数解析改走**唯一实现** `_参数.mjs`。
@@ -166,7 +166,7 @@ export function judgeCss(cssText) {
 }
 
 /* ---------- CLI ---------- */
-const cssPath = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', 'app', CSS_FILES[0]);
+const cssPath = path.join(WEB_ROOT, ...CSS_FILES);
 const css = fs.existsSync(cssPath) ? fs.readFileSync(cssPath, 'utf8') : '';
 
 switch (action) {
