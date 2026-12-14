@@ -318,7 +318,8 @@
      契约：payload = {student, ids, as:'官方答案'|'红字参考', note}
      —— `as` 只有这两个方向（「老师定案」已在 2026-11-07 废除，见 _标记复习.mjs 的响亮拒绝）。 */
   H.conflictResolve = async function (payload) {
-    if (H.mode === 'shell') return bridge('conflictResolve', payload, 180000);
+    // 裁决和全量重建依次执行，各自最长 180 秒和 300 秒，另留回包时间。
+    if (H.mode === 'shell') return bridge('conflictResolve', payload, 510000);
     throw new Error('红字异议裁决需要桌面壳通道（拾光小册.exe）');
   };
   /* ★ 2026-10-23 新增：新建学生（空库第一步）。

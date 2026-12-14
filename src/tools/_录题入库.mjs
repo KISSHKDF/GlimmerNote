@@ -46,6 +46,7 @@ import { flatComplexFractions, flatComplexFractionMsg } from './_分数.mjs';
 /* ★ 2026-11-12（审计 F04）：`answerSource` 取值契约的**唯一真源**（原先 3 处代码 + 2 份配方 schema
    各写一份，且精确集/前缀集两种语义并存 ⇒ `_盲解复核` 自己写的带限定值会被本文件判非法）。 */
 import { isInContract, isRetiredSource, isOfficialSource } from './_来源.mjs';
+import { blindAnswerFingerprint, markAnswerChange } from './_盲解答案.mjs';
 /* ★ 2026-11-13（批次 4 / 相似度判重）：录入时提示"库里可能已经有这道题了"（只提示，不拦）。 */
 import { findSimilar } from './_相似度.mjs';
 import { indexFiles } from './_题库发现.mjs';
@@ -983,7 +984,11 @@ function cmdFix() {
     if (c.srcBook !== undefined) it.srcBook = String(c.srcBook || '').slice(0, 120);
     if (c.srcEdition !== undefined) it.srcEdition = String(c.srcEdition || '').slice(0, 120);
     if (c.questionText !== undefined) it.question = String(c.questionText || '').replace(/\s+/g, ' ').trim();
-    if (c.answer !== undefined) it.answer = c.answer || '';
+    if (c.answer !== undefined) {
+      const previous = blindAnswerFingerprint(it);
+      it.answer = c.answer || '';
+      markAnswerChange(it, previous);
+    }
     if (c.studentAnswer !== undefined) it.studentAnswer = c.studentAnswer || '';
     if (Array.isArray(c.kpoints)) it.kpoints = c.kpoints;
     if (c.causeCode !== undefined) { it.causeCode = c.causeCode || ''; it.causeLayer = String(c.causeCode || '')[0] || ''; }

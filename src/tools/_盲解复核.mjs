@@ -66,6 +66,7 @@ import { indexFiles } from './_题库发现.mjs';
 import { figureSignatureV2 as figureSignatureV2Shared, figureSignatureV3 as figureSignatureV3Shared } from './_图形签名.mjs';
 /* ★ 2026-11-12（审计 F04）：`answerSource` 取值契约与合格性判据的唯一真源。 */
 import { isAcceptableSource } from './_来源.mjs';
+import { blindAnswerFingerprint, currentBlindPair } from './_盲解答案.mjs';
 /* ★ 2026-11-29：红字归一化收敛到 `_红字冲突.mjs`（唯一真源，避免两处各抄一份必然漂移）。 */
 import { normInk } from './_红字冲突.mjs';
 import { assertReviewRegistration } from './_复核队列.mjs';
@@ -153,7 +154,7 @@ function answerSourceOk(it) {
   return isAcceptableSource(s, { independentProof: VERIFIED.includes(String((it && it.blindStatus) || '')) });
 }
 function fillAnswerSource(it, rec, { dry = false } = {}) {
-  if (!it || !rec) return null;
+  if (!it || !currentBlindPair(it, rec)) return null;
   const l1 = rec.lane1, l2 = rec.lane2;
   if (!l1 || !l2) return null;                                                                    // ② 只跑了一路
   if (!VERIFIED.includes(l1.verdict) || !VERIFIED.includes(l2.verdict)) return null;
@@ -452,11 +453,19 @@ function stemMtimeAfterBlind(x) {
   return mday > at;
 }
 
-/** 盲解结论是否仍然有效：状态已通过/已修正，且题干指纹与盲解当时一致（题干或**图形**被改过即失效） */
+// 只读动作在同一把库锁下复用台账。清稿、状态、现指纹和门禁共用判据。
+let readOnlyLanes;
+function pairOf(x) {
+  readOnlyLanes ??= loadLanes().lanes;
+  return readOnlyLanes[x.student + '|' + x.item.id];
+}
+/** 历史结论和当前有效性分开，改卡不抹除旧回执。 */
 function freshState(x) {
   const it = x.item;
   if (!VERIFIED.includes(it.blindStatus)) return it.blindStatus || '未盲解';
   if (!it.blindFingerprint) return '待重盲解';                 // 旧记录无指纹（v1.8 补跑前）
+  const pair = pairOf(x);
+  if (!currentBlindPair(it, pair) || !VERIFIED.includes(composeStatus(pair))) return '待重盲解';
   return it.blindFingerprint === currentFingerprint(x) ? '有效' : '待重盲解';
 }
 
@@ -556,7 +565,7 @@ switch (action) {
          从此"换图"也会让结论失效（v2 只认内联 svg/img，换掉 `题图.jpg` 指纹不动）。 */
       const fp = fingerprint(stemOf({ dirAbs: info[id].dirAbs, item: it }).text, figureSignature({ dirAbs: info[id].dirAbs }));
       const rec = lanes.lanes[key] || (lanes.lanes[key] = {});
-      rec[lane] = { verdict: st, at: date, solver, note: opt.note || '', fp, fpVer: 3,
+      rec[lane] = { verdict: st, at: date, solver, note: opt.note || '', fp, fpVer: 3, answerFp: blindAnswerFingerprint(it),
         ...(reviewReceipt || {}), fixed: st === '已修正' || (rec[lane] && rec[lane].fixed) || false };
       if (opt.layer) rec[lane].layer = String(opt.layer);            // text | fig —— 图形题必须登记图形层
       if (opt.overruled) { rec[lane].overruled = true; rec[lane].overruledNote = String(opt.note || ''); }
@@ -568,6 +577,7 @@ switch (action) {
         + (composed === '待双路' ? ' ｜ 另一路未跑，禁止组卷' : '');
       it.blindFingerprint = fp;
       it.blindFingerprintVer = 3;
+      it.blindAnswerRequired = true;
       /* 顺带补 answerSource（见 fillAnswerSource 注释）：只补字段缺失/空串的卡，已有值一律不动 */
       const asVal = fillAnswerSource(it, rec);
       log.push(`   ${id} ${lane} → ${st} ｜ 合成=${composed}  fp=${fp}` +
@@ -711,9 +721,8 @@ switch (action) {
     const problems = [];
     const cards = {};
     /* 台账（真源）与索引缓存的一致性：不一致就是"有人绕开工具手改了索引"，必须点名 */
-    const lanesDB = loadLanes();
     for (const x of rows) {
-      const l = lanesDB.lanes[x.student + '|' + x.item.id];
+      const l = pairOf(x);
       if (!l) continue;
       const want = composeStatus(l);
       if ((x.item.blindStatus || '未盲解') !== want) problems.push(`${x.student}|${x.item.id}[台账=${want} 索引=${x.item.blindStatus || '未盲解'}]`);
@@ -762,7 +771,7 @@ switch (action) {
       for (const x of rows) {
         if (x.item.status === '已归档' || !isFigureCard(x.dirAbs)) continue;
         const lanesOf = ['lane1', 'lane2'].map(ln => {
-          const r = lanesDB.lanes[x.student + '|' + x.item.id];
+          const r = pairOf(x);
           return r && r[ln] ? r[ln] : null;
         });
         const figLanes = lanesOf.filter(r => r && r.layer === 'fig').length;
@@ -799,7 +808,7 @@ switch (action) {
     const allowEmpty = opt['allow-empty'] || opt.allowEmpty;
     if (!rows.length) {
       if (action === '门禁' && !allowEmpty) problems.push('筛选命中 0 条：--student/--subject/--ids 是否写错？（空集不算通过；确实要放行加 --allow-empty）');
-      else console.log('（无匹配题目）');
+      else if (!opt.json) console.log('（无匹配题目）');
     }
 
     const byGroup = new Map();
@@ -818,7 +827,7 @@ switch (action) {
       bad += live.length - ok; liveAll += live.length;
       if (!opt.json) {
         console.log(`── ${k}（在册 ${live.length} 题 · 盲解有效 ${ok}/${live.length}${live.length ? ' = ' + Math.round(100 * ok / live.length) + '%' : ''}）`);
-        console.log(`   已通过 ${cnt['已通过']} ｜ 已修正 ${cnt['已修正']} ｜ 待双路 ${cnt['待双路']} ｜ 不一致 ${cnt['不一致']} ｜ 未盲解 ${cnt['未盲解']}${stale.length ? ' ｜ ⚠ 待重盲解(题干已改) ' + stale.length : ''}`);
+        console.log(`   已通过 ${cnt['已通过']} ｜ 已修正 ${cnt['已修正']} ｜ 待双路 ${cnt['待双路']} ｜ 不一致 ${cnt['不一致']} ｜ 未盲解 ${cnt['未盲解']}${stale.length ? ' ｜ ⚠ 待重盲解(题面、答案或双路证据失效) ' + stale.length : ''}`);
       }
       if (action === '门禁') {
         const miss = live.filter(x => freshState(x) !== '有效');
@@ -870,7 +879,7 @@ switch (action) {
         recorded: x.item.blindFingerprint || '',
         ver: Number(x.item.blindFingerprintVer || 1),
         match: cur === (x.item.blindFingerprint || ''),
-        fresh: freshState({ item: x.item, dirAbs: x.dirAbs }),
+        fresh: freshState(x),
       });
     }
     if (opt.json) console.log(JSON.stringify({ ok: true, count: out.length, rows: out }));

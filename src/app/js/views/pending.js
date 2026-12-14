@@ -603,7 +603,7 @@
 
      裁决的两个方向（`_标记复习.mjs 异议裁决` 的唯一两个取值，2026-11-07 起「老师定案」已废除）：
        · `官方答案` —— 保留采用答案（权威性来自独立来源：独立判卷 / 官方答案页，与红笔无关）；
-       · `红字参考` —— **只把红字记为参考**，不改答案。
+       · `红字参考` —— 不采信红字。若采用答案仅来自红字，工具会清空它。
      ⚠ 两者都**必须**写依据（`--note`）：工具侧硬性要求，界面这边也先拦一道。 */
   async function resolveConflict(id, as) {
     const p = viewList.find(x => x.id === id);
@@ -622,12 +622,25 @@
       const st = await H.conflictResolve({ student: p.student, ids: p.cardId, as, note });
       /* 壳回 {ok, code, out, err, state}。`ok===false` ⇒ 工具拒绝（代码非 0）；
          `ok===true` 但 `code!==0` ⇒ 也算失败（壳已透传工具真实退出码，D-01 审计口径）。 */
-      if (st && st.ok === false) throw new Error(st.error || st.toolOut || '工具拒绝');
-      if (st && st.code != null && Number(st.code) !== 0) throw new Error(st.err || st.out || ('工具退出码 ' + st.code));
-      try { M.applyState((st && st.state) || st); }
-      catch (e2) {
-        console.error(e2);
-        S.toast('裁决已落库，但状态包应用失败：' + e2.message + '——点右上 ⟳ 重刷', 'warn', 9000);
+      if (!st || st.ok !== true) throw new Error((st && (st.error || st.toolOut)) || '未收到裁决回执');
+      if (st.code != null && Number(st.code) !== 0) throw new Error(st.err || st.out || ('工具退出码 ' + st.code));
+      try {
+        if (st.stateRefreshError) throw new Error(st.stateRefreshError);
+        M.applyState(st.state);
+      } catch (e) {
+        /* 磁盘上的旧许可已随裁决撤销，页面里仍可能留有先前的快照。 */
+        if (M.state && Array.isArray(M.state.data)) {
+          const key = p.student + '|' + p.cardId;
+          const state = Object.assign({}, M.state);
+          state.admit = Object.assign({}, state.admit);
+          state.admit[key] = { ok: false, why: '裁决后状态未更新，请全量重建' };
+          state.blindFresh = Object.assign({}, state.blindFresh);
+          state.blindFresh[key] = '待重盲解';
+          M.applyState(state);
+          S.render();
+        }
+        S.toast('裁决已保存，状态更新失败。请按 Ctrl+K 选择「全量重建」，无需重复裁决。' + e.message, 'warn', 10000);
+        return;
       }
       S.toast('已裁决 ' + p.cardId + '（' + as + '）—— 这条待办已自动消失', 'ok');
       S.render();

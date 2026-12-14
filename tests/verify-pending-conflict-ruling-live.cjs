@@ -41,6 +41,13 @@ const A = (label, ok, detail) => {
   const target = mathItems.find(x => x && x.id && x.dir);
   A('副本中存在非空的冲突卡对象', !!target);
   if (!target) throw new Error('缺少冲突卡对象');
+  /* 这条回归关注裁决/状态，不应因为某个合成卡恰好没有旧证据图而失去
+     派生条目。副本里补一张自有合成证据图，仍不触碰真库。 */
+  const evidencePath = path.join(path.dirname(idxPath), j.subjects ? '数学' : '', String(target.dir), '原卷截图.jpg');
+  if (!fs.existsSync(evidencePath)) {
+    fs.mkdirSync(path.dirname(evidencePath), { recursive: true });
+    fs.writeFileSync(evidencePath, require('../scripts/png-cjs.cjs').pngGray(120, 72, (x, y) => (x + y) % 200));
+  }
   target.teacherAnswer = 'B';
   target.inkAttribution = '老师';
   target.teacherConflict = {
@@ -158,13 +165,18 @@ const A = (label, ok, detail) => {
   A('页面启动完成', booted, '');
   if (booted) {
     /* 切到**我们造了真冲突的那个学生**（界面默认停在第一个学生，未必是它）。 */
-    const switched = await evalJs(`(() => {
-      const want = ${JSON.stringify(stuName)};
-      const list = (window.CTB && CTB.model && CTB.model.students) ? CTB.model.students() : [];
-      if (list.indexOf(want) < 0) return 'no-such-student:' + list.join(',');
-      CTB.model.student(want);
-      return 'ok:' + want;
-    })()`);
+     let switched = '';
+     const switchStarted = Date.now();
+     while (Date.now() - switchStarted < 30000 && String(switched).indexOf('ok:') !== 0) {
+       switched = await evalJs(`(() => {
+         const want = ${JSON.stringify(stuName)};
+         const list = (window.CTB && CTB.model && CTB.model.students) ? CTB.model.students() : [];
+         if (list.indexOf(want) < 0) return 'waiting:' + list.join(',');
+         CTB.model.student(want);
+         return 'ok:' + want;
+       })()`);
+       if (String(switched).indexOf('ok:') !== 0) await new Promise(r => setTimeout(r, 500));
+     }
     A('切到样本学生', String(switched || '').indexOf('ok:') === 0, switched);
     await evalJs(`CTB.shell.route('pending'); true`);
     await new Promise(r => setTimeout(r, 1500));
@@ -227,9 +239,156 @@ const A = (label, ok, detail) => {
       A('保留采用答案时原答案不被红字替换', landed?.answer === target.answer);
       A('裁决后真实界面派生待办自动消失', cleared === true);
       const diskState = JSON.parse(fs.readFileSync(path.join(lib, '_状态.json'), 'utf8'));
-      A('裁决后磁盘状态包结构有效且不再派生该条目', Array.isArray(diskState.pending?.items) && !diskState.pending.items.some(x => x.id === conflict.id));
-      A('裁决完整闭环没有页面异常', jsErrors.length === 0, jsErrors.slice(0, 2).join(' | '));
-    } else A('合成冲突闭环有准确的目标条目', false);
+       A('裁决后磁盘状态包结构有效且不再派生该条目', Array.isArray(diskState.pending?.items) && !diskState.pending.items.some(x => x.id === conflict.id));
+       A('裁决完整闭环没有页面异常', jsErrors.length === 0, jsErrors.slice(0, 2).join(' | '));
+
+       /* ── 红字参考回归：裁决会清空采用答案，旧 pending 增量不能留下旧准入 ──
+          先重新造一份待裁决冲突并生成状态包，再只改索引里的答案为红字内容，
+          让壳启动时读到「派生待办仍在、旧状态仍有效」的陈旧状态；真实点击
+          「红字参考」后，ConflictResolve 必须走 _状态刷新.mjs all，状态包里的
+          admit/blindFresh 与前端 canGroup 不能继续沿用旧值。 */
+       const idxAgain = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
+       const againItems = idxAgain.subjects ? Object.values(idxAgain.subjects).flatMap(s => s.items || []) : (idxAgain.items || []);
+       const again = againItems.find(x => x.id === target.id);
+       const oldAnswer = String(again.answer || 'C');
+       again.answer = oldAnswer;
+       again.teacherAnswer = 'B';
+       again.inkAttribution = '老师';
+       again.teacherConflict = { teacher: 'B', adopted: oldAnswer, source: '官方答案', note: '红字参考陈旧状态回归', at: '2026-12-14' };
+       fs.writeFileSync(idxPath, JSON.stringify(idxAgain, null, 1), 'utf8');
+       const regenAgain = spawnSync(process.execPath, [path.join(REPO, 'src', 'tools', '生成状态.mjs')],
+         { encoding: 'utf8', maxBuffer: 128e6, env, cwd: REPO, windowsHide: true });
+       A('红字参考回归：第二份冲突状态包生成成功', regenAgain.status === 0, String(regenAgain.stderr || '').slice(-200));
+       const stateAgain = JSON.parse(fs.readFileSync(path.join(lib, '_状态.json'), 'utf8').replace(/^\uFEFF/, ''));
+       const derivedAgain = (stateAgain.pending?.items || []).find(x => x.derived && x.cardId === target.id);
+       A('红字参考回归：第二份派生待办在状态包中', !!derivedAgain, derivedAgain ? derivedAgain.id : 'missing');
+       /* 只改索引答案，不重建状态包，复现 UI 看到旧 admit/blindFresh 的现场。 */
+       const staleIdx = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
+       const staleItems = staleIdx.subjects ? Object.values(staleIdx.subjects).flatMap(s => s.items || []) : (staleIdx.items || []);
+       const staleCard = staleItems.find(x => x.id === target.id);
+       staleCard.answer = 'B';
+       fs.writeFileSync(idxPath, JSON.stringify(staleIdx, null, 1), 'utf8');
+       await evalJs('location.reload(); true');
+       await new Promise(r => setTimeout(r, 1800));
+       await evalJs(`CTB.model.student(${JSON.stringify(stuName)}); CTB.shell.route('pending'); true`);
+       await new Promise(r => setTimeout(r, 900));
+       const staleDom = await evalJs(`(() => {
+         const rows = Array.from(document.querySelectorAll('#pdList .pd-item'));
+         const xs = rows.filter(el => el.getAttribute('data-derived') === '1' && el.textContent.includes(${JSON.stringify(target.id)}));
+         const cf = xs[0] ? xs[0].querySelector('[data-cf]') : null;
+         return { n: xs.length, id: cf ? cf.getAttribute('data-cf') : null };
+       })()`);
+       A('红字参考回归：陈旧状态仍显示待裁决入口（前置成立）', staleDom.n >= 1 && !!staleDom.id, JSON.stringify(staleDom));
+       const refNote = '红字参考回归依据：红字只作参考，不作为采用答案。';
+       const refClicked = await evalJs(`(() => {
+         const id = ${JSON.stringify(staleDom.id)};
+         const note = document.querySelector('[data-cfnote="' + id + '"]');
+         const button = document.querySelector('[data-cf="' + id + '"][data-cfsolve="红字参考"]');
+         if (!note || !button) return false;
+         note.value = ${JSON.stringify(refNote)};
+         note.dispatchEvent(new Event('input', { bubbles: true }));
+         button.click(); return true;
+       })()`);
+       A('红字参考回归：真实点击按钮', refClicked === true);
+       let refState = null, refCard = null, refCleared = false, refUiBlocked = false;
+       const refStarted = Date.now();
+       while (Date.now() - refStarted < 45000) {
+         const ixNow = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
+         const nowItems = ixNow.subjects ? Object.values(ixNow.subjects).flatMap(s => s.items || []) : (ixNow.items || []);
+         refCard = nowItems.find(x => x.id === target.id);
+         refState = JSON.parse(fs.readFileSync(path.join(lib, '_状态.json'), 'utf8').replace(/^\uFEFF/, ''));
+         refCleared = refCard?.answer === '' && refCard?.teacherConflict?.resolvedAs === '红字参考' &&
+           !(refState.pending?.items || []).some(x => x.derived && x.cardId === target.id);
+         if (refCleared) {
+           refUiBlocked = await evalJs(`(() => {
+             const rows = CTB.model.cardsOf ? CTB.model.cardsOf() : [];
+             const row = rows.find(x => x && x.kid === ${JSON.stringify(stuName)} && x.card && x.card.id === ${JSON.stringify(target.id)});
+              return !!(row && row.card.answer === '' && CTB.model.canGroup(row.card) === false &&
+                CTB.model.blindFreshOf(row.card) === '待重盲解' && !CTB.model.pendingOpen().some(x => x.id === ${JSON.stringify(derivedAgain.id)}));
+           })()`);
+           if (refUiBlocked) break;
+         }
+         await new Promise(r => setTimeout(r, 250));
+       }
+       const refKey = stuName + '|' + target.id;
+       A('红字参考回归：答案被清空且派生待办消失', refCleared, JSON.stringify({ answer: refCard?.answer, resolvedAs: refCard?.teacherConflict?.resolvedAs }));
+        A('红字参考回归：全量状态重建后 admit 明确拒绝', !!refState?.admit?.[refKey] && refState.admit[refKey].ok === false, JSON.stringify(refState?.admit?.[refKey]));
+         A('红字参考回归：全量状态重建后 blindFresh 明确失效', refState?.blindFresh?.[refKey] === '待重盲解', String(refState?.blindFresh?.[refKey]));
+        A('红字参考回归：前端 canGroup 同步变为拒绝', refUiBlocked === true, String(refUiBlocked));
+
+        /* 在合成副本中让真实生成器读取损坏的双路台账。裁决本身不依赖该台账。 */
+        const staleForFailure = JSON.parse(JSON.stringify(stateAgain));
+        const staleRow = staleForFailure.data.flatMap(k => (k.subjects || []).flatMap(s =>
+          (s.items || []).map(card => ({ kid: k.name, card })))).find(x => x.kid === stuName && x.card.id === target.id);
+        if (staleRow) {
+          Object.assign(staleRow.card, { status: '在册', reviewStatus: '未复习', passStreak: 0, blindStatus: '已通过' });
+          staleForFailure.admit = Object.assign({}, staleForFailure.admit, { [refKey]: { ok: true, why: '' } });
+          staleForFailure.blindFresh = Object.assign({}, staleForFailure.blindFresh, { [refKey]: '有效' });
+        }
+        const cache = path.join(lib, '_状态.json');
+        fs.writeFileSync(idxPath, JSON.stringify(staleIdx, null, 1));
+        fs.writeFileSync(cache, JSON.stringify(staleForFailure));
+        await evalJs(`(async () => { await CTB.shell.reload(true); CTB.shell.route('pending'); return true; })()`);
+        const failurePre = await evalJs(`(() => {
+          const row = CTB.model.cards.find(x => x.key === ${JSON.stringify(refKey)});
+          return { present: !!row, student: CTB.model.student(), cardStatus: row && row.card.status,
+            admit: row && CTB.model.admitOf(row.card), fresh: row && CTB.model.blindFreshOf(row.card), can: row && CTB.model.canGroup(row.card),
+            pending: CTB.model.pendingOpen().map(x => x.cardId || x.id) };
+        })()`);
+        A('刷新失败回归前置：已构造旧缓存仍准入（判据非恒假）', !!staleRow && !!derivedAgain &&
+          failurePre.present === true && failurePre.admit?.ok === true && failurePre.fresh === '有效' && failurePre.can === true,
+          JSON.stringify(failurePre));
+        const lanePath = path.join(lib, '_盲解双路.json');
+        const savedLanes = fs.readFileSync(lanePath);
+        const failedDom = await evalJs(`(() => {
+          const row = Array.from(document.querySelectorAll('#pdList .pd-item')).find(el =>
+            el.getAttribute('data-derived') === '1' && el.textContent.includes(${JSON.stringify(target.id)}));
+          const button = row && row.querySelector('[data-cfsolve="红字参考"]');
+          return { id: button && button.getAttribute('data-cf') };
+        })()`);
+        let failureClicked, retryRejected;
+        try {
+          fs.writeFileSync(lanePath, '{"lanes":null}');
+          failureClicked = failedDom && failedDom.id ? await evalJs(`(async () => {
+          const id = ${JSON.stringify(failedDom.id)};
+          const note = document.querySelector('[data-cfnote="' + id + '"]');
+          const button = document.querySelector('[data-cf="' + id + '"][data-cfsolve="红字参考"]');
+          if (!note || !button || typeof button.onclick !== 'function') return false;
+          note.value = '刷新失败隔离回归：不得沿用旧准入';
+          const original = CTB.host.conflictResolve;
+          let received;
+          CTB.host.conflictResolve = async data => { received = await original(data); return received; };
+          try { await button.onclick(); } finally { CTB.host.conflictResolve = original; }
+          return received?.ok === true && received.code === 0 && !received.state && /退出码 1/.test(received.stateRefreshError);
+        })()`) : false;
+          retryRejected = await evalJs('CTB.shell.regen().then(ok => ok === false)');
+        } finally { fs.writeFileSync(lanePath, savedLanes); }
+        A('刷新失败回归：真实裁决成功，刷新器退出 1 不返回旧快照', failureClicked === true, JSON.stringify(failedDom));
+        A('刷新失败回归：直接重建也如实报告生成器失败', retryRejected === true);
+        const failedGate = await evalJs(`(() => {
+          const row = CTB.model.cardsOf().find(x => x.kid === ${JSON.stringify(stuName)} && x.card.id === ${JSON.stringify(target.id)});
+          return row ? { can: CTB.model.canGroup(row.card), admit: CTB.model.admitOf(row.card), fresh: CTB.model.blindFreshOf(row.card) } : null;
+        })()`);
+        A('刷新失败回归：前端立即撤销旧准入并要求重盲解', !!failedGate && failedGate.can === false &&
+          failedGate.admit?.ok === false && failedGate.fresh === '待重盲解', JSON.stringify(failedGate));
+        const afterFailure = JSON.parse(fs.readFileSync(cache, 'utf8'));
+        const otherKeys = Object.keys(staleForFailure.admit).filter(key => key !== refKey);
+        A('刷新失败回归：磁盘旧快照仅撤销裁决卡的许可', !Object.hasOwn(afterFailure.admit, refKey) &&
+          !Object.hasOwn(afterFailure.blindFresh, refKey) && otherKeys.length > 0 && otherKeys.every(key =>
+            afterFailure.admit[key]?.ok === staleForFailure.admit[key].ok && afterFailure.blindFresh[key] === staleForFailure.blindFresh[key]));
+        const reloaded = await evalJs(`(async () => {
+          const m = CTB.model, key = ${JSON.stringify(refKey)};
+          await CTB.shell.reload(true);
+          const old = m.cards.find(x => x.key === key);
+          const blocked = !!old && !m.admitOf(old.card) && !m.canGroup(old.card);
+          const rebuilt = await CTB.shell.regen();
+          const now = m.cards.find(x => x.key === key);
+          return {blocked, rebuilt, fresh:m.blindFreshOf(now.card), can:m.canGroup(now.card), cleared:now.card.answer === '' &&
+            !m.pendingOpen().some(x => x.id === ${JSON.stringify(derivedAgain.id)})};
+        })()`);
+        A('刷新失败回归：重读磁盘后仍不可选', reloaded.blocked, JSON.stringify(reloaded));
+        A('恢复双路台账后全量重建成功，无须重复裁决', reloaded.rebuilt && reloaded.cleared && !reloaded.can && reloaded.fresh === '待重盲解');
+      } else A('合成冲突闭环有准确的目标条目', false);
   }
   try { ws.close(); } catch { }
 

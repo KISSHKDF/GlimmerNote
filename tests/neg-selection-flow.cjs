@@ -35,9 +35,12 @@ function boot({ bank = bankSource, paper = paperSource, filters = null } = {}) {
   S.refreshNavSummary = () => { summaries++; };
   S.render = () => { const v = ctx.CTB.views[route]; if (v) v.render(document.view); else document.view.innerHTML = '<div>另一页面</div>'; };
   S.route = (name, param) => { route = name; const v = ctx.CTB.views[name]; if (v && v.onParam && param) v.onParam(param); S.render(); };
-  M.applyState({ data: ['学生甲', '学生乙'].map(name => ({ name, subjects: [{ name: '数学', items: ['M0001', 'M0002'].map((id, i) => ({
+  const roster = ['学生甲', '学生乙'].map(name => ({ name, subjects: [{ name: '数学', items: ['M0001', 'M0002'].map((id, i) => ({
     id, question: '合成加法 ' + i, answer: '2', status: '在册', blindStatus: '已通过', sourceDate: U.today(), nextDue: U.today(), kpoints: [], reviewCount: 0,
-  })) }] })), admit: {}, blindFresh: {}, figState: {}, pending: { items: [] }, papers: [] });
+  })) }] }));
+  const cardKeys = roster.flatMap(kid => kid.subjects.flatMap(subject => subject.items.map(card => kid.name + '|' + card.id)));
+  M.applyState({ data: roster, admit: Object.fromEntries(cardKeys.map(key => [key, { ok: true, why: '' }])),
+    blindFresh: Object.fromEntries(cardKeys.map(key => [key, '有效'])), figState: {}, pending: { items: [] }, papers: [] });
   M.student('学生甲');
   vm.runInContext(bank.replace(/\}\)\(\);\s*$/, 'V.__open = openCard;})();'), ctx, { filename: 'bank.js' });
   vm.runInContext(paper.replace(/\}\)\(\);\s*$/, 'V.__commit = commitPaper; V.__setSheet = x => {sheet=x;}; V.__getSheet=()=>sheet;})();'), ctx, { filename: 'paper.js' });

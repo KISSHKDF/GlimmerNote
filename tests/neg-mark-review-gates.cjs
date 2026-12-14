@@ -46,17 +46,27 @@ const A = (label, ok, extra = '') => {
   else { fail++; console.log('  [FAIL] ' + label + (extra ? '  → ' + extra : '')); }
 };
 
-/* ── 合成库：一个学生、三张卡，字段齐到能过盲解/答案来源门禁（指纹门禁用 --force 绕）── */
+/* ── 合成库：真实双路盲解与答案来源齐备，覆盖新鲜度门禁 ── */
 function makeLib(dir) {
   fs.mkdirSync(path.join(dir, '测试生', '数学'), { recursive: true });
   const card = id => ({
-    id, questionText: '计算 1+1', studentAnswer: '3', answer: '2',
+    id, dir: id + '-合成题', questionText: '计算 1+1', studentAnswer: '3', answer: '2',
     status: '', blindStatus: '已通过', blindSolveAt: '2026-11-01', blindSolver: 't', blindNote: '', blindFingerprint: 'x',
     answerSource: '独立判卷', kpoints: ['加法'], causeCode: 'S1', errorCount: 1,
     reviews: [], nextDue: '', answerMode: 'zone',
   });
   const idx = { student: '测试生', subject: '数学', items: [card('M0001'), card('M0002'), card('M0003')] };
   fs.writeFileSync(path.join(dir, '测试生', '数学', '_索引.json'), JSON.stringify(idx, null, 1), 'utf8');
+  for (const item of idx.items) {
+    const cardDir = path.join(dir, '测试生', '数学', item.dir);
+    fs.mkdirSync(cardDir, { recursive: true });
+    fs.writeFileSync(path.join(cardDir, '题干.html'), '<p>计算 1+1。</p>\n', 'utf8');
+  }
+  for (const lane of ['1', '2']) {
+    const blind = E.runToolSync('_盲解复核.mjs', ['批量', '--student', '测试生', '--lane', lane,
+      '--results', 'M0001=一致,M0002=一致,M0003=一致', '--solver', '合成独立路' + lane], { data: dir });
+    if (blind.code !== 0) throw new Error('合成准入 fixture 的真实双路登记失败（lane ' + lane + '）：' + String(blind.err || blind.out).slice(0, 200));
+  }
   fs.writeFileSync(path.join(dir, '_组卷台账.json'), JSON.stringify({ note: 't', batches: [], paperSeq: {} }, null, 1), 'utf8');
   return dir;
 }
@@ -69,9 +79,8 @@ const ledgerAt = () => { try { return JSON.parse(fs.readFileSync(path.join(lib, 
 /* ════════ F06：--note --force 不再凭空打开 force ════════ */
 console.log('\n═══ F06 参数解析：--note --force 不再打开 force 开关 ═══');
 {
-  /* 副本库无卡片文件 ⇒ 盲解指纹门禁必然拦（_盲解复核 门禁 --json 无 cards）。
-     --note --force 时 force 被 note 吃掉 ⇒ 指纹门禁照拦（exit 2 + "新鲜度不可用"）；
-     真给了 --force ⇒ 放行到防重复/别的路径（exit 0）。两条对照就是"force 是否真开了"的行为判据。 */
+   /* 这里专测参数解析，不把解析失败误当成盲解门禁结果。
+      --note 后紧跟另一 flag 必须报缺值；显式 --force 则应真实进入组卷路径。 */
   const r = run(['组卷', '--student', '测试生', '--ids', 'M0001', '--note', '--force']);
   const forced = run(['组卷', '--student', '测试生', '--ids', 'M0002', '--force']);
   /* 2026-11-05（PR #13 三次复审）：严格模式下"带值 flag 后紧跟本工具开关"改为当场报缺值（修前吃成值、照拦 exit 2）。
@@ -100,6 +109,31 @@ console.log('\n═══ F06 参数解析：--note --force 不再打开 force �
       try { fs.unlinkSync(bak); } catch { }
     }
     A('变异源码已还原', fs.readFileSync(TOOL, 'utf8') === TOOL_SRC);
+   }
+}
+
+/* ════════ F06b：门禁 envelope 不一致或含无法定位问题时 fail-closed ════════ */
+console.log('\n═══ F06b 盲解门禁结果结构与退出码必须一致 ═══');
+{
+  const gatePath = path.join(TOOL_DIR, '_盲解复核.mjs');
+  const gateSrc = fs.readFileSync(gatePath, 'utf8');
+  const libGate = makeLib(path.join(tmpRoot, 'lib-gate-envelope'));
+  const ledgerBefore = fs.readFileSync(path.join(libGate, '_组卷台账.json'), 'utf8');
+  const mutations = [
+    ['JSON称失败但退出码为0', gateSrc.replace('ok: problems.length === 0, action, checked: rows.length,', 'ok: false, action, checked: rows.length,'), /结果缺失、矛盾/],
+    ['含无法定位卡片键的问题', gateSrc.replace('const allowEmpty = opt[\'allow-empty\'] || opt.allowEmpty;', "problems.push('synthetic unscoped gate issue');\n    const allowEmpty = opt['allow-empty'] || opt.allowEmpty;"), /结果缺失、矛盾/],
+  ];
+  for (const [label, mutant, reason] of mutations) {
+    A(label + ' 变异锚点唯一命中', mutant !== gateSrc);
+    if (mutant === gateSrc) continue;
+    try {
+      fs.writeFileSync(gatePath, mutant, 'utf8');
+      const r = E.runToolSync('_标记复习.mjs', ['组卷', '--student', '测试生', '--ids', 'M0001', '--no-repeat-days', '0'], { data: libGate });
+      A(label + ' 拒绝组卷', r.code === 2 && reason.test(r.err || ''));
+      A(label + ' 拒绝后组卷台账未变', fs.readFileSync(path.join(libGate, '_组卷台账.json'), 'utf8') === ledgerBefore);
+    } finally {
+      fs.writeFileSync(gatePath, gateSrc, 'utf8');
+    }
   }
 }
 
@@ -406,11 +440,11 @@ console.log('\n═══ 复审③ 红字异议：准入/组卷同判据拦，�
   const libT = makeLib(path.join(tmpRoot, 'libT'));
   const ip = path.join(libT, '测试生', '数学', '_索引.json');
   const ix = JSON.parse(fs.readFileSync(ip, 'utf8'));
-  Object.assign(ix.items[2], { dir: 'M0003-测试', answerSource: '官方答案', answer: '2', teacherAnswer: '3', inkAttribution: '老师',
+  Object.assign(ix.items[2], { answerSource: '官方答案', answer: '2', teacherAnswer: '3', inkAttribution: '老师',
     teacherConflict: { teacher: '3', adopted: '2', source: '官方答案', note: 't', at: '2026-11-05' } });
   fs.writeFileSync(ip, JSON.stringify(ix, null, 1), 'utf8');
   /* 卡面：与 _录题入库 buildRecord 产出同构的最小片段（2026-11-07 起红字行是中性表述 + 标出归属） */
-  const mdDir = path.join(libT, '测试生', '数学', 'M0003-测试'); fs.mkdirSync(mdDir, { recursive: true });
+  const mdDir = path.join(libT, '测试生', '数学', ix.items[2].dir); fs.mkdirSync(mdDir, { recursive: true });
   const mdP = path.join(mdDir, '错题记录.md');
   const MD0 = '# M0003\n\n## 正确答案\n\n**2**\n\n> 答案来源：官方答案 —— 站点答案\n\n> 红字（老师写的）：3 ⚠ 与采用答案不一致，组卷前须裁决（`_标记复习.mjs 异议裁决`）\n';
   fs.writeFileSync(mdP, MD0, 'utf8');

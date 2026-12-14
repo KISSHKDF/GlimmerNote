@@ -30,6 +30,7 @@ const require = createRequire(import.meta.url);
      TOOLS = REPO\src\tools（业务 .mjs 现在都在这儿，不再散在仓库根）
      LIB   = 测试库根（默认 fixtures 临时物化；可显式指定临时合成库） */
 const E = require('./_测试环境.cjs');
+const assertionBaseline = require('./_断言基线.cjs');
 const ROOT = E.REPO;
 const mode = process.argv[2] === 'full' ? 'full' : (process.argv[2] === 'fixture' ? 'fixture' : 'quick');
 const t0 = Date.now();
@@ -113,15 +114,16 @@ function settleAssertionBudget() {
     (ASSERT_UNREPORTED.length ? '、**未申报断言数 ' + ASSERT_UNREPORTED.length + ' 个**' : ''));
 
   if (UPDATE_BASELINE) {
-    /* 分档写：每档一个桶，互不覆盖（见上面 ASSERT_BASELINE 的注释） */
-    const next = Object.assign({}, ASSERT_BASELINE);
-    next[mode] = Object.assign({}, next[mode] || {}, ASSERT_SEEN);
-    if (next.legacy && Object.keys(next.legacy).length) {
-      /* legacy 桶的内容已经被分档取代 ⇒ 保留它但标清是历史（不参与对账） */
-      next._legacyNote = '旧扁平格式的基线（2026-12-02 之前）；分档后不再参与对账';
+    const update = assertionBaseline.writeIfSuccessful({
+      file: BASELINE_FILE, baseline: ASSERT_BASELINE, mode, seen: ASSERT_SEEN,
+      unreported: ASSERT_UNREPORTED, exitCode: process.exitCode ?? 0,
+    });
+    if (!update.ok) {
+      console.log('  ✖ 未更新断言基线：' + update.reason);
+      process.exitCode = process.exitCode || 1;
+      return;
     }
-    fs.writeFileSync(BASELINE_FILE, JSON.stringify(next, null, 1) + '\n', 'utf8');
-    console.log('  ✔ 已更新基线：' + BASELINE_FILE + '（档 ' + mode + '：' + Object.keys(next[mode]).length + ' 个用例；全文件 ' + Object.keys(next).length + ' 桶）');
+    console.log('  ✔ 已更新基线：' + BASELINE_FILE + '（档 ' + mode + '：' + update.modeCount + ' 个用例；全文件 ' + update.bucketCount + ' 桶）');
     return;
   }
 
@@ -137,7 +139,7 @@ function settleAssertionBudget() {
     bad++;
     console.log('  ✖ 断言数**下降**（判据被删或被改窄的典型形态）：');
     for (const d of dropped) console.log('      ' + d);
-    console.log('    确认是有意删除后再跑 `node tests\\run.mjs --update-baseline` 登记。');
+    console.log('    请核查未执行的断言。--update-baseline 不允许降低单例基线。');
   }
   if (ASSERT_UNREPORTED.length) {
     bad++;
@@ -449,6 +451,7 @@ if (mode === 'fixture') {
      干净克隆的门禁覆盖从 6 项升到 10 项——原卷台账（含 lost 豁免/box 对位路径）、
      待办证据图、配图台账三条主链路从此有真实回归。 */
   const HERMETIC = [
+    ['neg-assertion-baseline-update.cjs', '失败退出、无用例或未申报断言时禁止写入断言基线'],
     ['neg-test-env-isolation.cjs', '默认合成数据、父子进程库同源、物化与清理归属（临时库）'],
     ['neg-shell-drawer-owner.cjs', '确认队列替换、面板归属和快捷键隔离（合成内存 DOM）'],
     ['neg-review-event-integrity.cjs', '跳过/速测身份/跨学生恢复/历史判分与失败重试（合成卡）'],
@@ -468,6 +471,7 @@ if (mode === 'fixture') {
     ['neg-ingest-quick.cjs', '快录任务分阶段、旧任务兼容与门禁失败幂等恢复'],
     ['neg-ingest-quick-ui.cjs', '快录初判/复核状态、学生隔离与已入库事实（合成 DOM）'],
     ['neg-review-queue.cjs', '复核租约、五进程互斥、旧回执拒绝和真实门禁完成'],
+    ['neg-blind-answer.cjs', '普通卡答案变更、旧回执兼容与逐卡组卷拦截'],
     ['neg-multi-index-grading.cjs', '分学科索引批改与撤批选对题库'],
     ['neg-mastery-last-result.cjs', '最新错/半对不能被历史答对判为掌握'],
     ['neg-withdraw-flat.cjs', '撤卡从平铺索引实际移除而非仅修改副本'],
@@ -937,6 +941,8 @@ const unitTests = [
   ['neg-ingest-quick.cjs'],
   ['neg-ingest-quick-ui.cjs', ['--browser']],
   ['neg-review-queue.cjs'],
+  ['neg-blind-answer.cjs'],
+  ['neg-assertion-baseline-update.cjs'],
   ['neg-multi-index-grading.cjs'],
   ['neg-mastery-last-result.cjs'],
   ['neg-withdraw-flat.cjs'],

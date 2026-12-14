@@ -407,6 +407,8 @@ const TMP_PREFIXES = [
   'gn-paper-repeat-', // 独立防重复组卷合成库
   'gn-cram-practice-', // 独立突击练习真实CLI合成库
   'glimmer-fsrs-eval-', // 本地影子评估合成历史与故障注入
+  'gn-assertion-baseline-', // tests\neg-assertion-baseline-update.cjs 的基线写入隔离夹具
+  'gn-blind-answer-', // tests\neg-blind-answer.cjs 的普通卡答案版本隔离库
   'ctb-dupid-',       // neg-dupid*.cjs 判重夹具
   'ctb-neg-openfile-',
   'ctb-neg-reswl-',

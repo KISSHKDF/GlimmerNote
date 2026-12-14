@@ -57,6 +57,13 @@ const OK_TARGETS = ['//*', '//"'];
 const PARSER_REJECT = ['//a b', '/%', '/a%2'];
 
 const tmpLib = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-h08a-lib-'));
+/* 为 H-08-D 的「台账不可读」分支准备一份已有状态快照。
+   空库且无状态包时，GET /api/state 会按冷启动契约先重建；那是另一条已由
+   neg-server-cold-library.cjs 覆盖的路径，可能得到 state-missing-rebuild-failed，
+   不应与本用例要验证的 pending-ledger-unreadable 混为一谈。 */
+fs.writeFileSync(path.join(tmpLib, '_状态.json'), JSON.stringify({
+  data: [], pending: { items: [], doneItems: [] }, _pendingSrc: {}, _genBy: '合成状态', generatedAt: '2026-12-14T00:00:00.000Z',
+}));
 
 /* ---------- 原始 socket 请求（**故意不**用 fetch/http.request） ---------- */
 function rawRequest(port, target, timeoutMs = 8000) {

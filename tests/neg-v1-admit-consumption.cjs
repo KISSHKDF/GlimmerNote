@@ -1,7 +1,7 @@
 /* v2 · 门禁注入必须被真正消费。
  * 从零构造临时合成库和 PNG → 真盲解录入工具 → 真状态生成器 → 真前端模型。
  * 不读取/复制外部库或其中的旧 _状态.json；所有写盘都在 os.tmpdir，finally 清理。
- * 显式 admit 是工具的合成结论，旧包缺记录才回退 blindStatus/blindFresh，不能混比两种口径。
+ * 显式 admit 与盲解新鲜度必须同时有效；旧状态包缺派生准入/新鲜度时 fail-closed。
  */
 'use strict';
 const fs = require('fs');
@@ -58,7 +58,7 @@ try {
     { id: 'C9004', name: '单路待补拒绝', admit: false, group: false, fresh: '待双路', why: /盲解未过/ },
     { id: 'C9005', name: '两路不一致拒绝', admit: false, group: false, fresh: '不一致', why: /盲解未过/ },
     { id: 'C9006', name: '修正后允许', admit: true, group: true, fresh: '有效' },
-    { id: 'C9007', name: '显式准入与失效指纹分开消费', admit: true, group: true, fresh: '待重盲解' },
+    { id: 'C9007', name: '失效指纹使准入缓存失效', admit: false, group: false, fresh: '待重盲解', why: /盲解指纹未通过/ },
     { id: 'C9008', name: '异议未裁决拒绝', admit: false, group: false, fresh: '有效', why: /教师异议待裁决/ },
     { id: 'C9009', name: '已归档退出池', admit: true, group: false, fresh: '有效' },
     { id: 'C9010', name: '已掌握退出池', admit: true, group: false, fresh: '有效' },
@@ -167,16 +167,17 @@ try {
     A('真实 blindFreshOf · ' + r.name, M.blindFreshOf(x) === r.fresh && M.blindFreshOf(x.card) === r.fresh, M.blindFreshOf(x));
   }
   A('答案来源门禁真收紧：盲解有效仍被显式 admit 拒绝', M.blindOk(find(M, '合成甲|C9002')) === true && M.canGroup(find(M, '合成甲|C9002')) === false);
-  A('指纹新鲜度独立消费：失效不改写显式 admit', M.blindOk(find(M, '合成甲|C9007')) === false && M.admitOf(find(M, '合成甲|C9007')).ok === true);
+  A('失效指纹不被显式 admit=true 覆盖', M.blindOk(find(M, '合成甲|C9007')) === false && M.admitOf(find(M, '合成甲|C9007')).ok === false);
 
   /* 显式准入与旧包回退的边界矩阵：只改输入，始终调用真 model.js。 */
   const base = '合成甲|C9001';
   for (const p of [
-    { name: '显式允许覆盖旧盲解字段', admit: { ok: true }, status: '未盲解', fresh: '待重盲解', want: true, explicit: true },
+    { name: '显式允许仍需盲解和新鲜指纹', admit: { ok: true }, status: '已通过', fresh: '待重盲解', want: false, explicit: true },
     { name: '显式拒绝不能被有效盲解覆盖', admit: { ok: false, why: '合成拒绝原因' }, status: '已通过', fresh: '有效', want: false, explicit: true },
-    { name: '旧包缺 admit 分区，已通过且有效', omit: true, status: '已通过', fresh: '有效', want: true },
-    { name: '旧包缺本卡记录，已修正且有效', status: '已修正', fresh: '有效', want: true },
-    { name: '旧包未登记新鲜度沿用历史兼容', status: '已通过', want: true },
+    { name: '旧包缺 admit 分区，要求重新生成状态包', omit: true, status: '已通过', fresh: '有效', want: false },
+    { name: '旧包缺本卡准入记录，要求重新生成状态包', status: '已修正', fresh: '有效', want: false },
+    { name: '旧包未登记新鲜度拒绝', status: '已通过', want: false },
+    { name: '显式允许但新鲜度缺失拒绝', admit: { ok: true }, status: '已通过', want: false, explicit: true },
     { name: '旧包指纹失效拒绝', status: '已通过', fresh: '待重盲解', want: false },
     { name: '旧包待双路拒绝', status: '待双路', fresh: '有效', want: false },
     { name: '旧包未知状态拒绝', status: '已通过但存疑', fresh: '有效', want: false },
@@ -211,8 +212,8 @@ try {
 
   /* 真生产源码只在内存里变异：原矩阵必须能检出放过拒绝、误杀允许、缺分区静默三种退化。 */
   for (const [name, before, after, rejects] of [
-    ['显式准入全部放行', 'if (a) return a.ok;', 'if (a) return true;', m => rows.some(r => m.canGroup(find(m, key(r.student, r.id))) !== r.group)],
-    ['显式准入全部拒绝', 'if (a) return a.ok;', 'if (a) return false;', m => rows.some(r => m.canGroup(find(m, key(r.student, r.id))) !== r.group)],
+    ['显式准入全部放行', 'return !!a && a.ok && M.blindOk(c);', 'return true;', m => rows.some(r => m.canGroup(find(m, key(r.student, r.id))) !== r.group)],
+    ['显式准入全部拒绝', 'return !!a && a.ok && M.blindOk(c);', 'return false;', m => rows.some(r => m.canGroup(find(m, key(r.student, r.id))) !== r.group)],
     ['缺分区不再报告健康异常', "M.MISS_PARTITIONS = ['blindFresh', 'figState', 'admit'];", 'M.MISS_PARTITIONS = [];', m => {
       const s = clone(st); delete s.admit; m.applyState(s); return m.healthOk() === true;
     }],

@@ -160,7 +160,7 @@
      数据来自 _盲解复核.mjs 算出的 _状态.json.blindFresh（键 = 学生|编号）。
      ⚠ 2026-10-10 修：此前 v2 只镜了 blindStatus 这一半，且用 `ok !== false` —— 把「未盲解/待双路」
      这种**未知态**也当放行，与工具口径（只认 已通过/已修正）不一致。现在两边同口径：
-     ① 状态必须明确是 已通过/已修正；② 若状态包给了新鲜度且不是「有效」→ 拦。 */
+     ① 状态必须明确是 已通过/已修正；② 新鲜度必须明确为「有效」。 */
   M.blindFreshOf = function (x) {
     const c = M.cardOf(x) || {};
     const k = M.keyOf && M.keyOf.get(c);
@@ -169,14 +169,12 @@
   };
   M.blindOk = function (c) {
     if (M.blindCls(c).ok !== true) return false;
-    const f = M.blindFreshOf(c);
-    return f === undefined ? true : f === '有效';   // 无登记时不误伤；登记了则以新鲜度为准
+    return M.blindFreshOf(c) === '有效';
   };
   /* 组卷准入。判定的**唯一实现**在 `_标记复习.mjs 准入`（盲解 + 答案来源两道硬门禁的合成结论），
      由 `生成状态.mjs` 注入 _状态.json.admit，这里只读不重算。
      ⚠ 2026-10-10：此前 v2 自己写了一份判断、只镜了盲解门禁、漏了答案来源门禁
-     ⇒ 界面上选得动、一提交就被工具拒（发布门禁实测踩到）。仍保留 blindOk 作为兜底：
-     状态包里没有 admit（旧包）时退回"只看盲解"，宁可界面宽容一点，也绝不让界面比工具更严。 */
+     ⇒ 界面上选得动、一提交就被工具拒（发布门禁实测踩到）。缺准入记录时需重新生成状态包。 */
   M.admitOf = function (x) {
     const c = M.cardOf(x) || {};
     const k = M.keyOf && M.keyOf.get(c);
@@ -217,8 +215,9 @@
        属口径漂移未显形）。这里补齐 v1 口径。 */
     if (M.mastered(c)) return false;
     const a = M.admitOf(c);
-    if (a) return a.ok;
-    return M.blindOk(c);          // 兜底：旧状态包没有 admit 时退回原来的判断
+    /* admit 是派生缓存，不能覆盖其独立新鲜度分区。旧包/错版本里 admit.ok=true
+       但 blindFresh=待重盲解时，列表与篮子仍须和 CLI 组卷一致地拒绝。 */
+    return !!a && a.ok && M.blindOk(c);
   };
   /* 常规复习池：总览、侧栏与复习流共用同一计数口径。
      已掌握/已归档是正常退出，不能混进到期数或冒充准入校验失败。 */
@@ -304,7 +303,12 @@
     return n;
   };
   /* 准入被拒的人话理由（抽屉里显示"为什么这张卡不能进篮子"） */
-  M.admitWhy = function (c) { const a = M.admitOf(c); return a && !a.ok ? (a.why || '未通过准入') : ''; };
+  M.admitWhy = function (c) {
+    const a = M.admitOf(c);
+    if (!a) return '缺少准入记录，请重新生成状态包';
+    if (!a.ok) return a.why || '未通过准入';
+    return M.blindOk(c) ? '' : '盲解未通过或缺少有效指纹，请重新核查';
+  };
 
   /* ---------- 考前冲刺（W-4，2026-12-10）----------
      外部依据（原文）：RemNote 官方帮助中心「Preparing for an Exam」——围绕考试日期重塑复习队列，

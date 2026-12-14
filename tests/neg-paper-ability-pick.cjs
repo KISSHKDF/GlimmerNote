@@ -56,7 +56,7 @@ function loadModel(state, modelSource) {
 }
 
 /* 合成状态：一个学生，两科能力不同（数学 1700 强、英语 1400 弱），用来验"按学科取值"与"不偏科" */
-const mkCard = (id, elo, extra) => Object.assign({ id, status: '在册', question: 'q', stemHtml: '<p>q</p>', img: null, difficulty: '中' }, elo == null ? {} : { elo }, extra || {});
+const mkCard = (id, elo, extra) => Object.assign({ id, status: '在册', blindStatus: '已通过', question: 'q', stemHtml: '<p>q</p>', img: null, difficulty: '中' }, elo == null ? {} : { elo }, extra || {});
 const STATE = {
   data: [{
     name: '学生A', grade: '七年级', ability: 1500,
@@ -79,7 +79,11 @@ const STATE = {
     '学生A|M0004': { ok: true }, '学生A|M0005': { ok: true },
     '学生A|E0001': { ok: true }, '学生A|E0002': { ok: true }, '学生A|E0003': { ok: true },
   },
-  blindFresh: {}, figState: {},
+  blindFresh: {
+    '学生A|M0001': '有效', '学生A|M0002': '有效', '学生A|M0003': '有效',
+    '学生A|M0004': '有效', '学生A|M0005': '有效',
+    '学生A|E0001': '有效', '学生A|E0002': '有效', '学生A|E0003': '有效',
+  }, figState: {},
 };
 
 (async () => {

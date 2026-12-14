@@ -77,9 +77,17 @@ function buildState() {
     mkCard('B03', { nextDue: dayAhead(2) }),                                 // 非到期·准入阻塞
   ];
   const items = cards;
+  /* 最新运行状态要求每张卡都显式带准入结果与盲解新鲜度；缺失不是通过。 */
+  const admit = Object.fromEntries(cards.map(c => {
+    const blocked = ['B01', 'B02', 'B03'].includes(c.id);
+    return ['甲生|' + c.id, { ok: !blocked, why: blocked ? '合成门禁阻塞' : '' }];
+  }));
+  const blindFresh = Object.fromEntries(cards.map(c => [
+    '甲生|' + c.id, c.blindStatus === '已通过' ? '有效' : '待双路'
+  ]));
   return {
     data: [{ name: '甲生', subjects: [{ name: '数学', items }] }],
-    admit: { '甲生|B02': { ok: false, why: '答案来源未核实' }, '甲生|B03': { ok: false, why: '答案来源未核实' } }, blindFresh: {}, figState: {},
+    admit, blindFresh, figState: {},
     pending: { items: [] },
   };
 }

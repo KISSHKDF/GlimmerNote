@@ -87,9 +87,9 @@ const addDaysStr = (ds, n) => {
 function makeState() {
   const mk = (id, extra) => Object.assign({
     id, status: '在册', question: 'q', stemHtml: '<p>q</p>', img: null,
-    causeLayer: 'K', causeCode: 'K1', difficulty: '中', sourceDate: '2026-11-01', reviewCount: 0,
+    blindStatus: '已通过', causeLayer: 'K', causeCode: 'K1', difficulty: '中', sourceDate: '2026-11-01', reviewCount: 0,
   }, extra || {});
-  return {
+  const state = {
     data: [
       { name: '学生A', subjects: [
         /* 数学：一张到期、一张未到期、一张已掌握、一张准入不过 */
@@ -106,6 +106,8 @@ function makeState() {
     admit: { '学生A|M0001': { ok: true }, '学生A|M0002': { ok: true }, '学生A|M0003': { ok: true }, '学生A|M0004': { ok: false, why: '盲解未过' }, '学生A|E0001': { ok: true } },
     blindFresh: {}, figState: {},
   };
+  for (const [key, value] of Object.entries(state.admit)) state.blindFresh[key] = value.ok ? '有效' : '待双路';
+  return state;
 }
 
 console.log('== ① 五个阶段判定（含边界）==');

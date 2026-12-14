@@ -22,9 +22,12 @@ function boot(source = reviewSource) {
   for (const f of ['util.js', 'model.js']) vm.runInContext(read(f), ctx, { filename: f });
   const { model: M, util: U } = ctx.CTB;
   U.today = () => '2026-12-11';
-  M.applyState({ data: ['学生甲', '学生乙'].map(name => ({ name, subjects: [{ name: '数学', items: ['M0001', 'M0002'].map(id => ({
+  const roster = ['学生甲', '学生乙'].map(name => ({ name, subjects: [{ name: '数学', items: ['M0001', 'M0002'].map(id => ({
     id, question: '合成题', answer: '2', status: '在册', blindStatus: '已通过', nextDue: '2026-12-01', sourceDate: '2026-11-01', reviews: [], reviewCount: 0,
-  })) }] })), admit: {}, blindFresh: {}, figState: {}, pending: { items: [] } });
+  })) }] }));
+  const cardKeys = roster.flatMap(kid => kid.subjects.flatMap(subject => subject.items.map(card => kid.name + '|' + card.id)));
+  M.applyState({ data: roster, admit: Object.fromEntries(cardKeys.map(key => [key, { ok: true, why: '' }])),
+    blindFresh: Object.fromEntries(cardKeys.map(key => [key, '有效'])), figState: {}, pending: { items: [] } });
   M.student('学生甲');
   store.set(M.EXAM_KEY, JSON.stringify({ subject: '数学', date: '2026-12-12' }));
   store.set('ctb2.rvSrc', JSON.stringify('exam'));

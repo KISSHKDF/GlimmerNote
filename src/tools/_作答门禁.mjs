@@ -59,6 +59,7 @@ import { parseArgs, COMMON_VALUE_FLAGS } from './_参数.mjs';
 import { indexFiles } from './_题库发现.mjs';
 /* ★ 2026-12-01（T5 判据收敛）：图形签名的唯一实现（与 `_盲解复核.mjs` 共用）。 */
 import { figureSignatureOf as figureSignatureOfShared } from './_图形签名.mjs';
+import { blindAnswerFingerprint, markAnswerChange } from './_盲解答案.mjs';
 
 const ROOT = libraryRoot();
 /* ★ 2026-10-30（外部审计 D02）：跨进程写锁（壳 / HTTP 服务端 / 命令行三条通道共用同一把，见 _安全写.mjs）。
@@ -399,6 +400,7 @@ function writeDecl(x, d) {
   const j = readIndexFile(x.file);
   const it = x.holder.kind === 'items' ? j.items[x.holder.i] : j.subjects[x.holder.name].items[x.holder.i];
   if (!it || it.id !== x.item.id) fail(`定位失效：${x.key}（索引被并发改动？重跑即可）`);
+  const previousAnswer = blindAnswerFingerprint(it);
   if (d.mode != null) { if (MODES.indexOf(String(d.mode)) < 0) fail(`mode 非法：${d.mode}`); it.answerMode = String(d.mode); }
   if (d.slots != null) {
     if (!Array.isArray(d.slots)) fail('slots 必须是数组');
@@ -472,6 +474,7 @@ function writeDecl(x, d) {
   /* ★ 2026-11-26：主答案写回后**必须同步内存副本**，否则紧接着的 judge() 仍拿旧值
      ⇒ 「补登 --answer」刚写完就报「仍不合契约」（自己写的答案自己判不合格）。 */
   if (d.answer != null) x.item.answer = it.answer;
+  markAnswerChange(it, previousAnswer);
   writeJsonAtomic(x.file, j, { backup: true });
   return it;
 }

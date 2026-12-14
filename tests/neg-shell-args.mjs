@@ -17,6 +17,7 @@ import { spawnSync } from 'child_process';
 
 const REPO = path.resolve(import.meta.dirname, '..');
 const CS = fs.readFileSync(path.join(REPO, 'src', 'shell', 'CTBShellV2.cs'), 'utf8');
+const PENDING_JS = fs.readFileSync(path.join(REPO, 'src', 'app', 'js', 'views', 'pending.js'), 'utf8');
 let pass = 0, fail = 0;
 const A = (l, ok, x = '') => { ok ? (pass++, console.log('  [OK]  ' + l + (x ? '  → ' + x : ''))) : (fail++, console.log('  [FAIL] ' + l + (x ? '  → ' + x : ''))); };
 
@@ -131,6 +132,20 @@ A('Recipe 用真实退出码拼 code（不再硬编码 code:0）', /"\{\\"ok\\":
 A('Recipe 里已无 {"ok":true,"code":0 硬编码', !/\{\\"ok\\":true,\\"code\\":0/.test(CS));
 A('Mark 那行无条件覆盖退出码已删除（D-09：超时 124 不再被抹成被杀进程的码）',
   !/else code = p\.ExitCode\.ToString\(\);\s*\r?\n\s*code = p\.ExitCode\.ToString\(\);/.test(CS));
+
+console.log('\n═══ 红字异议裁决：答案变化后必须全量刷新状态包 ═══');
+const conflictStart = CS.indexOf('public string ConflictResolve(string payload)');
+const conflictEnd = CS.indexOf('// ---- 数据目录包含性校验', conflictStart);
+const conflictMethod = conflictStart >= 0 ? CS.slice(conflictStart, conflictEnd > conflictStart ? conflictEnd : CS.length) : '';
+A('异议裁决不再只刷新 pending：全量重建会同步 admit/blindFresh/data',
+  /ToolPath\("_状态刷新\.mjs"\),\s*"all"\s*\},\s*300000/.test(conflictMethod) &&
+  !/ToolPath\("_状态刷新\.mjs"\),\s*"pending"/.test(conflictMethod) &&
+  /if \(refreshCode != 0\)/.test(conflictMethod) &&
+  /stateRefreshError/.test(PENDING_JS) &&
+  /state\.admit\[key\]\s*=\s*\{\s*ok:\s*false/.test(PENDING_JS) &&
+  /state\.blindFresh\[key\]\s*=\s*'待重盲解'/.test(PENDING_JS) &&
+  /M\.applyState\(state\)/.test(PENDING_JS),
+  'ConflictResolve → all；非零刷新失败；前端撤销旧准入缓存');
 
 console.log('\n═══ 配方动作白名单：壳 vs 引擎的机读差集（2026-11-02 加，钉住"找图"这一类漏项）═══');
 /* 现象（修复前实测）：引擎 `_配方.mjs` 的 switch 早就有 7 个子命令，壳的 RECIPE_ACTIONS 只列了 6 个，

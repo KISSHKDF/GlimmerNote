@@ -54,6 +54,7 @@ import { parseArgs, COMMON_VALUE_FLAGS } from './_参数.mjs';
 import { indexFiles } from './_题库发现.mjs';
 /* ★ 2026-11-12（审计 F04）：`answerSource` 取值契约的唯一真源（原先三处各一份 + 两种语义）。 */
 import { isAcceptableSource, isRetiredSource } from './_来源.mjs';
+import { blindAnswerFingerprint, markAnswerChange } from './_盲解答案.mjs';
 /* ★ 2026-11-29：红字归一化收敛到 `_红字冲突.mjs`（唯一真源）。 */
 import { normInk } from './_红字冲突.mjs';
 /* ★ 2026-11-29：真冲突判据（唯一真源）——「假阳性清理」动作与它同口径。 */
@@ -217,7 +218,7 @@ function writeJson(p, o) { return tx().writeJson(p, o, { backup: true }); }
    原先三处 `spawnSync` 都**没有 timeout** ⇒ 门禁子进程卡住 = 永久挂死（既不报错也不放行）。
    超时不是"静默返回空"：本函数把超时**当成取不到结果**⇒ 走下面"结果不可用 ⇒ 拦下"的既有分支
    （那道分支本来就写着"取不到就不放行"），并把原因打印出来。
-   @returns {{ok:boolean, stdout:string, reason:string}} */
+   @returns {{ok:boolean, stdout:string, reason:string, status?:number|null}} */
 function runGateTool(toolName, args, timeoutMs = TIMEOUT.GATE) {
   const r = spawnSyncWithTimeout(process.execPath, [toolPath(toolName), ...args],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }, timeoutMs);
@@ -227,7 +228,46 @@ function runGateTool(toolName, args, timeoutMs = TIMEOUT.GATE) {
     console.error('  → 机器卡住/负载高时先重跑一次 `node ' + toolName + ' ' + args.join(' ') + '` 看真实原因。');
     return { ok: false, stdout: '', reason: r.reason };
   }
-  return { ok: true, stdout: r.stdout, reason: '' };
+  return { ok: true, stdout: r.stdout, reason: '', status: r.status };
+}
+/* 全库门禁 exit 1 仍可提供逐卡结论。指纹有效也可能缺图形层或台账不符。
+   仅把能定位到本次字典键的问题归到该卡，其余错误不能解释成“其他卡的事”。 */
+function blindAdmission() {
+  /* 新建学生但尚无题卡是合法状态：空库也必须能生成状态包。
+     只有在库里没有任何卡时才显式允许盲解门禁空集；一旦有卡仍由门禁自身判空并 fail-closed，
+     防止筛选/发现错误把非空题库伪装成空集。 */
+  const hasCards = indexFiles(ROOT).some(file => itemsOf(readIndex(file)).length > 0);
+  const args = ['门禁', '--json'];
+  if (!hasCards) args.push('--allow-empty');
+  const run = runGateTool('_盲解复核.mjs', args);
+  let gate;
+  try {
+    if (run.ok) {
+      /* 防御性兼容：机器输出若有诊断行，取末尾独立 JSON 对象行；不能把人读行
+         与 envelope 粘在一起直接 parse，也不能解析失败后退化为空表放行。 */
+      const jsonLine = String(run.stdout || '').trim().split(/\r?\n/).reverse()
+        .map(line => line.trim()).find(line => line.startsWith('{') && line.endsWith('}'));
+      if (jsonLine) gate = JSON.parse(jsonLine);
+    }
+  } catch { /* 下方统一拒绝 */ }
+  const fail = () => {
+    console.error('✖ 盲解指纹新鲜度不可用（_盲解复核.mjs 门禁 --json 结果缺失、矛盾或含无法定位的问题），拒绝放行。');
+    process.exit(2);
+  };
+  if (!gate || gate.action !== '门禁' || !gate.cards || typeof gate.cards !== 'object' || Array.isArray(gate.cards) ||
+      !Array.isArray(gate.problems) || gate.ok !== (gate.problems.length === 0) || run.status !== (gate.ok ? 0 : 1)) fail();
+  const blocked = new Map();
+  for (const problem of gate.problems) {
+    const parts = typeof problem === 'string' && /^(.+\|[^|\[\]]+)\[([^\[\]]+)\]$/.exec(problem);
+    if (!parts || !Object.hasOwn(gate.cards, parts[1])) fail();
+    const [, key, reason] = parts;
+    blocked.set(key, blocked.has(key) ? blocked.get(key) + '；' + reason : reason);
+  }
+  return key => {
+    const fresh = gate.cards[key];
+    if (fresh !== '有效') return '盲解指纹未通过：' + (fresh || '缺少新鲜度记录');
+    return blocked.has(key) ? '盲解门禁未通过：' + blocked.get(key) : '';
+  };
 }
 /* 索引有两种合法形态：学科级 j.items[] 或学生级 j.subjects{学科:{items[]}}。
    形状守卫必须挡住"合法 JSON 但两种都不是"的情况——例如被 PowerShell ConvertFrom/To-Json
@@ -810,6 +850,7 @@ switch (action) {
        `生成状态.mjs` 把它注入 _状态.json.admit，v2 界面据此决定"这张卡能不能进篮子"，
        从而杜绝"界面上选得动、工具一提交就拒"的口径漂移（2026-10-10 实测踩到）。 */
     const admit = {};
+    const blindReason = blindAdmission();
     const reviewBlocked = reviewAdmissionBlocks(ROOT, { student: opt.student || '', taskId: opt['review-task'],
       token: opt['review-token'], revision: opt['review-revision'] });
     let totalAll = 0, canAll = 0;
@@ -822,12 +863,15 @@ switch (action) {
         const tc = teacherConflictOpen(item);
         const a = answerSourceOk(item) && !tc;
         const key = j.student + '|' + item.id;
-        const q = !reviewBlocked.has(key);
-        const why = (b && a && q) ? '' : (!b ? ('盲解未过：' + (item.blindStatus || '未盲解'))
-          : tc ? ('教师异议待裁决：红字 ' + item.teacherConflict.teacher + ' ≠ 采用 ' + item.teacherConflict.adopted)
-          : !q ? reviewBlocked.get(key) : answerSourceWhy(item));
-        admit[key] = { ok: b && a && q, why };
-        if (b && a && q) can++; else if (!a) noSrc.push(item.id + '[' + (tc ? '教师异议待裁决' : (item.answerSource || '（缺字段）')) + ']'); else noBlind.push(item.id + '[' + (!q ? reviewBlocked.get(key) : (item.blindStatus || '未盲解')) + ']');
+        const reason = blindReason(key);
+        const ok = b && a && !reviewBlocked.has(key) && !reason;
+        const why = !b ? '盲解未过：' + (item.blindStatus || '未盲解')
+          : tc ? '教师异议待裁决：红字 ' + item.teacherConflict.teacher + ' ≠ 采用 ' + item.teacherConflict.adopted
+          : reviewBlocked.get(key) || reason || (a ? '' : answerSourceWhy(item));
+        admit[key] = { ok, why };
+        if (ok) can++;
+        else if (!a) noSrc.push(item.id + '[' + (tc ? '教师异议待裁决' : (item.answerSource || '（缺字段）')) + ']');
+        else noBlind.push(item.id + '[' + why + ']');
       }
       const total = can + noSrc.length + noBlind.length;
       totalAll += total; canAll += can;
@@ -837,7 +881,7 @@ switch (action) {
       if (noSrc.length) console.log(`   ✖ 缺第二来源（${noSrc.length}）：${noSrc.slice(0, 12).join(' ')}${noSrc.length > 12 ? ' …' : ''}`);
     }
     if (opt.json) { console.log(JSON.stringify({ ok: true, can: canAll, total: totalAll, admit })); break; }
-    console.log('\n口径：可组卷＝盲解已通过 且 答案有**红笔之外**的可靠第二来源（独立判卷 / 官方答案 / 官方答案页核对）；');
+    console.log('\n口径：可组卷须通过当前盲解门禁和快录复核，且答案有**红笔之外**的可靠第二来源（独立判卷 / 官方答案 / 官方答案页核对）；');
     console.log('      「老师定案」是**红字来源**，**单靠自己一律不合格** —— 卷面红字绝大部分不是老师批的');
     console.log('      （孩子自批/订正、同学互批、家长帮批），红字只作参考不作定案标准；即使确认是老师写的也一样。');
     console.log('      它要成立，必须另有与红笔无关的独立来源（双路盲解已验证）。');
@@ -949,32 +993,12 @@ switch (action) {
     // ── 盲解指纹新鲜度（v1.8+）：题干在盲解之后被改过 → 结论失效，须重新盲解 ──
     // 新鲜度统一由 _盲解复核.mjs 计算（单一实现，避免两处逻辑漂移）。
     if (!opt.force) {
-      /* ⚠ 2026-10-10 修（本会话实测）：这里原先两个错叠在一起，导致这道门禁**从来没生效过**——
-         ① 只在 `r.status === 0` 时解析 stdout：而"题干改过没重盲解"的题会让门禁 exit 1，
-            于是恰好最该拦的场景下新鲜度表拿不到 → 静默放行；
-         ② 取键取错层：门禁 --json 的信封是 {ok,action,checked,liveCount,okCount,problems,cards}，
-            卡片字典在 `.cards` 里，旧写法直接查信封顶层 ⇒ 永远 undefined ⇒ 永远不 stale。 */
-      let fresh = null;
-      try {
-        const g = runGateTool('_盲解复核.mjs', ['门禁', '--json']);
-        if (g.ok && g.stdout) {
-          const env = JSON.parse(String(g.stdout).trim());
-          fresh = (env && env.cards && typeof env.cards === 'object') ? env.cards : env;
-        }
-      } catch { fresh = null; }
-      if (!fresh || typeof fresh !== 'object' || !Object.keys(fresh).length) {
-        console.error('✖ 盲解指纹新鲜度不可用（_盲解复核.mjs 门禁 --json 没给出 cards 字典）。');
-        console.error('  这道门禁负责拦「题干被改过却没重盲解」的题；取不到就不放行（静默降级正是 2026-10-10 修掉的 bug）。');
-        console.error('  → 先 `node _盲解复核.mjs 门禁` 看真实原因；确需绕过加 --force（不推荐）。');
+      const blindReason = blindAdmission();
+      const rejected = ids.map(id => [id, blindReason(json.student + '|' + id)]).filter(([, why]) => why);
+      if (rejected.length) {
+        console.error('✖ 盲解门禁拦截：' + rejected.map(([id, why]) => id + '[' + why + ']').join(' '));
+        console.error('   → 核对双路台账、题面与采用答案，按当前题干与配图重新独立盲解。');
         process.exit(2);
-      }
-      {
-        const stale = ids.filter(id => { const v = fresh[json.student + '|' + id]; return v !== undefined && v !== '有效'; });
-        if (stale.length) {
-          console.error('✖ 盲解结论已失效（题干在盲解之后被改动）：' + stale.map(id => id + '[' + fresh[json.student + '|' + id] + ']').join(' '));
-          console.error('   → 重新跑 `node _盲解复核.mjs 清稿 --ids ' + stale.join(',') + '` 盲解一次，再 `录入` 落结论。');
-          process.exit(2);
-        }
       }
     }
     const subject = opt.subject || known[ids[0]];
@@ -1381,8 +1405,9 @@ switch (action) {
     if (!AS_ALLOWED.includes(opt.as)) throw new Error('异议裁决需要 --as 官方答案 或 --as 红字参考');
     if (!opt.note || opt.note === true) throw new Error('异议裁决需要 --note 写明裁决依据（独立解法的关键步骤）');
     const ids = splitIds(opt.ids);
-    const { file, json } = findIndexFile(opt.student);
+    const { file, json } = findIndexFile(opt.student, { ids });
     const done = [], skipped = [];
+    const ruledKeys = new Set();
     /* ★ 2026-11-29：卡面同步的**留痕**（卡面改不动时记这里，**不阻塞裁决**）。 */
     const faceNote = [];
     for (const { item, subject } of itemsOf(json)) {
@@ -1399,7 +1424,9 @@ switch (action) {
             '红字参考（不作为定案标准）：红字「' + String(tc.teacher || '') + '」｜裁决依据：' + opt.note;
           if (adoptedIsRedInk) {
             item.answerSource = '未能确认';
+            const previous = blindAnswerFingerprint(item);
             item.answer = '';
+            markAnswerChange(item, previous);
           }
         } else if (opt.as === '官方答案') {
           /* 采纳官方答案 ⇒ 权威性来自官方答案页；红字归属**仍然不明**（不等于"红字是老师写的"），
@@ -1489,11 +1516,28 @@ switch (action) {
           tx().writeText(md, lines.join('\n'));
         }
       }
+      ruledKeys.add(json.student + '|' + item.id);
       done.push(item.id + ' → ' + opt.as + '（红字 ' + tc.teacher + ' / 原采用 ' + tc.adopted + '）');
     }
     const notFound = ids.filter(id => !done.some(r => r.startsWith(id + ' ')) && !skipped.some(r => r.startsWith(id + ' ')));
     if (notFound.length) throw new Error(json.student + ' 库中不存在编号 ' + notFound.join(',') + '（未写盘）');
-    if (done.length && !opt.dry) { json.updatedAt = today(); writeJson(file, json); }
+    if (done.length && !opt.dry) {
+      /* 先在同一事务内撤销旧快照许可。全量生成失败时，重读磁盘、重启或仅刷新待办
+         都不能恢复已失效的准入。只移除被裁决卡的缓存，重新放行仍由生成器负责。 */
+      const stateFile = path.join(ROOT, '_状态.json');
+      if (fs.existsSync(stateFile)) {
+        const cached = readJson(stateFile);
+        let changed = false;
+        for (const key of ruledKeys) {
+          for (const map of [cached.admit, cached.blindFresh]) {
+            if (map && Object.hasOwn(map, key)) { delete map[key]; changed = true; }
+          }
+        }
+        if (changed) tx().writeJson(stateFile, cached, { backup: false });
+      }
+      json.updatedAt = today();
+      writeJson(file, json);
+    }
     console.log('异议裁决 ' + done.length + ' 题' + (opt.dry ? '（--dry 未写盘）' : ''));
     done.forEach(x => console.log('   ' + x));
     skipped.forEach(x => console.log('   ↔ ' + x));

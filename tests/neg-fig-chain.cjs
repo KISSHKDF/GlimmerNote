@@ -44,7 +44,7 @@ function makeLib(t) {
     student: '小图', grade: '九年级', subject: '数学', updatedAt: '2026-11-22T00:00:00+08:00',
     items: [{
       id: t.id, dir: t.dir, source: '测试', type: '几何', question: gateStem, answer: '略',
-      status: '在册', hasImage: !!t.figJpg, blindStatus: t.blindStatus || '未盲解',
+      status: '在册', answerSource: '独立判卷', hasImage: !!t.figJpg, blindStatus: t.blindStatus || '未盲解',
       blindFingerprint: t.lanes ? fp : '', blindFingerprintVer: 2, blindSolveAt: '', blindSolver: '', blindNote: '',
       reviews: [],
     }],
@@ -232,6 +232,27 @@ const CUT = '2026-11-22';
   A('C3b ★ 两路都跑图形层：门禁 exit 0（不拦）',
     g2b.code === 0 && figProblems2b.length === 0,
     'exit=' + g2b.code + ' problems=' + figProblems2b.join(';'));
+
+  // 两张题干指纹都有效的卡共用同一库，只有图形层证据不同。
+  const indexPath = dir => path.join(dir, '小图', '数学', '_索引.json');
+  const lanesPath = dir => path.join(dir, '_盲解双路.json');
+  const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const combined = read(indexPath(libOneOnly)), pairs = read(lanesPath(libOneOnly));
+  const good = read(indexPath(libBoth)).items[0];
+  combined.items.push(good);
+  Object.assign(pairs.lanes, read(lanesPath(libBoth)).lanes);
+  fs.cpSync(path.join(path.dirname(indexPath(libBoth)), good.dir), path.join(path.dirname(indexPath(libOneOnly)), good.dir), { recursive: true });
+  fs.writeFileSync(indexPath(libOneOnly), JSON.stringify(combined));
+  fs.writeFileSync(lanesPath(libOneOnly), JSON.stringify(pairs));
+  const fresh = gate(libOneOnly).env.cards;
+  const check = E.runToolSync('_标记复习.mjs', ['准入', '--json'], { data: libOneOnly });
+  const admit = JSON.parse(check.out).admit;
+  A('C3c 同库两卡均有有效指纹，准入仅拒绝单路图形层卡', check.code === 0 &&
+    ['小图|M0908', '小图|M0910'].every(k => fresh[k] === '有效') && admit['小图|M0910']?.ok === true &&
+    admit['小图|M0908']?.ok === false && /只有一路跑了图形层/.test(admit['小图|M0908'].why), JSON.stringify(admit));
+  const paper = E.runToolSync('_标记复习.mjs', ['组卷', '--student', '小图', '--ids', 'M0908'], { data: libOneOnly });
+  A('C3d 正式组卷明确因图形层拒绝且无批次写入', paper.code === 2 && /M0908.*只有一路跑了图形层/.test(paper.err) &&
+    !fs.existsSync(path.join(libOneOnly, '_组卷台账.json')), paper.err.slice(0, 140));
 
   /* 历史批次（at < 切换日）缺图形层 → ⚠ 计数不拦（不打破存量门禁绿态） */
   const libOld = makeLib({

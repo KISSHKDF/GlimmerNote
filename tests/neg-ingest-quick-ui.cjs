@@ -181,7 +181,9 @@ function bankEnv() {
   const e = env(bankSource, 'bank');
   const statuses = ['未盲解', '待双路', '已通过', '不一致'];
   const cards = statuses.map((blindStatus, i) => ({ id: 'M' + i, question: '合成题 ' + i, status: '在册', blindStatus }));
-  e.M.applyState({ data: [{ name: '孩子A', subjects: [{ name: '数学', items: cards }] }], pending: { items: [] }, figState: {}, blindFresh: {}, admit: Object.fromEntries(cards.map(c => ['孩子A|' + c.id, { ok: c.blindStatus === '已通过', why: c.blindStatus === '已通过' ? '' : '待复核' }])) });
+  e.M.applyState({ data: [{ name: '孩子A', subjects: [{ name: '数学', items: cards }] }], pending: { items: [] }, figState: {},
+    blindFresh: Object.fromEntries(cards.map(c => ['孩子A|' + c.id, c.blindStatus === '已通过' ? '有效' : '待双路'])),
+    admit: Object.fromEntries(cards.map(c => ['孩子A|' + c.id, { ok: c.blindStatus === '已通过', why: c.blindStatus === '已通过' ? '' : '待复核' }])) });
   return { e, cards };
 }
 async function browserGeometry() {
@@ -366,20 +368,26 @@ async function browserGeometry() {
 
   const { e: bank, cards } = bankEnv(); await render(bank);
   const rows = bank.$('bkList').querySelectorAll('.lrow');
+  const currentCards = bank.M.cardsOf().map(item => item.card);
   A('未盲解与待双路卡显示初判待复核', rows.slice(0, 2).every(row => /初判待复核/.test(row.textContent)));
   A('已通过与不一致保持各自结果，不冒充初判待复核', /盲✓/.test(rows[2].textContent) && /盲✗/.test(rows[3].textContent) && rows.slice(2).every(row => !/初判待复核/.test(row.textContent)));
-  A('正式组卷仍拦未盲解、待双路和不一致，已通过卡可用', cards.map(card => bank.M.canGroup(card)).join(',') === 'false,false,true,false');
+  A('正式组卷仍拦未盲解、待双路和不一致，已通过卡可用', currentCards.map(card => bank.M.canGroup(card)).join(',') === 'false,false,true,false');
   bank.V.onParam({ openKey: '孩子A|M0' });
   A('卡详情解释初判且不提供单题复习入口', /初判待复核/.test(bank.drawer().body) && !/id="dvReview"/.test(bank.drawer().footer));
   bank.M.state.admit['孩子A|M2'] = { ok: false, why: '快录严谨复核未完成或证据已变化' };
   await render(bank);
-  A('历史盲解通过但当前队列未完成不再显示绿色通过', /复核待完成/.test(bank.$('bkList').querySelectorAll('.lrow')[2].textContent) && !/盲✓/.test(bank.$('bkList').querySelectorAll('.lrow')[2].textContent) && !bank.M.canGroup(cards[2]));
+  A('历史盲解通过但当前队列未完成不再显示绿色通过', /复核待完成/.test(bank.$('bkList').querySelectorAll('.lrow')[2].textContent) && !/盲✓/.test(bank.$('bkList').querySelectorAll('.lrow')[2].textContent) && !bank.M.canGroup(currentCards[2]));
   bank.V.onParam({ openKey: '孩子A|M2' });
   A('详情保留历史通过并解释当前证据需复核', /已通过/.test(bank.drawer().body) && /复核待完成/.test(bank.drawer().body) && !/id="dvReview"/.test(bank.drawer().footer));
   bank.M.state.admit['孩子A|M2'] = { ok: true, why: '' };
   bank.M.state.blindFresh['孩子A|M2'] = '已失效';
   await render(bank);
   A('指纹失效也不继续显示绿色通过', /复核待完成/.test(bank.$('bkList').querySelectorAll('.lrow')[2].textContent));
+  bank.M.state.blindFresh['孩子A|M2'] = '有效';
+  delete bank.M.state.admit['孩子A|M2'];
+  await render(bank);
+  A('缺少卡级准入记录时显示复核待完成并禁止组卷', /复核待完成/.test(bank.$('bkList').querySelectorAll('.lrow')[2].textContent) && !bank.M.canGroup(currentCards[2]));
+  A('缺少卡级准入记录显示可执行的状态包修复理由', /缺少准入记录/.test(bank.M.admitWhy(currentCards[2])));
 
   const unscoped = replaceOnce(ingestSource, "(scope === '全部' || item.student === scope)", 'true');
   const oldScope = env(unscoped); await render(oldScope);

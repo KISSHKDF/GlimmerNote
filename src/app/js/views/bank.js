@@ -363,7 +363,8 @@
   }
   function reviewPending(c) {
     const a = M.admitOf(c), fresh = M.blindFreshOf(c);
-    return (a && a.ok === false && /快录严谨复核/.test(a.why || '')) || (fresh !== undefined && fresh !== '有效');
+    return M.blindCls(c).ok === true && (!a || fresh !== '有效' ||
+      (!a.ok && /快录严谨复核|盲解门禁未通过|盲解指纹未通过/.test(a.why || '')));
   }
   function row(x) {
     const c = x.card, d = M.dueInfo(c), st = stateOf(c);

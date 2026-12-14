@@ -389,15 +389,13 @@ namespace CTBShell2
                     int gcode; string gerr;
                     string gout = RunNodeCapture(new[] { genMjs }, 300000, DataRoot, out gcode, out gerr);
                     if (gcode == 124) throw new Exception("node 生成器 300s 未退出，已强制结束");
-                    /* 生成器退出码 0/1 都算正常（1=有门禁未过项，不是崩溃）；
-                       其它非零码 = 真的失败 ⇒ 必须**响亮**报出来（含 stderr），不许当"重建成功"。 */
-                    if (gcode != 0 && gcode != 1)
+                    /* 各门禁的业务拒绝由生成器内部消费。生成器本身异常退出时，
+                       不得把磁盘上残留的旧快照作为本轮重建成功的证据。 */
+                    if (gcode != 0)
                     {
                         string why = ((gerr ?? "").Trim().Length > 0 ? gerr.Trim() : (gout ?? "").Trim());
                         throw new Exception("状态生成器失败（退出码 " + gcode + "）：" + (why.Length > 600 ? why.Substring(0, 600) + "…" : why));
                     }
-                    /* 退出码 1 时生成器仍可能已写出状态包（门禁红 ≠ 没写）⇒ 不在这里判空，
-                       由下面 ReadState() 决定；读不到才报错（那时才是真失败）。 */
                 }
                 string s = ReadState();
                 if (s == null) throw new Exception("重建后仍无 _状态.json（生成器退出码正常，但库 " + DataRoot + " 里没有 _状态.json）");
@@ -602,7 +600,7 @@ namespace CTBShell2
            纪律与既有通道一致：
              · 壳**只做透明转发**（参数逐个映射，语义与校验全在工具侧）；
              · 写用户库 ⇒ 进写闸 + 机器级互斥（与 pendingResolve/pendingAdd 同口径）；
-             · 裁决成功后**重刷状态包**（派生条目随即消失，界面才能立刻反映）。
+             · 裁决成功后**全量重建状态包**（答案/盲解新鲜度/准入与派生条目一起更新，界面才能立刻反映）。
            返回 {ok, code, out, err, state}：前端据此提示成功/失败。 */
         public string ConflictResolve(string payload)
         {
@@ -633,23 +631,34 @@ namespace CTBShell2
                 AddFlag(args, payload, "note", "--note");
                 int code; string err;
                 string out1 = RunNodeCapture(args.ToArray(), 180000, null, out code, out err);
-                int admitCode = code;                 /* 裁决动作的真实退出码（下面刷新会复用 code） */
                 HostBridge.Log("conflictResolve " + student + " " + ids + " as=" + asOf + " exit=" + code + " out=" + SliceForLog((out1 ?? "").Replace("\r\n", " | ")));
                 if (code != 0)
                     return "{\"ok\":false,\"code\":" + code + ",\"error\":\"" + Esc(TrimTail(err + "\\n" + out1)) + "\"}";
-                /* 裁决落库后重刷状态包（派生条目随即消失）；失败不吞——裁决已成功，只是刷新失败。 */
+                /* 裁决落库后**全量重建**状态包：红字参考可能清空采用答案，不能只刷 pending，
+                   否则旧 admit/blindFresh 会继续让界面把这张卡当作可准入。
+                   注意这里调用的是 `_状态刷新.mjs all`：它用 execFileSync 调生成器；子进程非零时
+                   刷新器会在重读/输出状态包之前抛错。门禁的业务拒绝已由生成器内部处理。 */
                 string state = null;
+                string stateRefreshError = null;
                 try
                 {
-                    RunNodeCapture(new[] { ToolPath("_状态刷新.mjs"), "pending" }, 120000, null, out code, out err);
-                    state = ReadState();
+                    int refreshCode; string refreshErr; string refreshOut;
+                    refreshOut = RunNodeCapture(new[] { ToolPath("_状态刷新.mjs"), "all" }, 300000, null, out refreshCode, out refreshErr);
+                    if (refreshCode != 0)
+                    {
+                        string why = ((refreshErr ?? "").Trim().Length > 0 ? refreshErr : refreshOut) ?? "";
+                        throw new Exception("状态包全量刷新失败（退出码 " + refreshCode + "）：「" + TrimTail(why) + "」");
+                    }
+                    if (String.IsNullOrWhiteSpace(refreshOut)) throw new Exception("状态包全量刷新后没有返回新状态");
+                    state = refreshOut;
                 }
-                catch (Exception se) { HostBridge.Log("conflictResolve 状态刷新失败：" + se.Message); }
+                catch (Exception se) { stateRefreshError = se.Message; HostBridge.Log("conflictResolve 状态刷新失败：" + se.Message); }
                 /* ⚠ 2026-11-29（neg-shell-args 的源码级门禁抓到的）：**不许硬编码 code:0**。
                    D-01 审计的原始缺陷：工具拒收时壳仍回 {"ok":true,"code":0} ⇒ 页面按 code===0
                    渲染绿色「✔ 成功」，其下却印着「✖ 失败」。⇒ 这里回**工具的真实退出码**。 */
-                string resp = "{\"ok\":true,\"code\":" + admitCode + ",\"out\":\"" + Esc(TrimTail(out1)) + "\",\"err\":\"" + Esc(TrimTail(err)) + "\"";
+                string resp = "{\"ok\":true,\"code\":" + code + ",\"out\":\"" + Esc(TrimTail(out1)) + "\",\"err\":\"" + Esc(TrimTail(err)) + "\"";
                 resp += state != null ? ",\"state\":" + state : "";
+                resp += stateRefreshError != null ? ",\"stateRefreshError\":\"" + Esc(stateRefreshError) + "\"" : "";
                 return resp + "}";
             }
             catch (Exception ex)

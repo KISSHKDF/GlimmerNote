@@ -114,11 +114,13 @@ function card(id, extra = {}) {
 }
 function state(groups) {
   const admit = {};
+  const blindFresh = {};
   for (const [kid, items] of Object.entries(groups)) for (const c of items) {
     admit[kid + '|' + c.id] = { ok: !c.reject, why: c.reject ? '合成准入拒绝' : '' };
+    blindFresh[kid + '|' + c.id] = c.reject ? '待双路' : '有效';
   }
   return { data: Object.entries(groups).map(([name, items]) => ({ name, subjects: [{ name: '数学', items }] })),
-    admit, blindFresh: {}, figState: {}, pending: { items: [] } };
+    admit, blindFresh, figState: {}, pending: { items: [] } };
 }
 function multiSubjectState() {
   const subjects = [
@@ -135,10 +137,12 @@ function multiSubjectState() {
     ] },
   ];
   const admit = {};
+  const blindFresh = {};
   for (const subject of subjects) for (const c of subject.items) {
     admit['多学科学生|' + c.id] = { ok: !c.reject, why: c.reject ? '合成准入拒绝' : '' };
+    blindFresh['多学科学生|' + c.id] = c.reject ? '待双路' : '有效';
   }
-  return { data: [{ name: '多学科学生', subjects }], admit, blindFresh: {}, figState: {}, pending: { items: [] } };
+  return { data: [{ name: '多学科学生', subjects }], admit, blindFresh, figState: {}, pending: { items: [] } };
 }
 function mixedState() {
   return state({

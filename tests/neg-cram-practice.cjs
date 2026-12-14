@@ -204,7 +204,27 @@ function concurrent(lib, args) {
     refused(clone(), '位置参数', [...argsOf('positional', 'M9001=对'), 'unexpected'], /不接受位置参数/);
     const stale = clone();
     fs.appendFileSync(path.join(path.dirname(indexAt(stale)), 'M9001', '题干.html'), '<p>新增条件。</p>\n', 'utf8');
-    refused(stale, '题干改后盲解指纹失效', argsOf('stale', 'M9001=对'), /盲解指纹新鲜度门禁/);
+    refused(stale, '题干改后盲解指纹失效', argsOf('stale', 'M9001=对'), /结论无效|盲解指纹/);
+    const scopedStale = clone();
+    fs.appendFileSync(path.join(path.dirname(indexAt(scopedStale)), 'M9001', '题干.html'), '<p>只让本卡过期。</p>\n', 'utf8');
+    const beforeBlockedGroup = snapshot(scopedStale, true);
+    const blockedGroup = mark(scopedStale, ['组卷', '--student', STUDENT, '--ids', 'M9001', '--no-repeat-days', '0']);
+    A('全库门禁定位到失效卡时拒绝该卡组卷', blockedGroup.code !== 0 && /M9001.*盲解指纹未通过/.test(blockedGroup.err));
+    A('失效卡组卷拒绝后库内文件字节不变', snapshot(scopedStale, true) === beforeBlockedGroup);
+    const healthyGroup = mark(scopedStale, ['组卷', '--student', STUDENT, '--ids', 'M9002', '--no-repeat-days', '0']);
+    const healthyLedger = readJson(path.join(scopedStale, '_组卷台账.json'));
+    A('同一学生另一张指纹有效卡仍可正常组卷', healthyGroup.code === 0 && healthyLedger.batches.some(b => b.student === STUDENT && b.items.includes('M9002')),
+      'exit=' + healthyGroup.code + ' ' + String(healthyGroup.err || '').slice(0, 100));
+    const scopedLedgerProblem = clone();
+    editSynthetic(scopedLedgerProblem, j => { j.items[0].blindStatus = '已修正'; });
+    const mismatchGroup = mark(scopedLedgerProblem, ['组卷', '--student', STUDENT, '--ids', 'M9001', '--no-repeat-days', '0']);
+    A('可定位的盲解台账不一致只拒绝对应卡', mismatchGroup.code !== 0 && /M9001.*台账/.test(mismatchGroup.err));
+    const healthyBesideMismatch = mark(scopedLedgerProblem, ['组卷', '--student', STUDENT, '--ids', 'M9002', '--no-repeat-days', '0']);
+    A('台账问题卡旁的另一张健康卡仍可组卷', healthyBesideMismatch.code === 0,
+      'exit=' + healthyBesideMismatch.code + ' ' + String(healthyBesideMismatch.err || '').slice(0, 100));
+    const noFingerprint = clone();
+    editSynthetic(noFingerprint, j => { delete j.items[0].blindFingerprint; });
+    refused(noFingerprint, '盲解结论缺指纹', argsOf('no-fingerprint', 'M9001=对'), /结论无效|盲解指纹/);
     const ambiguous = clone();
     const eng = readJson(indexAt(ambiguous, '英语')); eng.items.push({ ...eng.items[0], id: 'M9001' }); json(indexAt(ambiguous, '英语'), eng);
     refused(ambiguous, '同学生跨科重号不得猜身份', argsOf('ambiguous', 'M9001=对'), /身份歧义/);
