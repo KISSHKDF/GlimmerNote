@@ -67,13 +67,13 @@ function ownShellAlive() {
   const txt = Buffer.isBuffer(r.stdout) ? r.stdout.toString('latin1') : String(r.stdout || '');
   return txt.includes('"' + shellPid + '"');
 }
-/* 起壳前的只读体检：CDP 端口已被占 = 有别的壳/开发实例在跑。**只报告，不杀**（那可能是用户的程序）。 */
+/* 不接管正在使用的端口，即使它没有响应 HTTP 请求。 */
 async function preflight() {
-  try {
-    const r = await fetch('http://127.0.0.1:' + PORT + '/json/version');
-    if (r.ok) console.log('  ⚠ CDP 端口 ' + PORT + ' 上已经有实例在应答：本用例**不会**杀它（可能是用户正开着的程序），' +
-      '若随后失败请先手动关掉它再跑。');
-  } catch (e) { /* 没人应答 = 正常 */ }
+  await new Promise((resolve, reject) => {
+    const probe = require('net').createServer();
+    probe.once('error', reject);
+    probe.listen(PORT, '127.0.0.1', () => probe.close(resolve));
+  });
 }
 
 /* ★ 2026-11-28（发版前 quick 连续判红挖出）：本用例需要**独占**一个壳
@@ -86,15 +86,8 @@ async function preflight() {
  *   没有登记 / 那个壳已死 ⇒ 不杀任何东西。
  *   ⚠ 绝不能退回 `taskkill /IM 拾光小册.exe`（按镜像名全杀）—— 那会杀掉用户的程序。 */
 function claimExclusive() {
-  try {
-    const { claimExclusiveShell } = require('./_开发壳登记.cjs');
-    const r = claimExclusiveShell();
-    console.log('  · 独占壳：' + r.note);
-    return r;
-  } catch (e) {
-    console.log('  · 独占壳：跳过（登记模块不可用：' + String((e && e.message) || e).slice(0, 100) + '）');
-    return { closed: false };
-  }
+  const shell = require('./_开发壳登记.cjs');
+  shell.assertShellFree();
 }
 async function waitPort(ms) {
   const t0 = Date.now();
@@ -213,7 +206,7 @@ async function waitFor(cdp, expr, ok, tries, gap) {
     });
     shellPid = p.pid;          /* 本用例唯一允许杀的进程（改前是 taskkill /IM 全杀，见文件头） */
     p.unref();
-    const up = await waitPort(45000);
+    const up = await waitPort(45000) && p.exitCode === null && ownShellAlive();
     A('壳起来且 CDP 就绪（pid=' + shellPid + '）', up);
     /* ★ 2026-11-28（发版前 quick 判红时挖出）：失败路径**也必须报 `断言=N`**。
        改前这里只打印 `RESULT=FAIL` 就不带断言数 ⇒ `tests\run.mjs` 的断言数对账
@@ -225,8 +218,7 @@ async function waitFor(cdp, expr, ok, tries, gap) {
       console.log('\n✖ 壳起来且 CDP 就绪：**失败** —— 常见原因：① 上一次用例残留的壳还活着、'
         + '占着单实例锁（用 `Get-Process 拾光小册` 查，活着的按 pid 杀掉）；'
         + '② WebView2 profile 被锁；③ exe 缺失/版本不匹配。');
-      console.log('RESULT=FAIL  断言=' + total + '  失败=' + (fails + 1));
-      process.exit(2);
+      throw new Error('录题测试壳未就绪');
     }
     /* ⚠ `waitPort()` 只看 `/json/list` **应答**（HTTP 200），而壳刚起来时那个列表可能是**空的**
        —— 2026-11-03 实测撞上：`拿到 page target → []`，整轮 quick 因此红（不是产品缺陷，是竞态）。

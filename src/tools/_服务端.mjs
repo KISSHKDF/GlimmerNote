@@ -261,12 +261,14 @@ function serialized(fn) {
 function runTool(args, timeoutMs = TIMEOUT.IO) {
   return new Promise((resolve) => {
     const p = spawn(process.execPath, args, { cwd: ROOT, windowsHide: true });
+    const outChunks = [], errChunks = [];
     let out = '', err = '', done = false;
-    const t = setTimeout(() => { if (!done) { done = true; try { killProcessTree(p.pid); } catch (e) {} resolve({ code: 124, out, err: err + '\n[timeout ' + timeoutMs + 'ms：已杀整棵进程树]' }); } }, timeoutMs);
-    p.stdout.on('data', d => { out += d; });
-    p.stderr.on('data', d => { err += d; });
-    p.on('error', e => { if (!done) { done = true; clearTimeout(t); resolve({ code: -1, out, err: String(e) }); } });
-    p.on('close', code => { if (!done) { done = true; clearTimeout(t); resolve({ code, out, err }); } });
+    const text = chunks => Buffer.concat(chunks).toString('utf8');
+    const t = setTimeout(() => { if (!done) { done = true; try { killProcessTree(p.pid); } catch (e) {} out = text(outChunks); err = text(errChunks); resolve({ code: 124, out, err: err + '\n[timeout ' + timeoutMs + 'ms：已杀整棵进程树]' }); } }, timeoutMs);
+    p.stdout.on('data', d => { outChunks.push(Buffer.from(d)); });
+    p.stderr.on('data', d => { errChunks.push(Buffer.from(d)); });
+    p.on('error', e => { if (!done) { done = true; clearTimeout(t); out = text(outChunks); err = text(errChunks); resolve({ code: -1, out, err: err + (err ? '\n' : '') + String(e) }); } });
+    p.on('close', code => { if (!done) { done = true; clearTimeout(t); out = text(outChunks); err = text(errChunks); resolve({ code, out, err }); } });
   });
 }
 function runGen(timeoutMs = TIMEOUT.GENERATOR) {
@@ -275,14 +277,16 @@ function runGen(timeoutMs = TIMEOUT.GENERATOR) {
        的兜底分支一并摘除——那是一条静默降级路径：兜底文件已不存在时 spawn 必败且无人看见。
        现在只有 Node 生成器一条路，失败走 runGen 的 resolve({code}) 显式可见。
        cwd 用库根，并显式传 CTB_DATA —— 生成器据此确定"读哪个库、写哪个状态包"。
-       ★ 2026-12-01（T3）：超时时杀整棵进程树（生成器的门禁孙进程不许变孤儿继续写盘）。 */
+     ★ 2026-12-01（T3）：超时时杀整棵进程树（生成器的门禁孙进程不许变孤儿继续写盘）。 */
     const p = spawn(process.execPath, [GEN_MJS], { cwd: ROOT, windowsHide: true, env: Object.assign({}, process.env, { CTB_DATA: ROOT }) });
+    const outChunks = [], errChunks = [];
     let out = '', err = '', done = false;
-    const t = setTimeout(() => { if (!done) { done = true; try { killProcessTree(p.pid); } catch (e) {} resolve({ code: 124, out, err: err + '\n[timeout ' + timeoutMs + 'ms：已杀整棵进程树]' }); } }, timeoutMs);
-    p.stdout.on('data', d => { out += d; });
-    p.stderr.on('data', d => { err += d; });
-    p.on('error', e => { if (!done) { done = true; clearTimeout(t); resolve({ code: -1, out, err: String(e) }); } });
-    p.on('close', code => { if (!done) { done = true; clearTimeout(t); resolve({ code, out, err }); } });
+    const text = chunks => Buffer.concat(chunks).toString('utf8');
+    const t = setTimeout(() => { if (!done) { done = true; try { killProcessTree(p.pid); } catch (e) {} out = text(outChunks); err = text(errChunks); resolve({ code: 124, out, err: err + '\n[timeout ' + timeoutMs + 'ms：已杀整棵进程树]' }); } }, timeoutMs);
+    p.stdout.on('data', d => { outChunks.push(Buffer.from(d)); });
+    p.stderr.on('data', d => { errChunks.push(Buffer.from(d)); });
+    p.on('error', e => { if (!done) { done = true; clearTimeout(t); out = text(outChunks); err = text(errChunks); resolve({ code: -1, out, err: err + (err ? '\n' : '') + String(e) }); } });
+    p.on('close', code => { if (!done) { done = true; clearTimeout(t); out = text(outChunks); err = text(errChunks); resolve({ code, out, err }); } });
   });
 }
 
@@ -346,23 +350,27 @@ function refreshPendingSection() {
       cwd: ROOT, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'],
     });
     const MAX_OUT = 64 * 1024 * 1024;      // 等价于改前 execFileSync 的 maxBuffer
-    let out = '', done = false, timedOut = false, overflow = false;
+    const outChunks = [];
+    let out = '', outBytes = 0, done = false, timedOut = false, overflow = false;
     /* ★ 2026-12-01（T3）：超时/超量都**杀整棵进程树**（改前只 `p.kill()` 直接子进程
        ⇒ 刷新器的门禁孙进程变孤儿继续跑、可能继续写盘）。 */
     const t = setTimeout(() => { if (!done) { timedOut = true; try { killProcessTree(p.pid); } catch (e) { } } }, TIMEOUT.IO);
     p.stdout.on('data', d => {
       if (overflow) return;
-      if (out.length + d.length > MAX_OUT) {
+      const chunk = Buffer.from(d);
+      if (outBytes + chunk.length > MAX_OUT) {
         overflow = true;
         try { killProcessTree(p.pid); } catch (e) { }
         return;
       }
-      out += d;
+      outChunks.push(chunk);
+      outBytes += chunk.length;
     });
     p.on('error', e => { if (!done) { done = true; clearTimeout(t); reject(new Error('_状态刷新 拉起失败：' + String((e && e.message) || e))); } });
     p.on('close', code => {
       if (done) return;
       done = true; clearTimeout(t);
+      out = Buffer.concat(outChunks).toString('utf8');
       if (timedOut) return reject(new Error('_状态刷新.mjs pending-if-stale 超时（' + TIMEOUT.IO + 'ms）已终止整棵进程树'));
       if (overflow) return reject(new Error('_状态刷新.mjs pending-if-stale 输出超过 ' + MAX_OUT + ' 字节（等价 maxBuffer 上限）'));
       if (code !== 0) return reject(new Error('_状态刷新.mjs pending-if-stale 退出码 ' + code + '（stdout 前 200 字节：' + out.slice(0, 200) + '）'));

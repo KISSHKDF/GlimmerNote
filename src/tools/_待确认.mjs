@@ -279,13 +279,44 @@ function dupIdsOf(doc) {
 
 /* v2.1 题目定位：qRef = 人话题号（这条在问哪一题），box = 证据图上的高亮框（源图像素 x,y,w,h）。
    没有 box 也能用（只显示题号），有 box 则首页点开灯箱会自动放大并对准这一题。 */
-function parseBox(v) {
-  if (v == null || v === '' || v === true) return null;
+function boxInputProblem(v) {
+  if (v == null || v === '') return '';
+  if (v === true) return '--box 缺少 x,y,w,h 四个像素坐标';
   const p = String(v).split(/[,，\s]+/).filter(x => x !== '').map(Number);
-  if (p.length !== 4 || p.some(n => !Number.isFinite(n))) return null;
+  if (p.length !== 4 || p.some(n => !Number.isFinite(n))) return '--box 必须是四个有限数字（x,y,w,h）';
+  /* 旧界面把 0~1 归一化框误写进像素字段。取整前判形态，否则
+     0.2,0.2,0.7,0.7 会变成 0,0,1,1，伪装成合法的 1×1 像素框。
+     0/1 整数仍按像素解释，保留理论上有效的最小框。 */
+  if (p.every(n => n >= 0 && n <= 1) && p.some(n => !Number.isInteger(n))) {
+    return '--box 是 0~1 归一化小数，但该字段要证据图像素坐标';
+  }
   const [x, y, w, h] = p.map(n => Math.round(n));
-  if (w <= 0 || h <= 0) return null;
-  return [Math.max(0, x), Math.max(0, y), w, h];
+  if (x < 0 || y < 0) return '--box 的 x/y 像素坐标不能小于 0';
+  if (w <= 0 || h <= 0) return '--box 的宽高取整后必须大于 0';
+  return '';
+}
+function parseBox(v) {
+  if (v == null || v === '' || v === true || boxInputProblem(v)) return null;
+  const [x, y, w, h] = String(v).split(/[,，\s]+/).filter(x => x !== '').map(Number).map(n => Math.round(n));
+  return [x, y, w, h];
+}
+/* 新写入/定位时，若能量出证据图尺寸，就必须在 save 前复用统一边界判据。
+   按 EXIF 后的显示宽高测量并保留 ±2px 容差；量不出尺寸时保留像素 box 兼容回退，
+   但把原因显式带给读取侧（boxNormWhy）并在 CLI 警告，不能伪装成“边界已验证”。 */
+function checkBoxBounds(boxPx, evidenceRel) {
+  if (boxPx == null) return { problem: '', warning: '' };
+  if (!Array.isArray(boxPx) || boxPx.length !== 4 ||
+      boxPx.some(n => typeof n !== 'number' || !Number.isFinite(n))) {
+    return { problem: '--box 必须是 4 个有限像素坐标', warning: '' };
+  }
+  const rel = normEv(evidenceRel);
+  if (!rel) return { problem: '', warning: '没有证据图路径，无法核对像素框边界；保留 box 像素坐标供兼容回退' };
+  const r = normEvidenceBox({ boxPx, imgAbs: evAbs(rel) });
+  if (r.ok) return { problem: '', warning: '' };
+  if (/超出图片范围|红框宽或高/.test(r.why)) {
+    return { problem: '--box 未通过证据图边界校验：' + r.why, warning: '' };
+  }
+  return { problem: '', warning: '无法量出证据图显示尺寸，未验证像素框边界；保留 box 像素坐标供兼容回退：' + r.why };
 }
 const boxStr = b => (Array.isArray(b) && b.length === 4 ? b.join(',') : '');
 
@@ -395,26 +426,6 @@ function pendingItemOut(it) {
    红框缩成左上角 1 像素点）；③ 页码三处口径不一（文件名 / 台账 source / 待办 qRef），无人比对。
    修法：页码只认 `_页码映射.json`（单一真源，2026-10-19 逐页核页脚建立），
    对位检查做成 `对位` 机器门禁，写入路径同样拦。 */
-function imgSize(abs) {
-  try {
-    const buf = fs.readFileSync(abs);
-    if (buf[0] === 0x89 && buf[1] === 0x50) return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };   // PNG
-    if (buf[0] === 0xFF && buf[1] === 0xD8) {                                                              // JPEG
-      let i = 2;
-      while (i + 9 < buf.length) {
-        if (buf[i] !== 0xFF) { i++; continue; }
-        const mk = buf[i + 1];
-        if (mk === 0xD8 || mk === 0x01 || (mk >= 0xD0 && mk <= 0xD7)) { i += 2; continue; }
-        const len = buf.readUInt16BE(i + 2);
-        if (mk >= 0xC0 && mk <= 0xCF && mk !== 0xC4 && mk !== 0xC8 && mk !== 0xCC) {
-          return { h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) };
-        }
-        i += 2 + len;
-      }
-    }
-  } catch { /* 读不到就当未知，由调用方按未知处理 */ }
-  return null;
-}
 let PAGE_MAP = null;
 function pageMapDoc() {
   if (PAGE_MAP !== null) return PAGE_MAP;
@@ -478,16 +489,19 @@ function evidenceKind(rel) {
   if (/原卷截图/.test(s)) return 'cardstrip';
   return 'other';
 }
-const looksNormalized = b => Array.isArray(b) && b.length === 4 && b.every(n => Number.isFinite(n) && n >= 0 && n <= 1);
-function boxProblem(b, size) {
+/* 0/1 全整数也可能是合法的 1px 像素框；与写入侧 boxInputProblem 同口径，
+   只把“全部在 0~1 且至少含一个小数”的形状判为误填的归一化框。 */
+const looksNormalized = b => Array.isArray(b) && b.length === 4 && b.every(n => Number.isFinite(n) && n >= 0 && n <= 1) && b.some(n => !Number.isInteger(n));
+function boxProblem(b, evidenceRel) {
   if (b == null) return null;
   if (!Array.isArray(b) || b.length !== 4 || b.some(n => !Number.isFinite(n))) return '红框不是 4 个数字';
+  if (b[0] < 0 || b[1] < 0) return `红框 x/y 像素坐标不能小于 0（框 ${b.join(',')}）`;
   if (looksNormalized(b)) return '红框是 0~1 归一化值，却被按像素使用（灯箱里会缩成左上角一个点）';
   if (b[2] <= 0 || b[3] <= 0) return '红框宽或高 ≤ 0';
-  if (size && (b[0] + b[2] > size.w + 2 || b[1] + b[3] > size.h + 2)) {
-    return `红框超出图片范围（图 ${size.w}x${size.h}，框 ${b.join(',')}）`;
-  }
-  return null;
+  /* 与写入侧共用显示尺寸/EXIF/±2px判据。量不出图时不给“边界合法”结论，
+     但也不拦像素回退；缺图等问题由 evidence 检查与 boxNormWhy 明确呈现。 */
+  const r = normEvidenceBox({ boxPx: b, imgAbs: evidenceRel ? evAbs(evidenceRel) : null });
+  return r.ok || !String(r.why || '').startsWith('红框') ? null : r.why;
 }
 /* ===== v2.7（2026-10-19）证据图「对位」审计 =====
    起因（用户原话）：「错题库中的待办，你提出的问题，与你给出的切图，完全不对应，请全面梳理一下」。
@@ -505,9 +519,7 @@ function alignAudit(j) {
     const kind = evidenceKind(it.evidence);
     const evPage = printedPageOfScan(it.evidence);
     const origPage = it.origPage ? printedPageOfScan(it.origPage) : null;
-    const evAbsPath = it.evidence ? evAbs(it.evidence) : null;
-    const size = evAbsPath && fs.existsSync(evAbsPath) ? imgSize(evAbsPath) : null;
-    const boxBad = boxProblem(it.box, size);
+    const boxBad = boxProblem(it.box, it.evidence);
     const origBoxBad = it.origBox != null && !looksNormalized(it.origBox) ? '整页红框 origBox 应是 0~1 归一化值' : null;
     const problems = [];
     if (!it.evidence) problems.push('缺证据图');
@@ -989,6 +1001,12 @@ if (action === '清单') {
 } else if (action === '加') {
   const j = load();
   if (!opt.student || !opt.q) { console.error('缺参数：--student 与 --q 必填'); process.exit(2); }
+  const boxIssue = boxInputProblem(opt.box);
+  if (boxIssue) { console.error('✖ ' + boxIssue); process.exit(2); }
+  const evidence = opt.evidence ? guardEvidence(opt.evidence, '加') : '';
+  const boxRange = checkBoxBounds(parseBox(opt.box), evidence);
+  if (boxRange.problem) { console.error('✖ ' + boxRange.problem); process.exit(2); }
+  if (boxRange.warning) console.error('⚠ ' + boxRange.warning);
   if (opt.kind && !KINDS.includes(opt.kind)) { console.error('kind 必须是：' + KINDS.join(' / ')); process.exit(2); }
   if (opt.ask && !ASK.includes(opt.ask)) { console.error('ask 必须是：' + ASK.join(' / ')); process.exit(2); }
   guardJargon('加 --q', opt.q, opt.force);
@@ -1013,7 +1031,7 @@ if (action === '清单') {
     status: '未确认',
     answer: '',
     resolvedAt: '',
-    evidence: opt.evidence ? guardEvidence(opt.evidence, '加') : '',
+    evidence,
   };
   // v2.2：没传 --qref 就从 cardId 机械推导（cardId 本身就含「页码+题号」），推导结果**明写出来**、不静默。
   // 2026-10-08 教训：批量脚本 加 了 22 条一条 --qref 都没传，首页 22/22 全红条——堵在工具层，不指望调用方记得。
@@ -1098,6 +1116,12 @@ if (action === '清单') {
     }
     if (opt.qref !== undefined) { it.qRef = opt.qref; chg.push('qRef'); }
     if (opt.box !== undefined) {
+      const boxIssue = boxInputProblem(opt.box);
+      if (boxIssue) {
+        console.error('✖ ' + boxIssue);
+        console.error('   整页归一化红框请用：--origpage "<整页路径>" --origbox "x,y,w,h"（0~1）');
+        process.exit(2);
+      }
       const oldB = boxStr(it.box), newB = boxStr(parseBox(opt.box));
       // v2.5：红框框错地方＝灯箱「放大到这一题」放大到别的区域（T086 实证：登记 [0,0,1200,800]
       // 只框住题干，把题图整个落在框外）。改动留痕 boxFix，不静默。
@@ -1105,12 +1129,6 @@ if (action === '清单') {
          写进了这个字段（`--box "0.06,0.42,0.92,0.18"` 被 parseBox 四舍五入成 0,0,1,0 之类），
          灯箱红框缩成左上角一个点——用户看到的"切图不对应"里有一半是这么来的。
          写入时硬拒，归一化值只能进 --origbox。 */
-      if (opt.box !== '' && looksNormalized(parseBox(opt.box))) {
-        console.error(`✖ --box「${opt.box}」是 0~1 归一化值，但这个字段要的是**证据图上的像素坐标**。`);
-        console.error('   像素坐标示例（图 1600x400，框住中间那块）：--box "40,120,1500,260"');
-        console.error('   整页归一化红框请用：--origpage "<整页路径>" --origbox "x,y,w,h"（0~1）');
-        process.exit(2);
-      }
       if (oldB !== newB) it.boxFix = `${today()} 红框 ${oldB || '（无）'} → ${newB || '（清空）'}`;
       it.box = parseBox(opt.box); chg.push('box=' + (it.box ? boxStr(it.box) : 'null'));
     }
@@ -1151,6 +1169,13 @@ if (action === '清单') {
       it.origPage = newPg;
       it.origBox = newBx;
       chg.push('origPage=' + (newPg || 'null') + (newBx ? '@' + normBoxStr(newBx) : ''));
+    }
+    /* 只要本次写入/更换证据图或像素框，就重新校验最终成对的值。
+       尤其换了证据图而沿用旧 box 时，旧尺寸下合法不代表新图上仍在边界内。 */
+    if (opt.box !== undefined || opt.evidence !== undefined) {
+      const boxRange = checkBoxBounds(it.box, it.evidence);
+      if (boxRange.problem) { console.error('✖ ' + boxRange.problem); process.exit(2); }
+      if (boxRange.warning) console.error('⚠ ' + boxRange.warning);
     }
     save(j);
     console.log(`${it.id} 定位已更新（${chg.join(' / ')}）：${it.qRef || '（无题号）'}${it.box ? '  ▣' + boxStr(it.box) : ''}${it.evidence ? '  🖼' + it.evidence : ''}`);
@@ -1574,10 +1599,12 @@ if (action === '清单') {
   if (!list.length) { console.log('包里没有待落库的结论（resolves 为空）'); process.exit(0); }
   const j = load();
   let ok = 0, skip = 0, miss = 0;
+  // 两个宿主都按 stdout 的逐行回执清草稿。先攒齐，保存成功后再输出，正文换行不能另起一条回执。
+  const receipts = [];
   for (const r of list) {
     const it = findById(j, r.id);
-    if (!it) { console.error(`  ✖ ${r.id}：台账中不存在`); miss++; continue; }
-    if (!open(it)) { console.log(`  ↔ ${r.id}：已是「${it.status}」（${it.answer}），跳过`); skip++; continue; }
+    if (!it) { receipts.push(`  ✖ ${r.id}：台账中不存在`); miss++; continue; }
+    if (!open(it)) { receipts.push(`  ↔ ${r.id}：已是「${it.status}」（${it.answer}），跳过`); skip++; continue; }
     if (r.action === '作废') {
       it.status = '已作废';
       it.answer = r.answer || '（首页作废，未填理由）';
@@ -1586,10 +1613,11 @@ if (action === '清单') {
       it.answer = r.answer || '（首页确认，未填内容）';
     }
     it.resolvedAt = opt.date || today();
-    console.log(`  ✔ ${r.id} → ${it.status}：${it.answer}`);
+    receipts.push(`  ✔ ${r.id} → ${it.status}：${it.answer}`);
     ok++;
   }
   if (ok) { save(j); render(); }
+  for (const line of receipts) console.log(line.replace(/[\r\n]+/g, ' '));
   console.log(`同步完成：落库 ${ok}，跳过 ${skip}，未找到 ${miss}`);
 } else if (action === '对位') {
   const j = load();

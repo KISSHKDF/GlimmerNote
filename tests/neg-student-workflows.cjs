@@ -113,16 +113,27 @@ function dom() {
 const inbox = { total: 2, batches: [{ name: '合成批次', files: ['one.jpg', 'two.jpg'].map((name, i) => ({ name, rel: '_收件箱/' + name, bytes: 100, sha256: String(i).repeat(64) })) }] };
 function env(source, viewName) {
   const document = dom(), storage = new Map(), messages = [], galleries = [];
+  const lightboxIndexes = [], pendingAdds = [];
+  let drawer = null;
   const H = {
     mode: 'shell', asset: x => 'fixture/' + x, relPath: x => x,
     recipe: async action => {
       if (action === '收件箱') return { code: 0, out: JSON.stringify(inbox) };
       throw new Error('禁止未打桩通道：' + action);
     },
+    pendingAdd: async fields => { pendingAdds.push(fields); return { ok: false, error: '合成夹具阻止写盘' }; },
   };
   const S = {
     toast: (...args) => messages.push(args), routeParam: () => null, refreshSub() {},
-    lightbox: items => galleries.push(items),
+    lightbox: (items, idx) => { galleries.push(items); lightboxIndexes.push(idx); },
+    drawer: options => {
+      drawer = options;
+      const shell = document.createElement('div');
+      shell.innerHTML = options.body + options.footer;
+      document.body.appendChild(shell);
+      options.onMount && options.onMount(shell);
+    },
+    closeDrawer() {},
   };
   const ctx = {
     console, document, CTB: { host: H, shell: S, views: {} },
@@ -135,9 +146,13 @@ function env(source, viewName) {
   vm.runInContext(read('model.js'), ctx, { filename: 'model.js' });
   ctx.CTB.model.applyState({ data: ['孩子A', '孩子B'].map(name => ({ name, subjects: [] })), pending: { items: [], doneItems: [] }, figState: {}, blindFresh: {}, admit: {} });
   ctx.CTB.views.packs = { load: async () => ({ ok: true, packs: [{ id: 'fixture', version: '1.0.0', enabled: true }] }), srcText: () => '合成经验包' };
-  vm.runInContext(source, ctx, { filename: viewName + '.js' });
+  const instrumented = viewName === 'pending'
+    ? source.replace(/\}\)\(\);\s*$/, 'V.__openLbAt = openLbAt;})();')
+    : source;
+  if (viewName === 'pending' && !instrumented.includes('V.__openLbAt = openLbAt;')) throw new Error('待办测试挂钩锚点失效');
+  vm.runInContext(instrumented, ctx, { filename: viewName + '.js' });
   S.render = () => ctx.CTB.views[viewName].render(document.view);
-  return { ctx, document, H, S, M: ctx.CTB.model, V: ctx.CTB.views[viewName], messages, galleries, $: id => document.getElementById(id) };
+  return { ctx, document, H, S, M: ctx.CTB.model, V: ctx.CTB.views[viewName], messages, galleries, lightboxIndexes, pendingAdds, drawer: () => drawer, $: id => document.getElementById(id) };
 }
 async function flush() { for (let i = 0; i < 12; i++) await Promise.resolve(); }
 function change(e, id, value) { const el = e.$(id); el.value = value; if (el.onchange) el.onchange({ target: el }); }
@@ -217,6 +232,60 @@ function pending(source, student) {
   const systemIds = ids(e);
   return { openIds, doneIds, kindIds, systemIds, sub, html, native, count, askCounts, globalLabel, gallery };
 }
+function pendingImageFallback(source) {
+  const e = env(source, 'pending');
+  const done = entry('T801', '孩子A', '孩子', '錯誤已辦結', true);
+  const derived = Object.assign(entry('T802', '孩子A', '孩子', '红字异议'), { derived: true });
+  const open = [entry('T800', '孩子A', '孩子', '普通待办'), derived];
+  e.M.pendingOpen = () => open;
+  e.M.pendingDone = () => [done];
+  e.M.student('孩子A'); e.S.render();
+  e.$('pdDone').checked = true; e.$('pdDone').onchange({ target: e.$('pdDone') });
+  for (const id of ['T801', 'T802']) {
+    e.document.querySelector('#pd-' + id + ' [data-zoom]').click();
+  }
+  return e;
+}
+async function pendingGalleryActions(source) {
+  const e = env(source, 'pending');
+  const open = [entry('T901', '孩子A', '孩子'), entry('T902', '孩子A', '孩子'), entry('T903', '孩子A', '孩子')];
+  const done = [];
+  e.M.pendingOpen = () => open;
+  e.M.pendingDone = () => done;
+  e.M.student('孩子A');
+  let currentIndex = 0;
+  e.S.lbIndex = () => currentIndex;
+  e.S.lightbox = (items, index) => { e.galleries.push(items); currentIndex = index; };
+  e.H.pendingResolve = async resolves => {
+    const r = resolves[0], at = open.findIndex(p => p.id === r.id);
+    if (at < 0) return { ok: false, error: 'not found' };
+    const [p] = open.splice(at, 1); done.push(Object.assign({}, p, { status: '已确认' }));
+    return { ok: true, results: [{ id: r.id, status: 'ok' }], state: { data: [], pending: { items: open, doneItems: done }, figState: {}, blindFresh: {}, admit: {} } };
+  };
+  e.M.applyState = state => { e.M.state = state; };
+  e.S.render();
+
+  e.V.__openLbAt('T902');
+  const secondEntry = e.galleries.at(-1)?.[1];
+  const secondActionable = !!secondEntry && /data-lbsolve/.test(secondEntry.foot) && typeof secondEntry.onMount === 'function';
+
+  e.V.__openLbAt('T901');
+  const firstEntry = e.galleries.at(-1)?.[0];
+  const box = e.document.createElement('div'); box.innerHTML = firstEntry.foot; firstEntry.onMount(box);
+  box.querySelector('#lbAns').value = '合成办结结论';
+  await box.querySelector('[data-lbsolve]').click();
+  const advanced = e.galleries.at(-1)?.[0];
+  return { secondActionable, advancedTo: advanced?.title || '', advancedActionable: !!advanced && /data-lbsolve/.test(advanced.foot) && typeof advanced.onMount === 'function' };
+}
+async function addPendingWithBox(source, value) {
+  const e = env(source, 'pending'); e.M.student('孩子A'); e.S.render();
+  e.V.render(e.document.view);
+  e.$('pdAdd').click();
+  e.$('paQ').value = '合成框坐标问题';
+  e.$('paBox').value = value;
+  await e.$('paOk').click(); await flush();
+  return e;
+}
 function replaceOnce(src, from, to) {
   if (src.split(from).length !== 2) throw new Error('变异锚点必须唯一：' + from.slice(0, 80));
   return src.replace(from, to);
@@ -249,6 +318,36 @@ if (require.main === module) (async () => {
   A('画廊只包含本人及全局系统项', pa.gallery.length === 2 && pa.gallery.some(t => t.includes('T101')) && pa.gallery.some(t => t.includes('全局系统项')) && pa.gallery.every(t => !t.includes('T102')), pa.gallery);
   A('问谁和类型使用原生button', pa.native);
 
+  const fallback = pendingImageFallback(pendingSource);
+  A('已办结图找不到可办结画廊项时，只读打开它自身图片且不带办结入口',
+    fallback.galleries.length === 2 && fallback.galleries.every((items, i) => items.length === 1 &&
+      items[0].src === 'fixture/T80' + (i + 1) + '.jpg' && /只读查看/.test(items[0].foot) &&
+      !/data-lbsolve|data-lbvoid/.test(items[0].foot) && !items[0].onMount),
+    fallback.galleries.map(items => ({ src: items[0] && items[0].src, foot: items[0] && items[0].foot })));
+  A('画廊回落保留点击条目定位，不回落到普通待办第0项',
+    fallback.lightboxIndexes.join(',') === '0,0' && fallback.galleries.every(items => !items[0].title.includes('T800')),
+    fallback.lightboxIndexes);
+
+  const galleryActions = await pendingGalleryActions(pendingSource);
+  A('普通未办结画廊的第2条仍可办结（map 索引不得误作只读参数）', galleryActions.secondActionable, galleryActions);
+  A('办结第1条后自动推进到下一条，后续仍保留办结操作',
+    galleryActions.advancedTo.includes('T902') && galleryActions.advancedActionable, galleryActions);
+
+  const badBox = await addPendingWithBox(pendingSource, '0.1,0.1,0.2,0.2');
+  A('新增待办拒绝把 0~1 归一化数当证据图像素写入',
+    badBox.pendingAdds.length === 0 && /像素/.test(badBox.messages.map(x => x[0]).join(' ')));
+  const normalizedPixel = await addPendingWithBox(pendingSource, '0.2,0.2,0.7,0.7');
+  A('归一化小数即使 round 成 1×1 像素也拒绝，避免错框落库',
+    normalizedPixel.pendingAdds.length === 0 && /0~1 小数归一化框/.test(normalizedPixel.messages.map(x => x[0]).join(' ')));
+  const tinyPixel = await addPendingWithBox(pendingSource, '0,0,1,1');
+  A('明确的 0/1 整数仍按像素框接受', tinyPixel.pendingAdds.length === 1 && tinyPixel.pendingAdds[0].box === '0,0,1,1');
+  const pixelBox = await addPendingWithBox(pendingSource, '80,60,240,120');
+  A('新增待办按像素契约发送证据框，不做归一化换算',
+    pixelBox.pendingAdds.length === 1 && pixelBox.pendingAdds[0].box === '80,60,240,120', pixelBox.pendingAdds[0]);
+  const roundedBox = await addPendingWithBox(pendingSource, '10.4,20.6,30.2,40.7');
+  A('像素框的小数与 _待确认.mjs parseBox 一样按整数取整',
+    roundedBox.pendingAdds.length === 1 && roundedBox.pendingAdds[0].box === '10,21,30,41', roundedBox.pendingAdds[0]);
+
   const oldStudents = ingestSource.replace(/    function paintStudents\(\) \{[\s\S]*?\n    \}\n    paintStudents\(\);/, `    function paintStudents() {
       const kids = M.students();
       kidSel.innerHTML = kids.map(k => '<option value="' + U.esc(k) + '">' + U.esc(k) + '</option>').join('');
@@ -268,6 +367,15 @@ if (require.main === module) (async () => {
   const unscoped = replaceOnce(pendingSource, 'return M.pendingInScope(items);', 'return (items || []).slice();');
   const oldPending = pending(unscoped, '孩子A');
   A('阴性：旧全库待办使列表、已办结、欠账、画廊串线', oldPending.openIds.includes('T102') && oldPending.doneIds.includes('T202') && oldPending.html.includes('T202') && oldPending.gallery.some(t => t.includes('T102')), oldPending.openIds);
+  const wrongGalleryFallback = replaceOnce(pendingSource,
+    'S.lightbox([gItem(target, true)], 0);', 'S.lightbox(g.map(gItem), Math.max(0, g.findIndex(p => p.id === id)));');
+  const oldGallery = pendingImageFallback(wrongGalleryFallback);
+  A('阴性：找不到目标时回落画廊第0项，已办结/异议图片错关联会被抓到',
+    oldGallery.galleries.some(items => items.length !== 1 || items[0].title.includes('T800')));
+  const noBoxGuard = replaceOnce(pendingSource, 'if (!boxResult.ok) {', 'if (false) {');
+  const normalizedLeak = await addPendingWithBox(noBoxGuard, '0.1,0.1,0.2,0.2');
+  A('阴性：移除像素框输入门禁会把归一化数字送往 --box',
+    normalizedLeak.pendingAdds.length === 1 && normalizedLeak.pendingAdds[0].box !== '80,60,240,120');
   A('内存变异没有修改生产源码', read('views/ingest.js') === ingestSource && read('views/pending.js') === pendingSource);
   console.log('RESULT=' + (failed ? 'FAIL' : 'PASS') + ' 断言=' + (passed + failed) + ' 失败=' + failed);
   process.exitCode = failed ? 1 : 0;

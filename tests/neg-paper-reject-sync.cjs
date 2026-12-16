@@ -24,6 +24,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { dom } = require('./neg-student-workflows.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 let worst = 0, passed = 0;
@@ -48,13 +49,8 @@ function makeEnv(overrides) {
   ctx.addEventListener = () => { };
   ctx.removeEventListener = () => { };
   ctx.window = ctx; ctx.globalThis = ctx; ctx.window.CTB = CTB;
-  const el = { innerHTML: '', querySelectorAll: () => [], querySelector: () => null };
-  ctx.document = {
-    addEventListener() { }, removeEventListener() { },
-    documentElement: {}, body: {},
-    createElement: () => ({ style: {}, addEventListener() { }, appendChild() { } }),
-    getElementById: () => el,
-  };
+  ctx.document = dom();
+  const el = ctx.document.view;
   vm.createContext(ctx);
   const load = (f, src) => vm.runInContext(src || read(f), ctx, { filename: f });
   for (const f of ['util.js', 'host.js', 'model.js', 'shell.js']) load(f);
@@ -65,6 +61,7 @@ function makeEnv(overrides) {
     '  CTB.views.paper.__setSheet = s => { sheet = s; };\n'
     + '  CTB.views.paper.__getSheet = () => sheet;\n'
     + '  CTB.views.paper.__commit = commitPaper;\n'
+    + '  CTB.views.paper.__grade = gradeDialog;\n'
     + '  CTB.views.paper.__renderSheets = renderSheets;\n'
     + '  CTB.views.paper.__loadLedgerCache = loadLedgerCache;\n'
     + '  CTB.views.paper.__paintRepeat = paintRepeat;\n'
@@ -87,16 +84,17 @@ function makeEnv(overrides) {
     return { code: 0, out: '✔ 已组卷 P20261031-01' };
   };
   S.confirm = async x => { confirmations.push(x); return true; };
-  S.toast = () => { };
+  const messages = [];
+  S.toast = text => messages.push(text);
   S.render = () => { };
-  U.$id = id => id === 'ppRepeat' ? repeatBox : null;
+  U.$id = id => ctx.document.getElementById(id) || (id === 'ppRepeat' ? repeatBox : null);
   /* 篮子用内存实现（不碰浏览器 localStorage 的真实键名，避免污染） */
   let basket = [];
   M.basket = () => basket.slice();
   M.basketSet = list => { basket = list.slice(); };
   M.canGroup = () => true;
   M.state = { papers: [] };
-  return { CTB, U, H, M, S, V, calls, confirmations, repeatBox, el, setBasket: l => { basket = l.slice(); }, basket: () => basket.slice() };
+  return { CTB, U, H, M, S, V, calls, confirmations, messages, repeatBox, el, setBasket: l => { basket = l.slice(); }, basket: () => basket.slice() };
 }
 const srcOr = (a, b) => a || b;
 
@@ -106,6 +104,52 @@ function refs(ids) {
 
 (async () => {
   const ALL = ['E0001', 'E0002'];
+
+  console.log('\n== 交错选题与跨批次回执：题序/重试/唯一性 ==');
+  {
+    const env = makeEnv();
+    const cards = refs(['M0001', 'P0001', 'M0002']);
+    cards[1].subject = '物理'; cards[2].subject = '数学';
+    env.M.state = { data: [{ name: '测试生', subjects: [] }], papers: [] };
+    env.M.cards = cards;
+    env.setBasket(cards.map(x => x.kid + '|' + x.card.id));
+    env.V.paper.__render = env.V.paper.render;
+    env.V.paper.render(env.el);
+    env.U.$id('ppInter').checked = false;
+    env.U.$id('ppPrev').click();
+    const ordered = env.V.paper.__getSheet().refs.map(x => x.card.id).join(',');
+    A('交错篮子关闭打乱时按批次稳定分段（数学、数学、物理）', ordered === 'M0001,M0002,P0001', ordered);
+
+    env.H.mark = async (op, a) => {
+      env.calls.push({ op, subject: a.subject, ids: a.ids, printGroup: a.printGroup });
+      if (env.calls.length === 2) return { code: 1, err: '合成临时失败' };
+      const pid = env.calls.length === 1 ? 'P20261215-100' : 'P20261215-101';
+      return { code: 0, out: '已入账 ' + pid + '（测试生 · ' + a.subject + ' · 待批改）' };
+    };
+    await env.V.paper.__commit();
+    const first = env.V.paper.__getSheet();
+    const firstGroup = env.calls[0].printGroup;
+    const basketAfterPartial = env.basket();
+    await env.V.paper.__commit();
+    const second = env.V.paper.__getSheet();
+    A('部分失败后重试沿用同一 printGroup，首批回执不被覆盖', firstGroup && env.calls[1].printGroup === firstGroup && env.calls[2].printGroup === firstGroup && second.committed['测试生|数学'] === 'P20261215-100' && second.committed['测试生|物理'] === 'P20261215-101', env.calls.map(x => x.printGroup));
+    A('首批入账、第二批失败后：只摘首批题，失败批次仍留在篮子',
+      JSON.stringify(basketAfterPartial) === JSON.stringify(['测试生|P0001']), JSON.stringify(basketAfterPartial));
+    A('第二批重试成功后两批题都已入账，篮子为空', env.basket().length === 0, JSON.stringify(env.basket()));
+  }
+
+  {
+    const env = makeEnv();
+    const cards = refs(['M0001', 'P0001']); cards[1].subject = '物理';
+    env.M.state = { data: [{ name: '测试生', subjects: [] }], papers: [] };
+    env.M.cards = cards; env.setBasket(cards.map(x => x.kid + '|' + x.card.id));
+    env.V.paper.__setSheet({ title: '重复回执', ans: true, form: {}, refs: cards });
+    env.H.mark = async (op, a) => ({ code: 0, out: '历史行\n已入账 P20261215-100（测试生 · ' + a.subject + ' · 待批改）' });
+    await env.V.paper.__commit();
+    const committed = env.V.paper.__getSheet().committed || {};
+    A('第二批收到已存在的批次号时拒绝覆盖第一批回执', committed['测试生|数学'] === 'P20261215-100' && !committed['测试生|物理'], JSON.stringify(committed));
+    A('重复回执失败不清除未确认题，也不伪造成功提示', JSON.stringify(env.basket()) === JSON.stringify(['测试生|P0001']) && env.messages.some(x => /批次号重复/.test(String(x))), JSON.stringify(env.basket()));
+  }
 
   /* 基线：一题都不拦时，两题都入账、篮子清空 */
   {
@@ -260,35 +304,73 @@ function refs(ids) {
       JSON.stringify(env.calls.map(c => c.subject)));
   }
 
-  /* 阴性自证：把"累积集合"退回成"剩余 groups"⇒ 上一条必须变红 */
-  console.log('\n== 阴性自证：把清篮退回成"剩余 groups" ==');
+  /* 防重复门禁把题号放在第二行；错误摘要不能只留首行，否则 ids 为空 ⇒
+     用户看得见拦截却永远点不到「仍要新建练习」，纸卷重印只能误绕或放弃。 */
+  console.log('\n== 防重复门禁：题号在次行时提示与确认仍可用 ==');
+  {
+    const env = makeEnv();
+    env.setBasket(['测试生|E0001', '测试生|E0002']);
+    env.H.mark = async (op, a) => {
+      env.calls.push({ op, ids: a.ids, force: a.force });
+      if (!a.force) {
+        return { code: 2, err: '✖ 防重复组卷拦截：1/2 题在最近 7 天内已经印过卷（自 2026-12-09 起）\n' +
+          '   E0001[P20261215-01 2026-12-15 待批改]\n' +
+          '   为什么拦：同一套题短期内重印 = 孩子照答案默写，第 2 次的「对」不反映掌握。\n' +
+          '   怎么办：到期后再练、换题，或到台账重印原卷。\n' +
+          '   确需重印加 --force。' };
+      }
+      return { code: 0, out: '已入账 P20261216-01（测试生 · 数学 · 2 题 · 待批改）' };
+    };
+    env.V.paper.__setSheet({ title: '重复印卷确认', ans: true, form: {}, refs: refs(ALL) });
+    await env.V.paper.__commit();
+    const confirm = env.confirmations.find(x => /近期已有练习记录/.test(x.title || ''));
+    A('防重复题号只在次行：仍能弹出带题号的确认框',
+      !!confirm && /E0001/.test(confirm.body || '') && !/E0002/.test(confirm.body || ''),
+      JSON.stringify(env.confirmations.map(x => x.title)));
+    A('确认后带 --force 重试，且没有误剔除未拦截的题',
+      env.calls.length === 2 && env.calls[0].force === undefined && env.calls[1].force === '1' &&
+      env.V.paper.__getSheet().refs.length === 2,
+      JSON.stringify(env.calls));
+  }
+
+  /* 阴性自证：掏掉“每一批成功后立即清篮”——后续批次失败返回时，
+     已经入账的早期批次必须仍会从篮子消失。仅变异收尾 committedKeys 不够，
+     因为当前逐批清篮已经覆盖了这个行为，旧的变异与判据不再形成因果对照。 */
+  console.log('\n== 阴性自证：掏掉逐批即时清篮 ==');
   {
     const srcPaper = read('views/paper.js');
-    const broken = srcPaper.replace('        const doneKeys = committedKeys;',
-      '        const doneKeys = new Set(Object.values(groups).flat().map(x => x.kid + \'|\' + x.card.id));');
-    A('阴性自证 · 判据能被退回旧写法打红（掏得动）', broken !== srcPaper,
+    const needle = [
+      '          const committedLeft = M.basket(basketScope).filter(k => !committedKeys.has(k));',
+      '          if (committedLeft.length !== M.basket(basketScope).length) M.basketSet(committedLeft, basketScope);',
+    ].join('\n');
+    const broken = srcPaper.replace(needle, '           /* [阴性自证] 逐批成功后故意不清篮 */');
+    A('阴性自证 · 即时清篮变异锚点唯一命中', broken !== srcPaper && srcPaper.split(needle).length - 1 === 1,
       broken === srcPaper ? '替换点没匹配到 —— 用例与实现脱钩，必须修用例' : '已构造坏版本');
     if (broken !== srcPaper) {
       const env = makeEnv({ 'views/paper.js': broken });
-      env.setBasket(['测试生|E0001', '测试生|E0002', '测试生|P0001']);
+      const cards = refs(['M0001', 'P0001', 'M0002']);
+      cards[1].subject = '物理'; cards[2].subject = '数学';
+      env.M.state = { data: [{ name: '测试生', subjects: [] }], papers: [] };
+      env.M.cards = cards;
+      env.setBasket(cards.map(x => x.kid + '|' + x.card.id));
       let call = 0;
       env.H.mark = async (op, a) => {
         call++;
-        if (a.subject === '数学') return { code: 0, out: '✔ P20261031-11' };
-        if (call === 2) return { code: 1, err: 'Error: 作答契约门禁 E0002：答案不全' };
-        return { code: 0, out: '✔ P20261031-12' };
+        if (a.subject === '数学') return { code: 0, out: '已入账 P20261031-11' };
+        return { code: 1, err: '合成临时失败' };
       };
       env.V.paper.__setSheet({
         title: '跨学科卷', ans: true, form: {},
         refs: [
-          { kid: '测试生', subject: '数学', card: { id: 'E0001', question: 'q', kpoints: [] } },
-          { kid: '测试生', subject: '物理', card: { id: 'E0002', question: 'q', kpoints: [] } },
+          { kid: '测试生', subject: '数学', card: { id: 'M0001', question: 'q', kpoints: [] } },
           { kid: '测试生', subject: '物理', card: { id: 'P0001', question: 'q', kpoints: [] } },
+          { kid: '测试生', subject: '数学', card: { id: 'M0002', question: 'q', kpoints: [] } },
         ],
       });
       await env.V.paper.__commit();
-      A('阴性自证 · 坏版本下已入账的数学题留在篮子里（= 主判据会红）',
-        env.basket().includes('测试生|E0001'), '篮子=' + JSON.stringify(env.basket()));
+      A('阴性自证 · 先成功的数学批后续遇到失败时仍留在篮子（主判据会红）',
+        call === 2 && env.basket().includes('测试生|M0001') && env.basket().includes('测试生|M0002'),
+        'calls=' + call + ' 篮子=' + JSON.stringify(env.basket()));
     }
   }
 

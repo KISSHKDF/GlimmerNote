@@ -21,10 +21,11 @@ if (Test-Path -LiteralPath $psEnvSelfHeal) { . $psEnvSelfHeal }
 else { Write-Host '  ⚠ 缺少 scripts\_PS环境.ps1（5.1 宿主环境自愈）：沿用当前 PSModulePath 继续' -ForegroundColor Yellow }
 
 # ── 回退耗时上限（判据 L-05：「回退耗时已知且有上限」）──
-# 依据：2026-10-29 审计轮实测 场景一 0.528 s / 场景二 3.893 s（40 MB 包），各留约 3~4 倍余量。
+# 依据：2026-10-29 初测 场景一 0.528 s / 场景二 3.893 s；2026-12-16 当前 2026.12.14.01 包实测 2.62~2.99 s / 11.37~11.66 s。
 # 上限不是 SLA，是"某次改动让回退悄悄慢一个数量级"的报警器：超限即 exit 3。
-$LIMIT1_SEC = 2.0     # 场景一：一键回退（从 app\_app-上一版 恢复）
-$LIMIT2_SEC = 15.0    # 场景二：指定版本回退（从 _releases\ 归档包重装）
+# 2026-12-16 校准：旧 2/15 s 是早期 40 MB 包的基线；包体增长后真实回退已到 2.99/11.66 s。改为 6/30 s，保留约 2 倍实测余量，仍能抓数量级退化。
+$LIMIT1_SEC = 6.0     # 场景一：一键回退（从 app\_app-上一版 恢复）
+$LIMIT2_SEC = 30.0    # 场景二：指定版本回退（从 _releases\ 归档包重装）
 $sw = [Diagnostics.Stopwatch]::StartNew()   # 总耗时
 $sec1 = $null; $sec2 = $null; $timingBad = $false
 

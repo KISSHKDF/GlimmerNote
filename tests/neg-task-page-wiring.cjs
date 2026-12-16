@@ -93,10 +93,10 @@ A("host.js taskConfirm 走 bridge('taskConfirm')", /bridge\('taskConfirm'/.test(
    真正的判据在 B2 的行为级驱动里。 */
 A('ingest.js 源码里 flags.task 只在"勾了图"分支出现（机制钉）', /flags\.task = '1'/.test(INGEST));
 A('ingest.js：从 stderr 解析任务号（t-形状）', /任务记录：\(t-\[0-9\]\{8\}-\[0-9\]\{6\}-\[0-9a-f\]\{6\}\)/.test(INGEST));
-A('ingest.js：有任务句柄走绑定校验（H.taskCheck）', /H\.taskCheck\(st\.taskId/.test(INGEST));
+A('ingest.js：有任务句柄走绑定校验（H.taskCheck 使用点击时锁定的 taskId）', /H\.taskCheck\(taskId,\s*text\)/.test(INGEST));
 A('ingest.js：无任务句柄走格式校验并显式标"仅格式校验（未与任务关联）"',
   /仅格式校验（未与任务关联）/.test(INGEST));
-A('ingest.js：确认入口调用 H.taskConfirm（人显式点）', /H\.taskConfirm\(st\.taskId/.test(INGEST));
+A('ingest.js：确认入口调用 H.taskConfirm（人显式点，使用点击时锁定的 taskId）', /H\.taskConfirm\(taskId,\s*''\)/.test(INGEST));
 A('ingest.js：错配渲染"不要入库"（exit 3 的 UI 语义）', /与任务不匹配/.test(INGEST) && /不要入库/.test(INGEST));
 
 /* ★ 2026-11-03（批次 1 收尾 · P1-#1）：页面**不再自己写一份容错解析**。

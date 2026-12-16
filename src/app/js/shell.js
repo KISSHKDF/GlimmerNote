@@ -22,6 +22,19 @@
     { id: 'stats', ic: '📊', name: '统计分析' },
     { id: 'packs', ic: '📦', name: '经验包' },
   ];
+  /* 本地线图标，收窄侧栏后仍保留可访问名称和完整点击区域。 */
+  const navPaths = {
+    dash: 'M3 10 12 3l9 7v10H3z M9 20v-7h6v7',
+    review: 'M20 10a8 8 0 1 0-2 8 M20 4v6h-6 M9 12l2 2 4-5',
+    bank: 'M4 4h4v16H4z M11 4v16 M14 5l4-1 3 15-4 1z',
+    paper: 'M6 9V3h12v6 M6 17H3V9h18v8h-3 M6 14h12v7H6z M17 11.5h1',
+    ingest: 'M4 7h4l2-3h4l2 3h4a1 1 0 0 1 1 1v11H3V8a1 1 0 0 1 1-1 M16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
+    pending: 'M8 5H4v16h16V5h-4 M8 3h8v4H8z M8 13l3 3 5-6',
+    stats: 'M4 4v16h17 M8 16v-4 M13 16V6 M18 16V9',
+    packs: 'M3 7l9-4 9 4v10l-9 4-9-4z M3 7l9 4 9-4 M12 11v10 M8 5l9 4',
+    search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6',
+  };
+  const icon = id => '<svg aria-hidden="true" class="ui-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' + navPaths[id] + '"/></svg>';
   let route = 'dash', routeParam = null, renderGeneration = 0;
   let paletteReturnFocus = null, paletteInertTargets = [];
   S.currentRoute = () => route;
@@ -58,14 +71,14 @@
     const seg = ['全部'].concat(M.students());
     const cur = M.student();
     const dark = S.theme() === 'dark', nextTheme = dark ? '浅色' : '深色';
-    return '<div class="tb-title">' + (r ? r.ic + ' ' + r.name : '拾光小册') + '</div>' +
+    return '<div class="tb-title">' + (r ? r.name : '拾光小册') + '</div>' +
       '<div class="tb-sub" id="tbSub"></div>' +
       '<div class="tb-sp"></div>' +
       '<div class="seg" id="stuSeg" role="group" aria-label="学生范围">' + seg.map(s => '<button data-s="' + U.esc(s) + '" aria-pressed="' + (s === cur) + '"' + (s === cur ? ' class="on"' : '') + '>' + U.esc(s) + '</button>').join('') +
       /* ★ 2026-10-23（BUG#1）：学生分段右侧常驻一个「＋」——空库时它是唯一入口，
          有学生时它是"再加一个孩子"的入口（家长两个孩子很常见）。 */
       '<button class="iconbtn" id="btnNewStu" title="新建学生" aria-label="新建学生">＋</button></div>' +
-      '<button class="search" id="btnPalette" aria-label="搜索题目或命令" aria-keyshortcuts="Control+k Meta+k"><span aria-hidden="true">🔍</span><span class="search-label">搜索题目或命令</span><kbd>Ctrl K</kbd></button>' +
+      '<button class="search" id="btnPalette" aria-label="搜索题目或命令" aria-keyshortcuts="Control+k Meta+k">' + icon('search') + '<span class="search-label">搜索题目或命令</span><kbd>Ctrl K</kbd></button>' +
       '<button class="iconbtn" id="btnTheme" title="切换到' + nextTheme + '主题" aria-label="切换到' + nextTheme + '主题" aria-pressed="' + dark + '">◐</button>' +
       '<button class="iconbtn" id="btnRefresh" title="重刷数据（从磁盘重读，不动文件）" aria-label="重读数据">⟳</button>' +
       '<button class="iconbtn" id="btnHelp" title="帮助与快捷键（?）" aria-label="帮助与快捷键">?</button>';
@@ -88,7 +101,7 @@
         const n = r.badge ? r.badge() : 0;
         return (r.group ? '<div class="nav-group">' + r.group + '</div>' : '') +
           '<button class="nav-item' + (r.id === route ? ' on' : '') + '" data-r="' + r.id + '" title="' + r.name + '" aria-label="' + r.name + '"' + (r.id === route ? ' aria-current="page"' : '') + '>' +
-          '<span class="ic">' + r.ic + '</span><span class="side-label">' + r.name + '</span>' +
+          '<span class="ic">' + icon(r.id) + '</span><span class="side-label">' + r.name + '</span>' +
           (n ? '<span class="nav-badge' + (r.gray ? ' gray' : '') + '">' + n + '</span>' : '') + '</button>';
       }).join('') +
       '<button class="nav-item" id="btnSide" title="' + (mini ? '展开主导航' : '收起主导航') + '" aria-label="' + (mini ? '展开主导航' : '收起主导航') + '" aria-expanded="' + (!mini) + '"><span class="ic" aria-hidden="true">⇄</span><span class="side-label">' + (mini ? '展开导航' : '收起导航') + '</span></button>' +

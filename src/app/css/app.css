@@ -239,6 +239,8 @@ kbd{font:0.6875rem var(--font-num);background:var(--surface3);border:1px solid v
 .lrow .lr-t{font-size:var(--fs-md);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lrow .lr-x{font-size:var(--fs-xs);color:var(--text3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lrow.flash{animation:rowflash 1.8s var(--ease)}
+.star-toggle{min-width:var(--control-xs-h);padding-left:var(--s2);padding-right:var(--s2);font-size:1rem;line-height:1}
+.star-toggle.on{background:var(--warn-soft);border-color:var(--warn);color:var(--warn-ink)}
 @keyframes rowflash{0%,55%{border-color:var(--brand-2);background:var(--brand-soft)}100%{}}
 
 /* 迷你缩略图 */

@@ -996,10 +996,21 @@
         const payload = { student: kid, subject, ids, title: paperTitle, date: stamp, note: '复习流自动卷' };
         if (force) payload.force = '1';
         const r1 = await CTB.host.mark('组卷', payload);
-        if (!r1 || r1.code !== 0) throw new Error('组卷失败：' + ((r1 && (r1.err || r1.out) || '').slice(-400)));
-        const pm = String(r1.out || '').match(/P\d{8}-\d{2}/);
-        if (!pm) throw new Error('组卷成功但未解析到批次号：' + String(r1.out || '').slice(-200));
-        paperId = pm[0];
+        if (!r1 || r1.code !== 0) throw new Error('组卷失败：' + U.toolErrSummary(r1 && (r1.err || r1.out), new Set(list.map(x => x.id))));
+        /* 批次号的两位后缀只是常态显示宽度，不是协议上限。
+           当天第 100 张卷会是 PYYYYMMDD-100；用 {2} 会把它截成 -10，
+           后续批改再按这个假号查台账就会落到旧批次或直接形成空结果。只接受
+           完整的 P+日期+序号，并从工具成功回执中取第一条完整批次号。 */
+        const receiptText = String(r1.out || '');
+        const receiptIds = [...receiptText.matchAll(/(?:^|\n)\s*已入账\s+(P\d{8}-\d+)\b/g)].map(m => m[1]);
+        const anyIds = [...new Set([...receiptText.matchAll(/\bP\d{8}-\d+\b/g)].map(m => m[0]))];
+        /* 工具成功回执的唯一结构化锚点是「已入账 P...」。合成宿主/旧壳若只
+           回一个完整批次号仍兼容；但多号回执不能再猜第一条，避免批改落旧批次。 */
+        const parsedPaper = receiptIds.length === 1 ? receiptIds[0] : (receiptIds.length === 0 && anyIds.length === 1 ? anyIds[0] : null);
+        if (!parsedPaper) throw new Error('组卷成功但未解析到唯一完整批次回执：' + receiptText.slice(-300));
+        const duplicate = Object.entries(s.committed).find(([other, group]) => other !== key && group && group.paperId === parsedPaper);
+        if (duplicate) throw new Error('组卷回执批次号重复：' + parsedPaper + ' 已属于 ' + duplicate[0] + '，拒绝覆盖既有批次');
+        paperId = parsedPaper;
         /* 立刻登记批次号 + 摘出本组判定：此后任一步失败都不会再组第二张卷 */
         s.committed[key] = { paperId: paperId, list: list.slice() };
         for (const x of list) delete s.results[x.kid + '|' + x.subject + '|' + x.id];
@@ -1029,7 +1040,7 @@
            多一个选择器只会多一处忘填/填错。记下来的用处是**数据自证**——
            家长能看出哪些记录是自评、自评的正确率是否异常偏高（与 UX-11 同源的那点心思）。 */
         by });
-      if (!r2 || r2.code !== 0) throw new Error('批改失败（批次 ' + paperId + ' 已建，重试只会补批改、不会重复组卷）：' + ((r2 && (r2.err || r2.out) || '').slice(-400)));
+      if (!r2 || r2.code !== 0) throw new Error('批改失败（批次 ' + paperId + ' 已建，重试只会补批改、不会重复组卷）：' + U.toolErrSummary(r2 && (r2.err || r2.out), new Set(rows.map(x => x.id))));
       const written = new Set(rows.map(r => r.kid + '|' + r.subject + '|' + r.id));
       s.gradeLog = (s.gradeLog || []).filter(ev => !written.has(ev.key));
       s.committed[key].list = s.committed[key].list.filter(r => !written.has(r.kid + '|' + r.subject + '|' + r.id));

@@ -39,12 +39,20 @@ const STUB = [
   'const lib = process.env.CTB_DATA;',
   'const t0 = Date.now();',
   "fs.appendFileSync(process.env.CTB_STUB_COUNT, 'START ' + new Date().toISOString() + '\\n');",
-  'await new Promise(r => setTimeout(r, ' + SLOW_MS + '));',
-  "const st = JSON.parse(fs.readFileSync(lib + '/_状态.json', 'utf8').replace(/^\\uFEFF/, ''));",
+   "if (process.env.CTB_STUB_SPLIT_UNICODE !== '1') await new Promise(r => setTimeout(r, " + SLOW_MS + '));',
+   "const st = JSON.parse(fs.readFileSync(lib + '/_状态.json', 'utf8').replace(/^\\uFEFF/, ''));",
+   "st.__syntheticUnicode = '中文😀';",
   "const raw = fs.readFileSync(lib + '/_待确认.json');",
   'st._pendingSrc = { mtimeMs: fs.statSync(lib + \'/_待确认.json\').mtimeMs, size: raw.length,',
   "  hash: crypto.createHash('sha1').update(raw).digest('hex').slice(0, 16) };",
-  'process.stdout.write(JSON.stringify(st));',
+   "const json = Buffer.from(JSON.stringify(st), 'utf8');",
+   "if (process.env.CTB_STUB_SPLIT_UNICODE === '1') {",
+   "  const marker = Buffer.from('中文😀', 'utf8'); const at = json.indexOf(marker);",
+   "  if (at < 0) throw new Error('synthetic marker missing');",
+   "  process.stdout.write(json.subarray(0, at + 1)); await new Promise(r => setTimeout(r, 25));",
+   "  process.stdout.write(json.subarray(at + 1, at + 4)); await new Promise(r => setTimeout(r, 25));",
+   "  process.stdout.write(json.subarray(at + 4));",
+   '} else process.stdout.write(json);',
   "fs.appendFileSync(process.env.CTB_STUB_COUNT, 'END ' + (Date.now() - t0) + 'ms\\n');",
   '',
 ].join('\n');
@@ -207,6 +215,22 @@ async function timed(port, url, timeoutMs = 60000) {
     }
   } finally {
     await srvB.stop();
+    /* 第三场景：故意让 UTF-8 多字节字符跨 stdout data chunk；慢桩只在临时源码副本运行。 */
+    const repoC = makeRepoCopy('utf8-split');
+    const libC = makeLib('c');
+    const cntC = path.join(WORK, 'count-c.txt');
+    const prevSplit = process.env.CTB_STUB_SPLIT_UNICODE;
+    process.env.CTB_STUB_SPLIT_UNICODE = '1';
+    const srvC = startServerAt(path.join(repoC, 'src', 'tools', '_服务端.mjs'), 18033, libC, cntC);
+    if (prevSplit === undefined) delete process.env.CTB_STUB_SPLIT_UNICODE;
+    else process.env.CTB_STUB_SPLIT_UNICODE = prevSplit;
+    try {
+      A('UTF-8 分块测试实例启动', await waitHealth(18033), srvC.err.slice(0, 240));
+      const split = await timed(18033, '/api/state');
+      A('中文与 emoji 即使在 UTF-8 字节中间分块仍原样保留', split.status === 200 && split.json && split.json.__syntheticUnicode === '中文😀',
+        'status=' + split.status + ' value=' + JSON.stringify(split.json && split.json.__syntheticUnicode));
+      A('UTF-8 分块样本确实强制切在字符内部', fs.readFileSync(path.join(repoC, 'src', 'tools', '_状态刷新.mjs'), 'utf8').includes('at + 1'));
+    } finally { await srvC.stop(); }
     fs.rmSync(WORK, { recursive: true, force: true });
   }
   code = end('R6 刷新不阻塞事件循环 + in-flight 复用');

@@ -94,7 +94,39 @@ async function gradeRound(paper, answer) {
     yes.e.S.help(); finish({ code: 0, out: 'ok' }); await pending;
     A('旧提交返回后不关闭新的帮助面板', !yes.e.$('drawerWrap').hidden && /帮助/.test(yes.e.$('drawer').innerHTML));
   }
-  const oldPaper = mutate(paperSource, '          gradeDialog(paperId, b, resume);', '          /* 旧版未恢复表单 */');
+  /* 分批批改：首批成功、第二批失败后，「剩余全判对」只能补未判的题；
+     已成功批次的判定已被记入 results/saved，不能稍后被批量入口重选成「对」并再次提交。 */
+  {
+    const e = boot();
+    const b1 = { paperId: 'P20261205-11', student: '学生甲', subject: '数学', items: ['M0001'], results: {} };
+    const b2 = { paperId: 'P20261205-12', student: '学生甲', subject: '物理', items: ['M0002'], results: {} };
+    const b3 = { paperId: 'P20261205-13', student: '学生甲', subject: '化学', items: ['M0003'], results: {} };
+    e.V.paper.__grade([b1.paperId, b2.paperId, b3.paperId], [b1, b2, b3]);
+    const pick = (id, idx) => e.$('drawer').querySelector('.seg[data-res="' + id + '"]').querySelectorAll('button')[idx].click();
+    pick('M0001', 2); // 错
+    pick('M0002', 1); // 半对
+    let calls = [], failSecond = true;
+    e.H.mark = async (act, data) => {
+      calls.push({ act, paper: data.paper, results: data.results });
+      if (data.paper === b2.paperId && failSecond) { failSecond = false; return { code: 1, err: '合成第二批失败' }; }
+      return { code: 0, out: '已回录 ' + data.paper };
+    };
+    await e.$('lgSubmit').click(); await flush();
+    calls = [];
+    const bulk = e.$('lgAllYes').click(); await flush();
+    const confirmTitle = e.$('drawerTitle').textContent;
+    e.$('cfOk').click(); await bulk; await flush();
+    const valueOf = id => (e.$('drawer').querySelector('.seg[data-res="' + id + '"]')?.querySelector('button.on')?.dataset.v) || '';
+    const vals = ['M0001', 'M0002', 'M0003'].map(valueOf).join(',');
+    await e.$('lgSubmit').click(); await flush();
+    A('分批批改部分成功后「剩余全判对」只处理尚未点选/入账的题', /还没判的 1 题/.test(confirmTitle), confirmTitle);
+    A('已成功批次的判定保留，不被「全判对」改写', vals === '错,半对,对', vals);
+    A('重试只提交尚未成功的批次，不重复提交已成功批次',
+      calls.length === 2 && calls.every(c => c.paper !== b1.paperId) &&
+      calls.some(c => c.paper === b2.paperId && c.results === 'M0002=半对') &&
+      calls.some(c => c.paper === b3.paperId && c.results === 'M0003=对'), JSON.stringify(calls));
+  }
+  const oldPaper = mutate(paperSource, '          gradeDialog(paperId, b, Object.assign({}, resume, { saved: Object.assign({}, saved) }));', '          /* 旧版未恢复表单 */');
   const old = await gradeRound(oldPaper, true);
   A('阴性：旧确认流程丢失提交表单', !old.submit);
   A('测试未改写视图源码', read('views/bank.js') === bankSource && read('views/paper.js') === paperSource);

@@ -119,6 +119,24 @@ async function skipProbe(code) {
     A('重试不重复组卷或重复已成功的判分', calls.filter(x => x.act === '组卷').length === 1 && calls.filter(x => x.act === '批改' && x.data.results === 'M0001=对').length === 1 && e.M.session === null);
   }
   {
+    /* 防重复拦截的题号在错误输出第二行，后面还有多行说明；模型层摘要不能截尾丢题号，
+       否则 review.js 的确认/剔除分支拿不到 ids。 */
+    const e = boot(); e.M.student('学生甲'); e.M.startSession(e.M.cardsOf().slice(0, 2));
+    e.M.sessionGrade('对'); e.M.sessionGrade('对');
+    e.ctx.CTB.host.mark = async act => {
+      if (act === '组卷') {
+        return { code: 2, err: '✖ 防重复组卷拦截：2/2 题在最近 7 天内已经印过卷（自 2026-12-09 起）\n' +
+          '   M0001[P20261215-01 2026-12-15 待批改] M0002[P20261215-01 2026-12-15 待批改]\n' +
+          '   为什么拦：同一套题短期内重印会污染掌握判定。\n' + '   说明'.repeat(160) };
+      }
+      return { code: 0, out: 'ok' };
+    };
+    let message = '';
+    try { await e.M.endSession(); } catch (err) { message = err.message; }
+    A('组卷错误摘要保留次行题号，不被尾部截断丢失',
+      /防重复组卷拦截/.test(message) && /M0001/.test(message) && /M0002/.test(message), message.slice(0, 140));
+  }
+  {
     const e = boot(), calls = []; e.M.student('学生甲');
     e.M.startSession(e.M.cardsOf().slice(0, 2), { cram: true });
     const originalId = e.M.session.practiceId;

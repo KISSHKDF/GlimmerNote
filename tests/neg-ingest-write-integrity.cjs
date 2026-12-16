@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 录题写完整性：0 卡预演/原图绑定、锁内任务幂等、JSON/文本失败语义。
- * 全部 CLI 都跑在 TEMP 合成库；工具树完整复制，故障只注入隔离引擎的 runGate。
+ * 改卡覆盖同号消歧、锁内重验、配图台账保全和回滚失败。全部 CLI 在 TEMP 合成库运行，故障只注入隔离子进程。
  * 不引入 _测试环境.cjs，避免它的启动清扫及库根回退接触本项之外的数据。
  * 阴性自证：把隔离引擎的 0 卡分支还原为旧的直接写任务，--dry 必须破坏同一零写断言。
  */
@@ -86,8 +86,10 @@ function fixture(tag, options = {}) {
   return { base, lib, index, taskFile, taskId, input, payload };
 }
 function run(entry, f, options = {}) {
-  const args = [entry, '入库', f.taskId, '--file', f.input, '--student', options.student || STUDENT,
-    '--subject', options.subject || SUBJECT, '--data', f.lib];
+  const args = options.fix ? [entry, '改卡', 'M0001', '--file', f.input, '--data', f.lib, ...options.fix]
+    : [entry, '入库', f.taskId, '--file', f.input, '--student', options.student || STUDENT,
+      '--subject', options.subject || SUBJECT, '--data', f.lib];
+  if (options.preload) args.unshift('--require', options.preload);
   if (options.dry) args.push('--dry');
   if (options.json !== false) args.push('--json');
   const env = { ...process.env, NODE_OPTIONS: '', CTB_DATA: f.lib, CTB_TEST_LIB: f.lib,
@@ -120,9 +122,115 @@ const stamp = file => JSON.stringify({ sha: hash(fs.readFileSync(file)), mtime: 
 const items = f => readJson(f.index).subjects[SUBJECT].items;
 const noDependencyFailure = r => !/ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|Cannot find (?:module|package)/.test(r.text);
 
+const exact = ['--student', STUDENT, '--subject', SUBJECT];
+function fixFixture(tag, { single = false, secondStudent = false, secondSubject = false } = {}) {
+  const f = fixture('fix-' + tag);
+  const item = { id: 'M0001', dir: 'M0001-合成', question: '旧题', answer: '1', reviewCount: 3 };
+  const cardDir = (student, subject) => path.join(f.lib, student, subject, item.dir);
+  const seedCard = (student, subject) => {
+    const dir = cardDir(student, subject);
+    write(path.join(dir, '题干.html'), '旧题\n');
+    write(path.join(dir, '错题记录.md'), '旧记录\n');
+  };
+  const idx = readJson(f.index);
+  idx.subjects[SUBJECT].items.push(item);
+  seedCard(STUDENT, SUBJECT);
+  if (secondSubject) {
+    idx.subjects = { 英语: { items: [item] }, ...idx.subjects };
+    seedCard(STUDENT, '英语');
+  }
+  if (secondStudent) {
+    writeJson(path.join(f.lib, '学生乙', '_索引.json'), { ...idx, student: '学生乙' });
+    seedCard('学生乙', SUBJECT);
+  }
+  if (single) {
+    // 原学生索引留空，卡只存在于学科级索引，目录直接位于该索引旁。
+    f.index = path.join(f.lib, STUDENT, SUBJECT, '_索引.json');
+    writeJson(f.index, { student: STUDENT, subject: SUBJECT, items: [item] });
+  } else writeJson(f.index, idx);
+  writeJson(f.input, { cards: [{ questionText: '改后题', answer: '2', hasFigure: false }] });
+  return { ...f, stem: path.join(cardDir(STUDENT, SUBJECT), '题干.html'), fig: path.join(f.lib, '_配图台账.json') };
+}
+
 try {
   const normal = engine('normal');
   console.log('合成数据与进程状态均隔离在：' + scratch);
+
+  const bom = fixFixture('bom', { secondStudent: true });
+  const other = { need: true, kind: 'svg', note: '保留异生同号' };
+  write(bom.fig, '\uFEFF' + JSON.stringify({ note: '合成台账', cards: { '学生乙|M0001': other } }));
+  const otherBefore = tree(path.join(bom.lib, '学生乙'));
+  const fixed = run(normal, bom, { fix: exact }), doc = readJson(bom.fig);
+  A('显式学生与学科只改目标卡，保留同号学生、复习状态和带 BOM 台账的其它条目', fixed.code === 0 && items(bom)[0].answer === '2'
+    && items(bom)[0].reviewCount === 3 && tree(path.join(bom.lib, '学生乙')) === otherBefore && doc.note === '合成台账'
+    && JSON.stringify(doc.cards['学生乙|M0001']) === JSON.stringify(other) && doc.cards['学生甲|M0001']?.kind === 'none', fixed.text);
+  const single = fixFixture('single', { single: true });
+  const singleResult = run(normal, single, { fix: exact });
+  A('单学科索引按真实目录改卡，缺台账时正常新建', singleResult.code === 0 && readJson(single.index).items[0].answer === '2'
+    && fs.readFileSync(single.stem, 'utf8').includes('改后题') && !!readJson(single.fig).cards['学生甲|M0001'], singleResult.text);
+
+  const concurrent = fixFixture('concurrent');
+  const ledgerHook = write(path.join(concurrent.base, 'ledger.cjs'), [
+    "const fs = require('node:fs');",
+    'fs.writeFileSync(' + JSON.stringify(concurrent.fig) + ', JSON.stringify({ cards: { "学生甲|M0002": { note: "锁前登记" } } }));',
+  ].join('\n'));
+  const unique = run(normal, concurrent, { fix: [], hook: ledgerHook });
+  const saved = readJson(concurrent.fig);
+  A('无筛选时全库唯一的卡可改，锁前并发登记的另一卡原样保留', unique.code === 0 && items(concurrent)[0].answer === '2'
+    && saved.cards['学生甲|M0002']?.note === '锁前登记' && saved.cards['学生甲|M0001']?.kind === 'none', unique.text);
+
+  for (const [tag, raw] of [['json', '{'], ['missing', '{"note":"保留"}'], ['array', '{"cards":[]}'], ['null', '{"cards":null}'], ['root-null', 'null']]) {
+    const f = fixFixture('bad-' + tag);
+    write(f.fig, raw);
+    const before = tree(f.lib), r = run(normal, f, { fix: exact });
+    A('配图台账异常 ' + tag + ' 在写卡前拒绝，整个库字节与 mtime 不变', r.code === 1 && /_配图台账\.json/.test(r.err)
+      && /安全读/.test(r.err) && tree(f.lib) === before, r.text);
+  }
+  for (const [tag, options, fix, claim] of [
+    ['跨学生同号', { secondStudent: true }, ['--subject', SUBJECT]],
+    ['跨科同号', { secondSubject: true }, ['--student', STUDENT]],
+    ['跨科同号共用配图键', { secondSubject: true }, exact],
+    ['多科索引学科不符', {}, ['--student', STUDENT, '--subject', '英语']],
+    ['单科索引学科不符', { single: true }, ['--student', STUDENT, '--subject', '英语']],
+    ['回传学科冲突', {}, exact, { subject: '英语' }],
+    ['回传学生冲突', {}, exact, { student: '学生乙' }],
+  ]) {
+    const f = fixFixture(tag, options);
+    if (claim) writeJson(f.input, { cards: [{ questionText: '改后题', answer: '2', ...claim }] });
+    const before = tree(f.lib), r = run(normal, f, { fix });
+    A(tag + ' 拒写且不创建台账或备份', r.code === 2 && /歧义|重复|找不到卡|不匹配/.test(r.err) && tree(f.lib) === before, r.text);
+  }
+  for (const [tag, mutation] of [
+    ['学生变更', 'j.student = "学生乙";'],
+    ['学科变更', 'j.subjects = { 英语: j.subjects.数学 };'],
+    ['目录变更', 'j.subjects.数学.items[0].dir = "M0001-变更";'],
+    ['新增同号', 'j.subjects.数学.items.push({ ...j.subjects.数学.items[0] });'],
+    ['新增索引', 'const p = path.join(process.env.CTB_DATA, "学生乙"); fs.mkdirSync(p); fs.writeFileSync(path.join(p, "_索引.json"), JSON.stringify({ ...j, student: "学生乙" }));'],
+  ]) {
+    const f = fixFixture(tag), before = stamp(f.stem);
+    const hook = write(path.join(f.base, 'race.cjs'), [
+      "const fs = require('node:fs'), path = require('node:path');",
+      'const file = ' + JSON.stringify(f.index) + '; const j = JSON.parse(fs.readFileSync(file, "utf8"));',
+      mutation, 'j.witness = true; fs.writeFileSync(file, JSON.stringify(j));',
+    ].join('\n'));
+    const r = run(normal, f, { fix: [], hook });
+    A('锁前' + tag + '，重查身份和唯一性后拒写', r.code === 1 && /取锁后/.test(r.err) && readJson(f.index).witness
+      && stamp(f.stem) === before && !fs.existsSync(f.fig), r.text);
+  }
+  for (const dry of [true, false]) {
+    const f = fixFixture(dry ? 'dry-failure' : 'commit-failure');
+    // 仅令该合成进程恢复题干时失败，实际执行事务的部分回滚并留下待恢复日志。
+    const preload = write(path.join(f.base, 'fault.cjs'), [
+      "const fs = require('node:fs'), path = require('node:path');",
+      'const copy = fs.copyFileSync, unlink = fs.unlinkSync;',
+      'fs.copyFileSync = (from, to, ...args) => { if (path.basename(to).startsWith("题干.html.restore-")) throw new Error("FIX_RESTORE_FAILED"); return copy(from, to, ...args); };',
+      dry ? '' : 'fs.unlinkSync = file => { if (path.basename(file) === "journal.json") throw new Error("FIX_COMMIT_FAILED"); return unlink(file); };',
+    ].join('\n'));
+    const r = run(normal, f, { fix: exact, dry, preload });
+    const journal = fs.readdirSync(path.join(f.base, 'state'), { recursive: true }).some(p => path.basename(p) === 'journal.json');
+    A((dry ? '--dry 演练' : '提交失败') + '部分回滚返回失败，不报已整体回滚且保留日志', r.code === 1 && journal && /FIX_RESTORE_FAILED/.test(r.err)
+      && /回滚未完成/.test(r.err) && !/已整体回滚|改卡完成/.test(r.text) && items(f)[0].answer === '1' && fs.readFileSync(f.stem, 'utf8').includes('改后题'), r.text);
+  }
 
   const dry = fixture('zero-dry'), dryBefore = tree(dry.lib), taskBefore = stamp(dry.taskFile);
   const dryResult = run(normal, dry, { dry: true });

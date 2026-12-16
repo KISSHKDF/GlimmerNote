@@ -174,6 +174,57 @@ async function landed(reply, source = ingestSource) {
   await e.$('igLand').click(); await flush();
   return { e, html: e.$('igResult').innerHTML, text: e.$('igResult').textContent };
 }
+/* 校验/确认的“上下文锁定”：仅用步骤 2 孩子下拉切换（不是整页重绘），
+   并让 taskCheck/taskConfirm 晚于切换返回。旧实现会显示 A 的确认入口却对新孩子 B 写 confirmedAt。 */
+async function ingestTaskContext(source = ingestSource) {
+  const e = env(source); await render(e);
+  const taskB = 't-20261206-121212-ddeeff';
+  const baseRecipe = e.H.recipe;
+  e.H.recipe = async (action, flags) => {
+    if (action === '组装') return { code: 0, out: '合成任务正文', err: '任务记录：' + (flags.student === '孩子B' ? taskB : taskId) };
+    return baseRecipe(action, flags);
+  };
+  const pickPhoto = () => { const cb = e.document.view.querySelector('input[data-rel]'); cb.checked = true; cb.onchange(); };
+  pickPhoto(); await e.$('igGen').click(); await flush();
+  e.$('igStudent').value = '孩子B'; e.$('igStudent').onchange();
+  pickPhoto(); await e.$('igGen').click(); await flush();
+  e.$('igStudent').value = '孩子A'; e.$('igStudent').onchange();
+  e.$('igIn').value = '{"envelope":{},"result":{}}';
+  const checkOk = '仅格式校验（信封已识别）\n② 与任务及原图匹配：通过\n③ 内容已人工确认：**未确认**';
+  e.H.taskCheck = async () => ({ code: 0, out: checkOk });
+  await e.$('igCheck').click(); await flush();
+  const shownForA = /绑定校验通过/.test(e.$('igResult').textContent) && !!e.$('igConfirm');
+  e.$('igStudent').value = '孩子B'; e.$('igStudent').onchange();
+  const clearedOnSwitch = e.$('igResult').textContent.trim() === '' && !e.$('igConfirm');
+
+  e.$('igStudent').value = '孩子A'; e.$('igStudent').onchange();
+  let releaseCheck; const checked = [];
+  e.H.taskCheck = id => { checked.push(id); return new Promise(res => { releaseCheck = res; }); };
+  const pendingCheck = e.$('igCheck').click(); await flush();
+  const checkStartedForA = checked.length === 1 && checked[0] === taskId;
+  e.$('igStudent').value = '孩子B'; e.$('igStudent').onchange();
+  releaseCheck({ code: 0, out: checkOk });
+  await pendingCheck; await flush();
+  const lateDiscarded = e.$('igResult').textContent.trim() === '' && !e.$('igConfirm');
+
+  e.$('igStudent').value = '孩子A'; e.$('igStudent').onchange();
+  e.H.taskCheck = async () => ({ code: 0, out: checkOk });
+  await e.$('igCheck').click(); await flush();
+  let releaseConfirm; const confirmed = [];
+  e.H.taskConfirm = id => { confirmed.push(id); return new Promise(res => { releaseConfirm = res; }); };
+  let laterChecks = 0;
+  const baseCheck = e.H.taskCheck;
+  e.H.taskCheck = async id => { laterChecks++; return baseCheck(id); };
+  const pendingConfirm = e.$('igConfirm').click(); await flush();
+  e.$('igStudent').value = '孩子B'; e.$('igStudent').onchange();
+  releaseConfirm({ code: 0, out: '已确认' });
+  await pendingConfirm; await flush();
+  return {
+    shownForA, clearedOnSwitch, checkStartedForA, lateDiscarded,
+    confirmHitA: confirmed.length === 1 && confirmed[0] === taskId,
+    confirmNoCrossCheck: laterChecks === 0 && e.$('igResult').textContent.trim() === '',
+  };
+}
 function retained(result) {
   return /卡已入库/.test(result.text) && /请勿重复录题/.test(result.text) && !/没有写盘/.test(result.text);
 }
@@ -335,6 +386,10 @@ async function browserGeometry() {
   }
   const obsolete = await obsoletePacket();
   A('同孩子上一批慢工作单回包不覆盖新批派发结果', !obsolete.$('igPacketBox').textContent.includes('工作单-旧批次') && obsolete.$('igTaskBox').textContent.includes('t-20261206-111111-ccbbaa'));
+  const handoff = await ingestTaskContext();
+  A('录题校验结果仅切孩子下拉后立即清除确认入口', handoff.shownForA && handoff.clearedOnSwitch, handoff);
+  A('录题校验的迟到回执被丢弃，不挂到新孩子任务上', handoff.checkStartedForA && handoff.lateDiscarded, handoff);
+  A('录题确认锁定点击时任务，迟到返回不触发新孩子校验', handoff.confirmHitA && handoff.confirmNoCrossCheck, handoff);
   for (const kind of ['selection', 'tool', 'throw']) {
     const failed = await failedRegeneration(kind);
     A(kind + '新生成连续失败后仍绑定本人上次有效任务并保留确认入口', failed.bound);

@@ -162,17 +162,17 @@
       V.shadowPanel(M.state && M.state.fsrsShadow) +
       '<div class="grid g3" style="margin-bottom:16px">' +
       '<div class="card"><div class="card-h"><b>错因分布</b><span class="hint">知识 / 逻辑 / 习惯</span></div>' +
-      '<div class="row" style="gap:18px;align-items:center">' + CTB.chart.donut(layerItems, { center: '题', size: 130, label: '错因分布' }) +
+      '<div class="row" style="gap:18px;align-items:center">' + CTB.chart.donut(layerItems, { center: '题', size: 130, label: '错因分布', emptyText: '暂无错因层记录' }) +
       '<div class="legend" style="flex-direction:column;align-items:flex-start">' + layerItems.map(i => '<span><i style="background:' + i.color + '"></i>' + i.name + ' · ' + i.value + '（' + U.pct(i.value, inBook.length) + '%）</span>').join('') + '</div></div>' +
       '<div class="small muted" style="margin-top:10px">读法：K 高→先补概念再刷题；S 高→审题/检查习惯专项；L 高→说理与分类讨论训练。<b>下一步：</b><a data-go="bank">按层筛题去组卷</a></div></div>' +
 
       '<div class="card"><div class="card-h"><b>学科 × 错因层</b><span class="hint">看哪科的哪一层在漏</span></div>' +
       CTB.chart.bars(subjects, [
-        { name: 'K', values: mat.K, color: 'var(--k)' }, { name: 'L', values: mat.L, color: 'var(--l)' }, { name: 'S', values: mat.S, color: 'var(--s)' }], { height: 130 }) +
+        { name: 'K', values: mat.K, color: 'var(--k)' }, { name: 'L', values: mat.L, color: 'var(--l)' }, { name: 'S', values: mat.S, color: 'var(--s)' }], { height: 130, emptyText: '暂无错因层记录' }) +
       '<div class="legend" style="margin-top:6px"><span><i style="background:var(--k)"></i>K</span><span><i style="background:var(--l)"></i>L</span><span><i style="background:var(--s)"></i>S</span></div></div>' +
 
       '<div class="card"><div class="card-h"><b>难度构成</b></div>' +
-      CTB.chart.donut([{ name: '易', value: diffCnt[0], color: 'var(--d-easy)' }, { name: '中', value: diffCnt[1], color: 'var(--d-mid)' }, { name: '难', value: diffCnt[2], color: 'var(--d-hard)' }], { center: '题', size: 130, label: '难度分布' }) +
+      CTB.chart.donut([{ name: '易', value: diffCnt[0], color: 'var(--d-easy)' }, { name: '中', value: diffCnt[1], color: 'var(--d-mid)' }, { name: '难', value: diffCnt[2], color: 'var(--d-hard)' }], { center: '题', size: 130, label: '难度分布', emptyText: '暂无难度记录' }) +
       '<div class="small muted" style="margin-top:8px">难>20% 时建议组卷压到 中易:难 = 6:3:1（先保正确率再上强度）。</div></div>' +
 
       '</div><div class="grid g-21" style="margin-bottom:16px">' +

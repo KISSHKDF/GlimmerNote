@@ -24,6 +24,20 @@ window.CTB = window.CTB || {};
   U.$ = sel => document.querySelector(sel);
   U.$id = id => document.getElementById(id);
 
+  /* 工具失败输出摘要（唯一实现）：保留首个错误判词行，并从**完整原文**捞回本次涉及的卡号。
+     工具的门禁输出常把题号放在第二行（如防重复拦截）；只截首行或尾 400 字会让
+     paper/review 的「确认后重试」拿不到 ids。knownIds 是本轮操作涉及的卡号，避免把
+     批次号等字母数字串误当题号。 */
+  U.toolErrSummary = function (raw, knownIds) {
+    const s = String(raw == null ? '' : raw);
+    const lines = s.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const key = lines.find(l => /^(Error:|TypeError:|SyntaxError:|RangeError:|ReferenceError:|✖)/.test(l));
+    let msg = key ? key.slice(0, 300) : s.slice(-400);
+    const ids = [...new Set(s.match(/\b[MPLCEY]\d{4,}\b/g) || [])].filter(id => !knownIds || knownIds.has(id));
+    if (ids.length && !ids.every(id => msg.includes(id))) msg += '（涉及题号：' + ids.join('、') + '）';
+    return msg;
+  };
+
   /* ---- 路径（**唯一实现**）：索引里的 img/stem/md/origPage/evidence 是百分号编码形态，
      host.relPath 与 model 侧算「卡片目录」都走这里；禁止各写一份（此前 host.relPath 与
      bank.js 的 relPathTmp 已经是一份实现的两个门面，不要再长出第三份）。 ---- */

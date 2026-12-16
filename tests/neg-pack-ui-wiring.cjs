@@ -83,8 +83,10 @@ const JS_FILES = [];
 const boxProducers = JS_FILES.filter(f => /\bbox:\s*\(p\.box && p\.box\.length === 4\)/.test(rd(f)));
 A('A/唯一性：像素框 `box` 全仓只有一处产出，且就是 pending.js 的 gItem',
   boxProducers.length === 1 && boxProducers[0] === 'src/app/js/views/pending.js', JSON.stringify(boxProducers));
-A('A/写盘侧不许碰：pending.js 登记表单那条 `box: boxNorm(U.$id(\'paBox\').value)` 逐字还在',
-  /box: boxNorm\(U\.\$id\('paBox'\)\.value\)/.test(rd('src/app/js/views/pending.js')));
+const PENDING_SRC = rd('src/app/js/views/pending.js');
+A('A/写盘侧用 boxPixels 的原像素结果写 box，表单不写 boxNorm',
+  /function boxPixels\(s\)/.test(PENDING_SRC) && /box:\s*boxResult\.value/.test(PENDING_SRC) &&
+  !/box:\s*boxNorm\(U\.\$id\('paBox'\)\.value\)/.test(PENDING_SRC));
 A('shell.js 的灯箱取框只走 lbFocusPx（不再直接拿 it.box 当 focus）',
   /let focus = lbFocusPx\(it, img, showOrig\);/.test(SHELL) && !/focus = it\.box\b/.test(SHELL));
 
@@ -316,10 +318,9 @@ function mkPage(over) {
        shell 侧两条路再等价，只要 gItem 不把后端的 `boxNorm/imgW/imgH` 透传过去，归一化路就是死代码
        （本仓"声明了没人消费"的老毛病）。所以这里**切出 gItem 真驱动**，并在条目级断言两路等价。 */
     console.log('\n═══ F · pending.js gItem：后端附加字段真的进了灯箱 ═══');
-    const PENDING = rd('src/app/js/views/pending.js');
     let GITEM = null, GITEM_ERR = '';
-    const GITEM_SRC = sliceIn(PENDING, 'function gItem(p) {', 'function openLbAt(');
-    const globalSrc = sliceIn(PENDING, 'const isGlobal =', 'function scopeItems(');
+    const GITEM_SRC = sliceIn(PENDING_SRC, 'function gItem(p, readOnly) {', 'function openLbAt(');
+    const globalSrc = sliceIn(PENDING_SRC, 'const isGlobal =', 'function scopeItems(');
     const buildGItem = (src) => new Function('U', 'H', 'M', 'howto', globalSrc + '\n' + src + '\nreturn gItem;')(
       { esc: (s) => (s == null ? '' : String(s)) },
       { asset: (r) => r },

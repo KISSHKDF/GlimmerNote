@@ -66,6 +66,9 @@
      与 st.shot 同一生命周期：只活在内存里；重新生成任务单就换新任务（同图同配方也是**两个**任务，
      这正是"错配必须被发现"的前提）。任务记录本体随库走，这里是"当前正在校验哪一次"的句柄。 */
   st.taskId = null;
+  /* 校验/确认/入库的上下文版本：切孩子、重画任务区或换新任务都会递增。
+     迟到的工具回执必须丢弃，不能把 A 的校验结果挂到 B 的任务号上。 */
+  st.taskEpoch = 0;
 
   const SUBJECTS = ['数学', '语文', '英语', '物理', '化学', '生物', '历史', '地理', '政治'];
 
@@ -597,7 +600,11 @@
     const box = U.$id('igTaskBox');
     if (!box) return;
     const run = st.runs && st.runs[st.student];
-    st.task = ''; st.taskId = null; st.shot = null;
+    st.taskEpoch = (st.taskEpoch || 0) + 1;
+    st.task = ''; st.taskId = null; st.shot = null; st.verdict = null;
+    /* 旧任务的绑定校验结果不属于新孩子/新任务：连同一键确认、建卡入口一起移除。 */
+    const resultBox = U.$id('igResult');
+    if (resultBox) resultBox.innerHTML = '';
     if (!run) { box.innerHTML = ''; return; }
     /* 失败尝试只替换错误提示；有效句柄按该孩子的上次成功批次恢复，不从全局旧值借。 */
     const shown = run.errorHtml ? run.previous : run;
@@ -639,6 +646,10 @@
     } else { var boxNote = ''; }
     st.task = one.text;
     st.taskId = one.taskId;
+    st.taskEpoch = (st.taskEpoch || 0) + 1;
+    st.verdict = null;
+    const readyResult = U.$id('igResult');
+    if (readyResult) readyResult.innerHTML = '';
     if (run) { st.activeRun = run; st.batchScope = run.scope; st.batchTasks = run.tasks; }
     const lines = st.task.split('\n').length;
     const cardNote = String(one.err || '').split('\n')
@@ -698,6 +709,10 @@
     }
     st.task = (results.find(r => r.ok && r.text) || {}).text || '';
     st.taskId = (results.find(r => r.ok && r.taskId) || {}).taskId || null;
+    st.taskEpoch = (st.taskEpoch || 0) + 1;
+    st.verdict = null;
+    const readyResult = U.$id('igResult');
+    if (readyResult) readyResult.innerHTML = '';
     if (run) { st.activeRun = run; st.batchScope = run.scope; st.batchTasks = run.tasks; }
     box.innerHTML = batchFailureNotice(run) + batchLabel(run) +
       '<div class="ig-ok">✔ 已生成 <b>' + okN + '</b>/' + results.length + ' 条任务' +
@@ -932,8 +947,10 @@
   /* ★ 2026-11-03（批次 1 收尾）：有任务句柄 ⇒ 走三层校验（`_录题任务.mjs 绑定校验`，
      唯一实现，界面与 CLI 共用同一份）。退出码：0 通过 / 1 格式不通过 / 2 任务不存在或用法 /
      3 与任务不匹配（契约见 docs\录题任务契约.md）。显示三层原文——工具已经逐层说清了，页面不转译。 */
-  async function onBoundCheck(box, text, btn) {
-    const r = await H.taskCheck(st.taskId, text);
+  async function onBoundCheck(box, text, btn, taskId, epoch) {
+    const r = await H.taskCheck(taskId, text);
+    /* 等待期间切了孩子/换了任务：这是上一任务的迟到回执，不能写到当前任务面板。 */
+    if (st.taskEpoch !== epoch || st.taskId !== taskId) return;
     st.verdict = r;
     const code = r && r.code;
     const out = String((r && r.out) || '');
@@ -956,7 +973,7 @@
       box.innerHTML = '<div class="ig-ok">' + (linked
         ? '✔ 绑定校验通过（① 格式 + ② 与任务及原图匹配）'
         : '✔ 校验通过 —— 但<b>未与任务关联</b>（这份 JSON 没带信封，程序无法核对它属于哪次任务；只核了格式与原图 sha）') + '</div>' +
-        '<div class="small muted" style="margin:4px 0">任务号 <b>' + U.esc(st.taskId) + '</b>' +
+        '<div class="small muted" style="margin:4px 0">任务号 <b>' + U.esc(taskId) + '</b>' +
         (confirmed ? '　✔ 已人工确认' : '　<b>第三层未完成</b>——人看过下面的结果之后，点「✍ 确认本任务」') + '</div>' +
         '<pre class="ig-pre">' + U.esc(out) + '</pre>' +
         (confirmed ? '' :
@@ -991,15 +1008,20 @@
 
   /* 第三层确认：只能由人点。确认后重跑一次绑定校验，让三层显示如实刷新。 */
   async function onConfirm(cf) {
+    const taskId = st.taskId, epoch = st.taskEpoch;
+    if (!taskId) return;
     cf.disabled = true; cf.textContent = '⏳ 确认中…';
     try {
-      const r = await H.taskConfirm(st.taskId, '');
+      const r = await H.taskConfirm(taskId, '');
+      /* 确认的是点击时的任务；等待期间切走，不回写新任务的界面，也不触发新任务的校验。 */
+      if (st.taskEpoch !== epoch || st.taskId !== taskId) return;
       if (r && r.code === 0) { S.toast('任务已确认', 'ok'); onCheck(); }
       else {
         S.toast('确认失败：' + String((r && (r.err || r.out)) || '未知原因'), 'bad', 8000);
         cf.disabled = false; cf.textContent = '✍ 确认本任务';
       }
     } catch (e) {
+      if (st.taskEpoch !== epoch || st.taskId !== taskId) return;
       S.toast('确认失败：' + String(e && e.message || e), 'bad', 8000);
       cf.disabled = false; cf.textContent = '✍ 确认本任务';
     }
@@ -1044,7 +1066,8 @@
     const ta = U.$id('igIn');
     const btn = U.$id('igLand');
     const text = String(ta && ta.value || '').trim();
-    if (!st.taskId) { S.toast('还没有任务句柄 —— 先在上面「2」里勾照片生成任务单', 'warn', 7000); return; }
+    const taskId = st.taskId, epoch = st.taskEpoch;
+    if (!taskId) { S.toast('还没有任务句柄 —— 先在上面「2」里勾照片生成任务单', 'warn', 7000); return; }
     if (!text) { S.toast('先把 AI 的 JSON 粘进上面的框', 'warn'); return; }
     /* ★ 2026-12-01（修「卡挂错孩子」）：第 4 步的「挂到」下拉是**独立元素**（`igLandStudent`），
        不可读第 2 步那个 `igStudent`。
@@ -1055,10 +1078,19 @@
     if (!student) { S.toast('库里没有学生 —— 先建一个', 'warn', 7000); return; }
     btn.disabled = true; btn.textContent = '⏳ 入库中…';
     try {
-      const r = await H.ingestLand(st.taskId, text, student, st.subject);
+      const r = await H.ingestLand(taskId, text, student, st.subject);
       const code = r && r.code;
       const out = String((r && r.out) || '');
       const err = String((r && r.err) || '');
+      /* 等待期间切走：入库用的是点击时的任务号（不会写错任务），但结果不能再覆盖新任务面板。 */
+      if (st.taskEpoch !== epoch || st.taskId !== taskId) {
+        if (code === 0 || landedResult(out, err)) {
+          S.toast('上一任务的入库已完成，当前页面已切换到其他任务。', 'ok', 8000);
+          if (S.refreshSub) S.refreshSub();
+          if (S.regenBackground) S.regenBackground();
+        }
+        return;
+      }
       if (code === 0) {
         /* 未收录错题也可能是题面/答案待确认。先读工具的待复核标记，不能由 0 卡推断整页全对。 */
         const needsPageReview = (r && r.needsPageReview === true) || /"needsPageReview"\s*:\s*true|本页未收录错题[^\r\n]*仍有题待确认/.test(out);
@@ -1112,6 +1144,7 @@
         S.toast('入库没成功，看逐条原因', 'bad', 9000);
       }
     } catch (e) {
+      if (st.taskEpoch !== epoch || st.taskId !== taskId) return;
       S.toast('入库失败：' + String(e && e.message || e), 'bad', 9000);
     } finally {
       btn.disabled = false; btn.textContent = '📥 建卡入库';
@@ -1132,9 +1165,11 @@
        一律读工具的原文，页面不再自己猜。 */
     const text = raw;
     const btn = U.$id('igCheck'); btn.disabled = true; btn.textContent = '⏳ 校验中…';
+    const taskId = st.taskId, epoch = st.taskEpoch;
     try {
-      if (st.taskId) { await onBoundCheck(box, text, btn); return; }
+      if (taskId) { await onBoundCheck(box, text, btn, taskId, epoch); return; }
       const r = await H.recipe('校验', { recipe: AUTO_RECIPE, text });
+      if (st.taskEpoch !== epoch || st.taskId !== taskId) return;
       st.verdict = r;
       const code = r && r.code;
       const out = String((r && r.out) || '');
@@ -1157,6 +1192,7 @@
         S.toast('校验未通过，看下面的逐条原因', 'bad', 8000);
       }
     } catch (e) {
+      if (st.taskEpoch !== epoch || st.taskId !== taskId) return;
       box.innerHTML = '<div class="ig-warn">✖ 校验请求失败：' + U.esc(String(e && e.message || e)) + '</div>';
     } finally {
       btn.disabled = false; btn.textContent = '校验';

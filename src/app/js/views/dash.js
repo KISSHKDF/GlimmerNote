@@ -30,7 +30,9 @@
            ⇒ 结论：**别把这一行删掉，也别把它写成别的形状**（要改判据口径请改 model.js 的 dueBuckets）。 */
     const dueB = M.dueBuckets(cards);
     const open = M.pendingInScope();
-    const heat = M.heatValues(cards);
+    const heat = M.heatValues(cards), streak = streakNow(heat);
+    const bank = CTB.views.bank;
+    const starred = bank && bank.isStarred ? cards.filter(bank.isStarred).length : 0;
     const due = pool.due.length;
     const overdueMax = dueB.overdueMax;
     let toDo = 0, mastered = 0, arch = 0, unrev = 0;
@@ -38,7 +40,7 @@
       if (x.card.status === '已归档' || x.card.reviewStatus === '已归档') arch++;
       else if (M.mastered(x.card)) mastered++;
       else if (!x.card.reviewCount) unrev++;
-      if (x.card.reviewStatus === '复习中·待批改') toDo++;
+      if (x.card.status !== '已归档' && x.card.reviewStatus === '复习中·待批改') toDo++;
     }
     const noCause = open.filter(i => i.kind === '错因口述').length;
     const needOral = cards.filter(x => x.card.causeConfirmed === false).length;
@@ -56,14 +58,13 @@
     el.innerHTML =
       '<section class="today-hero" aria-label="今日学习">' +
       '<div class="today-copy"><div class="today-date">' + U.today() + ' · 星期' + '日一二三四五六'[new Date().getDay()] + '</div>' +
-      '<h1>' + bucket() + '，' + (M.isAll() ? (M.students().length ? '从一道错题开始' : '欢迎来到拾光小册') : U.esc(M.student())) + '</h1>' +
-      '<p>' + (!M.students().length ? '先为孩子建一个小册，再把散落的错题收进来。' : !cards.length ? '这个范围还没有题。录入第一张照片，就能开始整理与复习。' : due ? '有 ' + due + ' 道题到了建议复习日。先自己重做，再翻开答案核对。' : '今天没有到期题。可以复习未练的题，或把新错题收进来。') + '</p></div>' +
-      (exam ? '<div class="small" style="margin:2px 0 8px">' +
-        (exam.phase === 'final' ? '📅 ' : exam.phase === 'catchup' ? '📅 ' : exam.phase === 'normal' ? '📅 ' : '⚠ ') +
+      '<h1>' + (!M.students().length ? '欢迎来到拾光小册' : !cards.length ? '从第一道错题开始' : due ? '今天有 ' + due + ' 道题待复习' : pool.unrev.length ? '试试还没练过的题' : '今天没有到期题') + '</h1>' +
+      '<p>' + (!M.students().length ? '先为孩子建一本小册，再把散落的错题收进来。' : !cards.length ? '录入第一张照片，就能开始整理与复习。' : due ? '先独立重做，再翻开答案核对。' : pool.unrev.length ? '目前有 ' + pool.unrev.length + ' 道未复习的题可练。' : '可以回顾重点题，或把新错题收进来。') + '</p>' +
+      (exam ? '<div class="small today-exam">' +
         U.esc(exam.text) +
         ((exam.phase === 'final' || exam.phase === 'catchup' || exam.phase === 'normal')
           ? ' <button class="btn xs" data-a="examGo">进入考前突击</button>' : '') + '</div>' : '') +
-      '<div class="today-actions">' +
+      '</div><div class="today-actions">' +
       (!M.students().length ? '<button class="btn primary" data-a="newStu">＋ 新建学生</button>' :
         !cards.length ? '<button class="btn primary" data-a="ingest">📥 录入第一道题</button>' :
           due ? '<button class="btn primary" data-a="revDue">开始今日复习（到期 ' + due + '） →</button>' : '<button class="btn primary" data-a="revPick">开始复习 →</button>') +
@@ -71,18 +72,18 @@
       '</div></section>' +
 
       '<div class="grid g4 today-kpis">' +
-      kpi(0, '📚', '在册错题', dueB.inBook, '另有已归档 ' + arch + ' 题') +
-      kpi(1, '🔁', '到期待复习', due, overdueMax ? '最长逾期 ' + overdueMax + ' 天' +
-        (dueB.dueMastered ? '；另有 ' + dueB.dueMastered + ' 题已掌握但建议日未清' : '') +
-        (dueB.duePending ? '；' + dueB.duePending + ' 题在等批改' : '') : '建议复习日仅供参考') +
-      kpi(2, '📋', '未办结待办', open.length, '错因口述类 ' + noCause + ' 条') +
-      kpi(3, '✅', '已掌握', mastered, '连对 2 次才算（防蒙对）') +
+      kpi(0, '在册错题', dueB.inBook, arch ? '另有 ' + arch + ' 题已归档' : '浏览与筛选') +
+      kpi(1, '到期待复习', due, (overdueMax ? '最长逾期 ' + overdueMax + ' 天' : '按建议日期') +
+        (dueB.dueMastered ? ' · 另有 ' + dueB.dueMastered + ' 题已掌握' : '') +
+        (dueB.duePending ? ' · ' + dueB.duePending + ' 题等批改' : '')) +
+      kpi(2, '未办结待办', open.length, noCause ? '待口述错因 ' + noCause + ' 条' : '查看工作台') +
+      kpi(3, '已掌握', mastered, '连续答对 2 次') +
       '</div>' +
 
       '<div class="grid g-21" style="margin-bottom:16px">' +
       /* ⚠ 2026-10-11（穷举扫描提示级）：待办为空时原先印成「今日待办 TOP0」——"TOP0" 是噪音。
          有 1 条以上才显示 TOPn；为空时直接写「今日待办」（下面就是"待办清零了"的空态）。 */
-      '<div class="card"><div class="card-h"><b>📌 ' + (top.length ? '今日待办 TOP' + top.length : '今日待办') + '</b><span class="hint">积压最久优先</span>' +
+      '<div class="card"><div class="card-h"><b>今日待办</b><span class="hint">积压最久优先</span>' +
       /* ⚠ 2026-12-01（C3-1）：补上「＋ 记一条」的入口。
          此前 `acts.addPend` 在表里但**模板里 0 个使用点** ⇒ 这条动作**永远点不到**（死动作）。
          证据（全仓）：`data-a="addPend"` 在 src/app/js 全域 0 命中，只有 dash.js 的 acts 表里有那个键；
@@ -101,7 +102,8 @@
         '<button class="btn sm" data-a="pend">📋 看看台账</button></div></div>') +
       '</div>' +
 
-      '<div class="card"><div class="card-h"><b>🎯 复习进度</b><span class="hint">按自己的节奏来</span></div>' +
+      '<div class="card"><div class="card-h"><b>复习进度</b>' +
+      (starred ? '<button class="btn sm ghost" data-a="starred">★ 我的重点（' + starred + '）</button>' : '') + '</div>' +
       '<div class="stack" style="gap:12px">' +
       meterRow('未复习', unrev, dueB.inBook, 'var(--brand)') +
       meterRow('复习中·待批改', toDo, dueB.inBook, 'var(--warn)') +
@@ -113,15 +115,15 @@
       '</div></div></div>' +
 
       '<div class="grid g-21 today-insights">' +
-      '<div class="card"><div class="card-h"><b>🗓 学习热力</b><span class="hint">入册/复习均计活跃</span>' +
+      '<div class="card"><div class="card-h"><b>学习热力</b><span class="hint">入册和复习均计入</span>' +
       '<span class="card-act">' +
       '<span class="seg sm" id="hmSeg">' +
       [[12, '近 12 周'], [26, '近 26 周'], [0, '近一年']].map(([w, t]) =>
         '<button data-w="' + w + '"' + (heatWeeks === w ? ' class="on"' : '') + '>' + t + '</button>').join('') +
       '</span>' +
-      '<span class="small muted">🔥 连续 <b class="num">' + streakNow(heat) + '</b> 天</span></span></div>' +
-      CTB.chart.heatmap(heat, { weeks: heatWeeks, streak: streakNow(heat), rangeLabel: heatWeeks === 0 ? '近一年' : ('近 ' + heatWeeks + ' 周') }) + '</div>' +
-      '<div class="card"><div class="card-h"><b>📊 学科盘面</b><span class="hint">掌握数 / 在册数</span>' +
+      '</span></div>' +
+      CTB.chart.heatmap(heat, { weeks: heatWeeks, streak, rangeLabel: heatWeeks === 0 ? '近一年' : ('近 ' + heatWeeks + ' 周') }) + '</div>' +
+      '<div class="card"><div class="card-h"><b>学科盘面</b><span class="hint">掌握数 / 在册数</span>' +
       '<span class="card-act"><button class="btn sm ghost" data-a="stats">更多分析 →</button></span></div>' +
       subjBars(cards) + '</div></div>';
 
@@ -133,6 +135,7 @@
       revDue: () => S.route('review', { queue: 'due' }), revPick: () => S.route('review', { queue: 'all' }),
       /* ★ 2026-12-10（W-4）：首页「进入考前冲刺」→ 复习流的 exam 题源。 */
       examGo: () => S.route('review', { queue: 'exam' }),
+      starred: () => S.route('bank', { starOnly: true }), bank: () => S.route('bank'),
       paper: () => S.route('paper'), pend: () => S.route('pending'), stats: () => S.route('stats'), ingest: () => S.route('ingest'),
       /* ⚠ 2026-12-01（C3-1）：`addPend` 此前在本表里但模板里没有使用点 ⇒ 死动作。
          现在模板里有了「＋ 记一条」按钮（见上方「今日待办」卡头），这个键**真正接上了线**。
@@ -182,10 +185,11 @@
     }
   };
 
-  const stale = p => U.diffDays(p.raisedAt || U.today(), U.today());  function kpi(k, ic, label, n, sub) {
+  const stale = p => U.diffDays(p.raisedAt || U.today(), U.today());
+  function kpi(k, label, n, sub) {
     /* n=0 的卡降权：4 张卡里 3 张是 0，却和「201 在册」一样黑一样粗 ⇒ 眼睛分不出哪张是空的。
        0 不是坏消息，只是「还没开始」，所以只降字重与颜色，不做红/警示色。 */
-    return '<button class="card kpi hover' + (n ? '' : ' zero') + '" data-k="' + k + '" aria-label="' + label + ' ' + n + (k === 2 ? ' 条' : ' 题') + '，查看详情"><span class="kpi-ic" aria-hidden="true">' + ic + '</span>' +
+    return '<button class="card kpi hover' + (n ? '' : ' zero') + '" data-k="' + k + '" aria-label="' + label + ' ' + n + (k === 2 ? ' 条' : ' 题') + '，查看详情">' +
       '<span class="kpi-n num">' + n + '</span><span class="kpi-l">' + label + '</span><span class="kpi-x">' + U.esc(sub) + '</span></button>';
   }
   function meterRow(name, n, total, color) {
@@ -200,12 +204,20 @@
   }
   function subjBars(cards) {
     const g = {};
-    for (const x of cards) { const k = x.kid + '·' + x.subject; g[k] = g[k] || { n: 0, m: 0 }; g[k].n++; if (M.mastered(x.card)) g[k].m++; }
+    const hadCards = cards.length > 0;
+    for (const x of cards) {
+      if (x.card.status === '已归档' || x.card.reviewStatus === '已归档') continue;
+      const k = x.kid + '·' + x.subject; g[k] = g[k] || { n: 0, m: 0 }; g[k].n++; if (M.mastered(x.card)) g[k].m++;
+    }
     const rows = Object.entries(g).map(([k, v]) => {
       const p = U.pct(v.m, v.n);
-      return '<div class="kbar"><span class="kn">' + U.esc(k) + '</span><div class="pbar"><i style="width:' + U.clamp(p, 2, 100) + '%;background:' + U.sjColor((k.split('·')[1] || '')) + '"></i></div><span class="kv2">' + v.m + '/' + v.n + '</span></div>';
+      return '<div class="kbar"><span class="kn">' + U.esc(k) + '</span><div class="pbar"><i style="width:' + p + '%;background:' + U.sjColor((k.split('·')[1] || '')) + '"></i></div><span class="kv2">' + v.m + '/' + v.n + '</span></div>';
     });
-    return rows.join('') || '<div class="empty sm ready"><div class="e-ic">📥</div><b>这个范围还没有题</b>' +
+    if (rows.length) return rows.join('');
+    if (hadCards) return '<div class="empty sm ready"><div class="e-ic">🗃️</div><b>此范围暂无在册题</b>' +
+      '<div class="e-sub">此范围的题都已归档；归档题保留在题库与统计中，但不计入在册进度。</div>' +
+      '<div class="e-act"><button class="btn sm" data-a="bank">查看题库</button></div></div>';
+    return '<div class="empty sm ready"><div class="e-ic">📥</div><b>这个范围还没有题</b>' +
       '<div class="e-sub">题库当前为空或筛选只选中了没有卡的学生。</div>' +
       '<div class="e-act"><button class="btn sm" data-a="stats">看看全库统计</button></div></div>';
   }

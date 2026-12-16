@@ -3,7 +3,7 @@
   const U = CTB.util, M = CTB.model, H = CTB.host, S = CTB.shell;
   const V = CTB.views.bank = {};
 
-  const DEFAULT = { q: '', subject: '全部', diff: '全部', layer: '全部', stage: '全部', state: '全部', blind: '全部', code: '', kp: '', hasImg: false, sort: 'new' };
+  const DEFAULT = { q: '', subject: '全部', diff: '全部', layer: '全部', stage: '全部', state: '全部', blind: '全部', code: '', kp: '', hasImg: false, starOnly: false, sort: 'new' };
   const savedFilters = U.lsGet('ctb2.filters', {});
   let f = Object.assign({}, DEFAULT);
   if (savedFilters && typeof savedFilters === 'object' && !Array.isArray(savedFilters)) {
@@ -13,10 +13,77 @@
   let mdRequest = 0;
   const save = () => U.lsSet('ctb2.filters', f);
 
+  /* 重点是当前设备的学习意图，不改题库、准入或正式复习记录。
+     键含学生、学科、卡号，避免同号卡跨学生/学科串在一起；保存须读回确认，不能静默“已收藏”。 */
+  const STAR_KEY = 'ctb2.starred';
+  function decodeStars(raw) {
+    const value = raw === null ? [] : JSON.parse(raw);
+    if (!Array.isArray(value) || value.some(k => typeof k !== 'string')) throw new Error('重点记录格式异常');
+    return new Set(value);
+  }
+  let stars = new Set(), starRevision = 0, starStorageHealthy = true;
+  function readStars() {
+    try { stars = decodeStars(localStorage.getItem(STAR_KEY)); starRevision++; starStorageHealthy = true; }
+    catch (_) { stars = new Set(); starRevision++; starStorageHealthy = false; return false; }
+    return true;
+  }
+  function warnStarStorage() {
+    S.toast('本机重点记录格式异常：当前暂按“无重点”显示，未覆盖原存储；请检查本机存储后再修改。',
+      'bad', 9000, 'bank.starStorageCorrupt', 60000);
+  }
+  readStars();
+  V.starKey = x => JSON.stringify([x.kid, x.subject, x.card.id]);
+  V.isStarred = x => stars.size > 0 && stars.has(V.starKey(x));
+  V.toggleStar = function (x) {
+    const key = V.starKey(x); let turnOn, writeAccepted = false, readbackFailed = false;
+    try {
+      const next = decodeStars(localStorage.getItem(STAR_KEY));
+      /* storage 事件异步跨标签派发；以刚读到的持久值决定 toggle，不能用可能过期的内存快照。 */
+      turnOn = !next.has(key);
+      if (turnOn) next.add(key); else next.delete(key);
+      const encoded = JSON.stringify([...next]);
+      localStorage.setItem(STAR_KEY, encoded);
+      writeAccepted = true;
+      let persisted;
+      try { persisted = localStorage.getItem(STAR_KEY); }
+      catch (e) { readbackFailed = true; throw e; }
+      if (persisted !== encoded) throw new Error('存储读回内容与本次请求不一致');
+      stars = next; starRevision++;
+    } catch (e) {
+      /* 写入可能已经提交，但读回确认失败；不能继续显示旧 Set，也不能让筛选缓存沿用旧重点。
+         重新读取持久态：读得出就按它同步，仍读不出则 readStars fail-closed 为无重点。 */
+      const readable = readStars();
+      if (S.currentRoute && S.currentRoute() === 'bank') {
+        renderList();
+        if (!readable) warnStarStorage();
+      }
+      const status = !writeAccepted ? '重点未能保存' : readbackFailed
+        ? '重点状态未能确认（写入可能已经生效）'
+        : '重点状态未能确认（本机存储与本次请求不一致）';
+      throw new Error(status + '，请检查本机存储后重试（' + e.message + '）');
+    }
+    return turnOn;
+  };
+  if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('storage', e => {
+    if (e.key !== STAR_KEY && e.key !== null) return;
+    const ok = readStars();
+    if (S.currentRoute && S.currentRoute() === 'bank') {
+      renderList();
+      if (!ok) warnStarStorage();
+    }
+  });
+
+  /* 同一次渲染会为顶栏、计数和列表重复筛选/排序。缓存只跟当前数据对象、筛选、学生、
+     日期和重点版本走；不缓存可变的卡片内容，也不跨重读/日期切换复用到期判定。 */
+  let filterCache = null;
+
   V.sub = () => { const n = filtered().length; return '筛选出 ' + n + ' 题'; };
 
   function filtered() {
+    const signature = JSON.stringify([M.student(), U.today(), f, starRevision]);
+    if (filterCache && filterCache.state === M.state && filterCache.cards === M.cards && filterCache.signature === signature) return filterCache.list;
     let cs = M.cardsOf();
+    if (f.starOnly) cs = cs.filter(V.isStarred);
     if (f.code) cs = cs.filter(x => M.causeKey(x.card) === f.code);
     /* ★ 2026-11-13（批次 4 / 错因阶段维）：按"错在解题的哪一步"筛。
        ⚠ 这里**不能**用空串表示"全部"：老卡与"拿不准"的卡恰好就是空值，
@@ -38,20 +105,23 @@
       const q = f.q.trim().toLowerCase();
       cs = cs.filter(x => [x.card.id, x.card.question, x.card.type, x.card.source, x.card.causeDesc, (x.card.kpoints || []).join(' ')].join(' ').toLowerCase().includes(q));
     }
+    const overdue = f.sort === 'due' ? new Map(cs.map(x => [x, M.dueInfo(x.card).overdue || 0])) : null;
     const cmp = {
       new: (a, b) => (b.card.sourceDate || '').localeCompare(a.card.sourceDate || ''),
       old: (a, b) => (a.card.sourceDate || '').localeCompare(b.card.sourceDate || ''),
       err: (a, b) => (b.card.errorCount || 1) - (a.card.errorCount || 1),
       id: (a, b) => a.card.id.localeCompare(b.card.id),
-      due: (a, b) => { const da = M.dueInfo(a.card), db = M.dueInfo(b.card); return (db.overdue || 0) - (da.overdue || 0) || (a.card.nextDue || '~').localeCompare(b.card.nextDue || '~'); },
+      due: (a, b) => overdue.get(b) - overdue.get(a) || (a.card.nextDue || '~').localeCompare(b.card.nextDue || '~'),
     }[f.sort];
-    return cs.slice().sort(cmp);
+    const list = cs.slice().sort(cmp);
+    filterCache = { state: M.state, cards: M.cards, signature, list };
+    return list;
   }
-  function stateOf(c) {
+  function stateOf(c, info) {
     if (c.status === '已归档' || c.reviewStatus === '已归档') return '已归档';
     if (M.mastered(c)) return '已掌握';
     if (c.reviewStatus === '复习中·待批改') return '待批改';
-    const d = M.dueInfo(c);
+    const d = info || M.dueInfo(c);
     if (d.code === 'due') return '到期';
     if (c.reviewCount) return '复习中';
     return '未复习';
@@ -79,6 +149,8 @@
   V.render = function (el) {
     const all = M.cardsOf();
     const subjects = ['全部'].concat([...new Set(all.map(x => x.subject))]);
+    filterCache = null;
+    if (!starStorageHealthy) warnStarStorage();
     const fn = filtered().length;
     const advancedN = ['diff', 'layer', 'stage', 'blind'].filter(k => f[k] !== '全部').length + (f.kp ? 1 : 0) + (f.code ? 1 : 0);
     /* ★ 2026-10-26 重做筛选台（用户截图原话「这个界面好丑啊，就不能改漂亮点嘛」）。
@@ -92,6 +164,7 @@
       '<div class="bk-searchrow">' +
       '<span class="bk-search"><span class="bk-search-ic">🔍</span>' +
       '<input id="bkQ" type="text" class="bk-q" aria-label="搜索题干、编号、知识点或来源" placeholder="搜题干 / 编号 / 知识点 / 来源" value="' + U.esc(f.q) + '"></span>' +
+      '<button class="chip bk-imgchip' + (f.starOnly ? ' on' : '') + '" aria-pressed="' + f.starOnly + '" data-k="starOnly" title="只看这台设备上标为重点的题，不影响复习日期">☆ 只看重点</button>' +
       '<button class="chip bk-imgchip' + (f.hasImg ? ' on' : '') + '" aria-pressed="' + f.hasImg + '" data-k="hasImg" title="只留有原卷截图的题">🖼 只有图</button>' +
       '<select id="bkSort" class="bk-sort" aria-label="题目排序">' + opt([['new', '最新入册'], ['old', '最早入册'], ['due', '到期最优先'], ['err', '错得最多'], ['id', '按编号']], f.sort) + '</select>' +
       '<button class="btn sm ghost bk-reset" id="bkReset">重置筛选</button></div>' +
@@ -112,7 +185,7 @@
       '</div></details></div></div>' +
       stateGapNote() +
       '<div class="row bk-bar"><span class="small muted" id="bkCount">' + countHtml(fn) + '</span>' +
-      '<span class="small muted">点题目看详情，点「选入试卷」选题</span>' +
+      '<span class="small muted">' + (f.starOnly ? '重点只保存在本机，可直接练习或组卷。' : '点题目看详情，点 ☆ 标为重点') + '</span>' +
       '<span class="tb-sp"></span><button class="btn sm" id="bkAddBasket">＋ 选入筛选结果（前 30 题）</button>' +
       '<button class="btn sm" id="bkReviewSel">🔁 练习筛选结果</button></div>' +
       '<div id="bkList"></div>' +
@@ -129,7 +202,7 @@
     const search = U.$id('bkQ');
     const refreshSearch = U.debounce(() => {
       if (U.$id('bkQ') !== search) return;  // 离页或重绘后，旧输入不能再碰新视图
-      renderList(); S.refreshSub();
+      renderList();
     }, 200);
     search.oninput = e => { f.q = String(e.target.value || ''); save(); refreshSearch(); };
     U.$id('bkSort').onchange = e => { f.sort = e.target.value; save(); renderList(); };
@@ -141,7 +214,7 @@
     el.querySelectorAll('.chip[data-k]').forEach(c => {
       c.onclick = () => {
         const k = c.dataset.k;
-        if (k === 'hasImg') f.hasImg = !f.hasImg; else f[k] = c.dataset.v;
+        if (k === 'hasImg' || k === 'starOnly') f[k] = !f[k]; else f[k] = c.dataset.v;
         const v = c.dataset.v;
         save(); S.render();
         const next = Array.from(document.querySelectorAll('.chip[data-k]')).find(x => x.dataset.k === k && x.dataset.v === v);
@@ -224,9 +297,10 @@
   }
   V.onParam = function (p) {
     if (!p) return;
-    if (p.code) { f.code = p.code; save(); S.render(); return; }
+    if (p.starOnly === true) { f = Object.assign({}, DEFAULT, { starOnly: true }); save(); return; }
+    if (p.code) { f = Object.assign({}, DEFAULT, { code: p.code }); save(); return; }
     /* 考点联动入口（2026-11-09）：stats 薄弱知识点榜点击带 kp 进来（镜像 p.code 模式） */
-    if (p.kp) { f.kp = p.kp; save(); S.render(); return; }
+    if (p.kp) { f = Object.assign({}, DEFAULT, { kp: p.kp }); save(); return; }
     /* ⚠ 2026-12-01（C3-2 清理）：此前这里还有一条 `if (p.blind) { f.blind = p.blind; f.q=''; ... }`。
        它是**永远进不去的死分支** ——
          · 全仓 `route('bank', {blind: ...})` 的产出者**0 个**（本次发版把复习流里的「按盲解未过筛出来看原因」
@@ -244,7 +318,7 @@
   /* 考点下拉（2026-11-09）：词汇=当前学生范围卡的 kpoints 并集，按出现次数降序（同数按 zh 拼音）。
      计数展示让"这个考点有几张卡"一眼可见；值进属性位必须 esc（F-48 同款纪律）。 */
   function kpSelect(all) {
-    const freq = {};
+    const freq = Object.create(null);
     for (const x of all) for (const k of (x.card.kpoints || [])) { if (k) freq[k] = (freq[k] || 0) + 1; }
     const entries = Object.entries(freq).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh'));
     return '<select id="bkKp" class="bk-sort" aria-label="按考点筛选"><option value=""' + (f.kp ? '' : ' selected') + '>全部考点</option>' +
@@ -262,7 +336,7 @@
   /* 错因层白名单（F-47）：causeLayer 只许进白名单类名，非法值既不进 class 也不显示 */
   function layerCls(v) { return M.LAYER[v] ? 'tag ' + v : 'tag gray'; }
   function interleave(list) {           // 交错：同科目不连排（interleaving 练习效应，方向性共识）
-    const bySj = {}; for (const x of list) (bySj[x.subject] = bySj[x.subject] || []).push(x);
+    const bySj = Object.create(null); for (const x of list) (bySj[x.subject] = bySj[x.subject] || []).push(x);
     const out = []; let go = true;
     while (go) { go = false; for (const k in bySj) if (bySj[k].length) { out.push(bySj[k].shift()); go = true; } }
     return out;
@@ -274,25 +348,31 @@
     return '共 <b class="num">' + n + '</b> 题' +
       (n !== total ? '（本范围 <b class="num">' + total + '</b> 题，筛掉 <b class="num">' + (total - n) + '</b>）' : '');
   }
+  function renderSelection(picked) {
+    const selected = U.$id('bkSelected');
+    const ready = picked.filter(x => M.canGroup(x.card)).length;
+    if (selected) selected.textContent = '已选 ' + picked.length + ' 题' + (ready !== picked.length ? ' · 可练 ' + ready + ' 题，待处理 ' + (picked.length - ready) + ' 题' : '');
+    const rev = U.$id('bkReviewBasket'); if (rev) rev.disabled = ready === 0;
+    if (S.refreshNavSummary) S.refreshNavSummary(); else S.refreshSub();
+  }
   function renderList() {
     const box = U.$id('bkList');
     if (!box) return;
     const list = filtered();
-    const cEl = U.$id('bkCount'); if (cEl) cEl.innerHTML = countHtml(list.length);   // F-RB-11：计数跟列表同步
-    box.innerHTML = list.length ? list.map(x => row(x)).join('') : emptyBox();
-    const selected = U.$id('bkSelected');
-    const picked = M.basketCards(), ready = picked.filter(x => M.canGroup(x.card)).length;
-    if (selected) selected.textContent = '已选 ' + M.basketCount() + ' 题' + (ready !== picked.length ? ' · 可练 ' + ready + ' 题，待处理 ' + (picked.length - ready) + ' 题' : '');
-    const rev = U.$id('bkReviewBasket'); if (rev) rev.disabled = ready === 0;
+    const cEl = U.$id('bkCount'); if (cEl) cEl.innerHTML = countHtml(list.length);
+    const picked = M.basketCards(), selectedKeys = new Set(picked.map(x => x.key));
+    const visible = list.map(x => row(x, selectedKeys.has(x.key)));
+    box.innerHTML = list.length ? visible.join('') : emptyBox();
+    renderSelection(picked);
     const bulk = U.$id('bkAddBasket'); if (bulk) bulk.disabled = list.length === 0;
     const study = U.$id('bkReviewSel'); if (study) study.disabled = list.length === 0;
-    if (S.refreshNavSummary) S.refreshNavSummary(); else S.refreshSub();
     /* 键盘可达（F-RB-7）：行此前是裸 div（实测 202/202 不可 Tab），键盘用户只能看不能用。
        绑定走**事件委托**：逐行绑定是 202 行 × 2 = 404 个监听器，委托后只剩 1 组，
        行为等价（先判行内按钮，再判行本体）。
        性能口径（_probe\_perf-ab.cjs，202 卡、15 次采样、热身 6 次）：委托中位 6.6~7.1ms、
        逐行绑定中位 5.1~7.1ms —— **同一噪声带**，委托是结构上的省，不敢称提速。 */
     const byKey = new Map(list.map(x => [x.key, x]));
+    const byStar = new Map(list.map(x => [V.starKey(x), x]));
     box.onclick = e => {
       const t = e.target;
       const action = t.closest && t.closest('[data-a]');
@@ -307,12 +387,33 @@
       }
       const pb = t.closest && t.closest('[data-print]');
       if (pb) { const x = byKey.get(pb.dataset.print); if (x) CTB.views.paper.singlePreview(x); return; }
+      const star = t.closest && t.closest('[data-star]');
+      if (star) {
+        const x = byStar.get(star.dataset.star); if (!x) return;
+        let on;
+        try { on = V.toggleStar(x); } catch (err) { S.toast(err.message, 'bad', 9000); return; }
+        if (f.starOnly) {
+          renderList();
+          const next = box.querySelector('[data-star]') || document.querySelector('[data-k="starOnly"]');
+          if (next) next.focus({ preventScroll: true });
+        } else {
+          star.setAttribute('aria-pressed', String(on)); star.classList.toggle('on', on);
+          star.setAttribute('aria-label', starLabel(x, on)); star.title = on ? '取消重点' : '标为重点';
+          star.textContent = on ? '★' : '☆';
+        }
+        return;
+      }
       const bb = t.closest && t.closest('[data-basket]');
       if (bb) {
         const key = bb.dataset.key;
-        M.basketToggle(byKey.get(key)); renderList();
-        const next = Array.from(box.querySelectorAll('[data-basket]')).find(b => b.dataset.key === key);
-        if (next) next.focus({ preventScroll: true });
+        const wasSelected = bb.getAttribute('aria-pressed') === 'true';
+        M.basketToggle(byKey.get(key));
+        const current = M.basketCards(), chosen = current.some(x => x.key === key);
+        if (chosen === wasSelected) S.toast('选题没有保存，请检查本机存储后重试。', 'warn');
+        bb.setAttribute('aria-pressed', String(chosen)); bb.classList.toggle('ok', chosen);
+        bb.textContent = chosen ? '✓ 已选入' : '＋ 选入试卷';
+        bb.title = chosen ? '移出试卷' : '选好后到已选题预览、打印';
+        renderSelection(current); bb.focus({ preventScroll: true });
         return;
       }
       const r = t.closest && t.closest('.lrow');
@@ -354,6 +455,7 @@
     if (f.blind !== '全部') active.push('盲解 ' + (f.blind === 'ok' ? '已通过' : '未过/存疑'));
     if (f.kp) active.push('考点 ' + U.esc(f.kp));       // 2026-11-09：新筛选项必须同步空态清单（F-RB-3 空态不得说谎）
     if (f.hasImg) active.push('只有图');
+    if (f.starOnly) active.push('只看重点（在题目右侧点 ☆ 标记）');
     return '<div class="card"><div class="empty ready"><div class="e-ic">🔍</div><b>筛选把 ' + total + ' 题全挡掉了</b>' +
       '<div class="e-sub">这个范围<b>有</b> <b class="num">' + total + '</b> 张卡，是下面这 <b class="num">' + active.length + '</b> 个条件同时生效筛成了 0 条：' +
       active.join(' ＋ ') + '。试试清除搜索或重置筛选。</div>' +
@@ -366,10 +468,11 @@
     return M.blindCls(c).ok === true && (!a || fresh !== '有效' ||
       (!a.ok && /快录严谨复核|盲解门禁未通过|盲解指纹未通过/.test(a.why || '')));
   }
-  function row(x) {
-    const c = x.card, d = M.dueInfo(c), st = stateOf(c);
+  function starLabel(x, on) { return (on ? '取消重点 ' : '标为重点 ') + x.kid + ' ' + x.subject + ' ' + x.card.id; }
+  function row(x, inBasket) {
+    const c = x.card, d = M.dueInfo(c), st = stateOf(c, d);
     const bm = M.blindCls(c);
-    const inBasket = M.basketHas(x);
+    const star = V.isStarred(x);
     return '<div class="lrow" role="button" tabindex="0" data-k="' + U.esc(x.key) + '" title="点击/回车看详情">' +
       (c.img ? '<img class="thumb" loading="lazy" data-thumb="' + U.esc(H.asset(c.img)) + '" src="' + U.esc(H.asset(c.img)) + '" alt="">' : '<div class="thumb thumb-no">无图</div>') +
       '<div class="lr-main"><div class="lr-t"><b class="num">' + U.esc(c.id) + '</b>　' + U.esc(c.question) + '</div>' +
@@ -383,6 +486,7 @@
           ? '<span class="tag warn" title="答案仍是初判，独立双路复核通过后才能正式组卷">初判待复核</span>'
           : '<span class="tag bad" title="盲解未过：组卷会被工具拦">盲✗</span>') +
       (c.errorCount > 1 ? '<span class="tag bad num" title="重做再错次数">错×' + c.errorCount + '</span>' : '') +
+      '<button class="btn xs ghost star-toggle' + (star ? ' on' : '') + '" data-star="' + U.esc(V.starKey(x)) + '" aria-pressed="' + star + '" aria-label="' + U.esc(starLabel(x, star)) + '" title="' + (star ? '取消重点' : '标为重点') + '">' + (star ? '★' : '☆') + '</button>' +
       '<button class="btn xs ghost" data-print="' + U.esc(x.key) + '" title="打印版预览（这题印出来什么样）" aria-label="预览 ' + U.esc(c.id) + ' 的打印版">🖨</button>' +
       '<button class="btn xs' + (inBasket ? ' ok' : '') + '" data-basket="1" data-key="' + U.esc(x.key) + '" aria-pressed="' + inBasket + '" title="' + (inBasket ? '移出试卷' : '选好后到已选题预览、打印') + '">' + (inBasket ? '✓ 已选入' : '＋ 选入试卷') + '</button>' +
       '</div>';

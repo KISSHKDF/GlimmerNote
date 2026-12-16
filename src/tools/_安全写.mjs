@@ -65,23 +65,35 @@ function describe(v) {
 
 /** 写前备份：把旧文件复制到 `_备份-真源\<名>-<时间戳>.json`，同名只留最近 keep 份 */
 export function backupJson(file, { keep = DEFAULT_KEEP, dir } = {}) {
-  if (!fs.existsSync(file)) return null;
-  const st = fs.statSync(file);
+  // 只有新文件和空文件可以跳过备份。读取或复制失败时不能继续替换旧文件。
+  let st;
+  try { st = fs.statSync(file); }
+  catch (e) { if (e.code === 'ENOENT') return null; throw e; }
   if (!st.size) return null;                        // 空文件没有备份价值
   const bakDir = dir || path.join(path.dirname(file), BAKDIR_NAME);
-  fs.mkdirSync(bakDir, { recursive: true });
   const base = path.basename(file).replace(/\.json$/i, '');
   const d = new Date(), p = n => String(n).padStart(2, '0');
   /* 时间戳必须带毫秒：只到「秒」时，同一秒内的两次写会互相覆盖、静默丢掉中间那份备份
      （本模块自检 tests\safe-write.test.mjs 实测抓到）。仍撞名则加序号，绝不覆盖。 */
   const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}${String(d.getMilliseconds()).padStart(3, '0')}`;
-  let dst = path.join(bakDir, `${base}-${stamp}.json`);
-  for (let i = 1; fs.existsSync(dst) && i < 100; i++) dst = path.join(bakDir, `${base}-${stamp}-${i}.json`);
-  try { fs.copyFileSync(file, dst); } catch { return null; }
+  try { fs.mkdirSync(bakDir, { recursive: true }); }
+  catch (e) { throw new Error(`[安全写] 备份 ${path.basename(file)} 失败：${e.message}`); }
+  let dst;
+  for (let i = 0; ; i++) {
+    dst = path.join(bakDir, `${base}-${stamp}${i ? '-' + i : ''}.json`);
+    try { fs.copyFileSync(file, dst, fs.constants.COPYFILE_EXCL); break; }
+    catch (e) {
+      /* EEXIST 的目标属于已有文件（可能是并发写入或旧备份）；即使重试耗尽也只报错，
+         绝不 unlink 一个不能证明由本次复制创建的路径。其他复制错误也不猜测目标归属。 */
+      if (e.code === 'EEXIST' && i < 99) continue;
+      throw new Error(`[安全写] 备份 ${path.basename(file)} 失败：${e.message}`);
+    }
+  }
   // 轮转：同名只留最近 keep 份（防备份目录自己涨成灾）
   try {
-    const mine = fs.readdirSync(bakDir).filter(n => n.startsWith(base + '-') && n.endsWith('.json')).sort();
-    for (const n of mine.slice(0, Math.max(0, mine.length - keep))) { try { fs.unlinkSync(path.join(bakDir, n)); } catch { } }
+    // 同毫秒的 -1.json 会排在 .json 前面，当前这份必须单独保留。
+    const mine = fs.readdirSync(bakDir).filter(n => n !== path.basename(dst) && n.startsWith(base + '-') && n.endsWith('.json')).sort();
+    for (const n of mine.slice(0, Math.max(0, mine.length + 1 - keep))) { try { fs.unlinkSync(path.join(bakDir, n)); } catch { } }
   } catch { }
   return dst;
 }

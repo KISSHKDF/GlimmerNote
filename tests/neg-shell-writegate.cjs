@@ -126,7 +126,7 @@ function gateChecks(src) {
   C('④ 取闸的写操作不少于 8 个（防"删掉写操作"式假绿）', waits >= 8, 'Wait=' + waits);
 
   /* ⑤ 三个已知泄漏点必须都在、且都已修好（点名，防"改个别的"蒙混） */
-  for (const n of ['TaskConfirm', 'ReviewCandidate', 'ReviewAdopt']) {
+for (const n of ['TaskConfirm', 'ReviewCandidate', 'ReviewAdopt']) {
     const b = methodBody(src, n);
     const code = b ? stripComments(b.text) : '';
     C('⑤ ' + n + ' 取了闸也放了闸', !!b && /WriteGate\.Wait\(/.test(code) && /WriteGate\.Release\(\)/.test(code),
@@ -200,6 +200,22 @@ console.log('\n══ ④ 自证：改前的三个泄漏点**逐个**都能被�
     const red = after.filter(c => !c.ok).map(c => c.label.split(' ')[0]);
     A('④ 摘掉 ' + n + ' 的放闸后 ① 变红', red.indexOf('①') >= 0, '红=' + red.join(','));
   }
+}
+
+console.log('\n══ ⑤ 待办回执：写操作检查真实退出码，新增编号不截断 ══');
+{
+  const pendingResolve = /public string PendingResolve\(string payload\)([\s\S]*?)\n        \}\n\n        \/\//.exec(CS);
+  const pendingAdd = /public string PendingAdd\(string payload\)([\s\S]*?)\n        \}\n\n        \/\//.exec(CS);
+  A('PendingResolve 源码体可提取', !!pendingResolve);
+  A('PendingResolve 检查同步工具的真实非零退出码', !!pendingResolve && /RunNodeRaw\([\s\S]*?out syncCode, out syncErr/.test(pendingResolve[1]) && /if \(syncCode != 0\)/.test(pendingResolve[1]));
+  A('PendingResolve 检查待办状态刷新非零退出码', !!pendingResolve && /if \(refreshCode != 0\)/.test(pendingResolve[1]));
+  A('PendingAdd 检查同步写入非零退出码', !!pendingAdd && /out addCode, out addErr/.test(pendingAdd[1]) && /if \(addCode != 0\)/.test(pendingAdd[1]));
+  A('PendingAdd 检查状态刷新非零退出码', !!pendingAdd && /if \(refreshCode != 0\)/.test(pendingAdd[1]));
+  A('PendingAdd 从工具「已加」行提取完整编号组且拒绝无回执假成功', !!pendingAdd && /T\[0-9\]\{3,\}/.test(pendingAdd[1]) && /已加/.test(pendingAdd[1]) && /m\.Groups\[1\]\.Value/.test(pendingAdd[1]) && /if \(!m\.Success\) throw/.test(pendingAdd[1]));
+  const idPattern = /^\s*已加\s+(T[0-9]{3,})\b/m;
+  A('四位新编号 T1000 不被截成三位', idPattern.exec('已加 T1000：合成回执')?.[1] === 'T1000');
+  A('原三位新编号仍完整解析', idPattern.exec('已加 T999：合成回执')?.[1] === 'T999');
+  A('通用 RunNode 仍保留退出码 0/1 门禁语义', /if \(code != 0 && code != 1\)/.test(CS));
 }
 
 console.log('\nRESULT=' + (fails ? 'FAIL(' + fails + ')' : 'PASS') + ' 断言=' + asserts);

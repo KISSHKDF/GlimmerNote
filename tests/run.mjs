@@ -16,7 +16,7 @@
  *
  * 退出码 0=全绿；非 0=有 FAIL（发版检查单第 2 步必须 full 全绿）。
  */
-import { spawnSync, spawn } from 'child_process';
+import { spawnSync } from 'child_process';
 import fs from 'fs';
 import crypto from 'crypto';
 import os from 'os';
@@ -461,6 +461,9 @@ if (mode === 'fixture') {
     ['neg-workspace-actions.cjs', '题库异步读取与跨学生关联、纸卷刷新、批量回录表单恢复'],
     ['neg-selection-flow.cjs', '选题即时反馈、搜索离页、原复习保护和纸卷并发保存'],
     ['neg-interface-polish.cjs', '导航、输入焦点与搜索面板的可访问性和主题契约'],
+    ['neg-bank-stars-and-filter-cache.cjs', '重点、选题、筛选缓存与统计口径（合成 DOM）'],
+    ['neg-launch-dev-process.cjs', '开发壳清理和调试端口归属（模拟进程）'],
+    ['neg-pending-box-pixels.cjs', '新增/定位待办拒绝归一化小数并保留有效像素框（临时合成库）'],
     ['neg-model-resilience.cjs', '复习草稿完整校验，坏快照保留且不半恢复'],
     ['neg-review-lifecycle.cjs', '撤卷保留新题首次复习日，多索引归档与撤归档'],
     ['neg-elo-replay.cjs', '估计起点兼容、重复评分幂等、更正撤批重放与事务恢复'],
@@ -683,25 +686,32 @@ if (mode === 'fixture') {
   process.exit(0);
 }
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-async function waitPort(ms) {
-  const t1 = Date.now();
-  while (Date.now() - t1 < ms) {
-    try { const r = await fetch('http://127.0.0.1:9223/json/list'); if (r.ok) return true; } catch { }
-    await sleep(700);
+const shell = require('./_开发壳登记.cjs');
+shell.beginDevRun(E.LIB);
+/* exit 监听在 _测试环境.cjs 的夹具清理之前执行：无论早退/抛错，都先关闭本轮登记壳，
+   防止随后删掉开发壳仍在使用的合成库。仅认领登记且身份一致的测试壳，绝不按名清理。 */
+process.prependListener('exit', () => {
+  try {
+    const cleanup = shell.claimExclusiveShell();
+    if (cleanup.blocked) {
+      console.error('✖ 退出兜底未能安全关闭开发壳：' + cleanup.note);
+      process.exitCode = 1;
+    }
+  } catch (e) {
+    console.error('✖ 开发壳退出兜底异常：' + String((e && e.message) || e));
+    process.exitCode = 1;
   }
-  return false;
-}
-
+});
+const priorShell = shell.claimExclusiveShell();
+if (priorShell.blocked) throw new Error('上一次开发壳无法安全认领：' + priorShell.note);
+shell.assertShellFree();
 let worst = 0;
 /* full 的版本资源与源码用例也依赖最新 exe，不能等单元跑完才重编。 */
 if (mode === 'full') {
-  const exclusive = require('./_开发壳登记.cjs').claimExclusiveShell();
-  console.log('\n全量前置：' + exclusive.note);
   const build = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
     path.join(ROOT, 'src', 'shell', 'build.ps1')], { cwd: ROOT, encoding: 'utf8', timeout: 120000 });
   process.stdout.write(String(build.stdout || '') + String(build.stderr || ''));
-  if (build.status !== 0) { console.log('✖ 全量前置重编失败，不使用旧 exe 继续测试'); process.exit(1); }
+  if (build.error || build.status !== 0) throw new Error('全量前置重编失败，不使用旧 exe 继续测试（status=' + build.status + '）');
 }
 /* ════════ 目录级判据的**阴性自证**（2026-11-03 新增）════════
  * 为什么要（本仓老坑：判据自身零用例守 ⇒ 它宽到什么程度都没人知道）：
@@ -931,11 +941,14 @@ const unitTests = [
   ['neg-workspace-actions.cjs'],
   ['neg-selection-flow.cjs'],
   ['neg-interface-polish.cjs'],
+  ['neg-bank-stars-and-filter-cache.cjs'],
+  ['neg-launch-dev-process.cjs'],
   ['neg-model-resilience.cjs'],
   ['neg-review-lifecycle.cjs'],
   ['neg-elo-replay.cjs'],
   ['neg-atomic-flush.cjs'],
   ['neg-student-workflows.cjs'],
+  ['neg-pending-box-pixels.cjs'],
   ['neg-transaction-recovery-block.cjs'],
   ['neg-ingest-write-integrity.cjs'],
   ['neg-ingest-quick.cjs'],
@@ -1698,6 +1711,11 @@ const unitTests = [
 const unitFailures = [];
 for (const [name, args = []] of unitTests) {
   {
+    if (name === 'smoke-shell.mjs' || name === 'neg-v2-ingest-task-e2e.cjs') {
+      const between = shell.claimExclusiveShell();
+      if (between.blocked) throw new Error(name + ' 前无法安全关闭上一壳：' + between.note);
+      shell.assertShellFree();
+    }
     const rc = run(name, args);
     worst = Math.max(worst, rc);
     if (rc !== 0) unitFailures.push(name);
@@ -1772,33 +1790,23 @@ if (path.dirname(E.LIB) === path.resolve(os.tmpdir()) && path.basename(E.LIB).st
   const desktop = require('./_合成库.cjs').prepareDesktopLibrary(E.LIB);
   console.log('\n桌面合成前置：' + JSON.stringify(desktop));
 }
-if (mode === 'full') {
-  // launch-dev 是 fire-and-forget（spawn 新壳后自身退出），跑完等端口；它没有断言 ⇒ 用 runRaw
-  const l = runRaw('launch-dev.cjs');
-  worst = Math.max(worst, l);
-  if (l !== 0) { console.log('launch 失败，中止'); process.exit(1); }
-  if (!await waitPort(60000)) { console.log('✖ 9223 调试口 60s 未就绪'); process.exit(1); }
-  await sleep(2500);   // 等 boot 完成
-} else {
-  /* ★ 2026-10-12：quick 也能独立跑。
-     原先 quick 要求"用户自己先起一个带调试口的壳"，否则直接 exit 2 让人一头雾水
-     （实测最常见的原因是 full 收尾重启了一个**不带调试口**的干净壳 —— 程序好好的，
-      但界面回归连不上 9223）。现在：端口不通就自动拉起开发壳，省掉手工步骤。 */
-  if (!await waitPort(1500)) {
-    console.log('\n═══ 未检测到开发壳，自动拉起（node tests\\launch-dev.cjs）═══');
-    const l = runRaw('launch-dev.cjs');   /* 环境准备，不比断言数 —— 见 runRaw 的注释 */
-    worst = Math.max(worst, l);
-    if (l !== 0) { console.log('launch 失败，中止'); process.exit(1); }
-    if (!await waitPort(60000)) { console.log('✖ 9223 调试口 60s 未就绪'); process.exit(1); }
-    await sleep(2500);
-  }
+/* 只连接本轮合成库的桌面壳。启动失败、进程被替换或端口归属不明立即终止。 */
+function runDesktop(name) {
+  shell.assertOwnedDevPort(E.LIB);
+  return run(name);
 }
-worst = Math.max(worst, run('e2e-ui.mjs'));
+try {
+  const beforeDesktop = shell.claimExclusiveShell();
+  if (beforeDesktop.blocked) throw new Error('桌面回归前无法安全认领旧壳：' + beforeDesktop.note);
+  shell.assertShellFree();
+  if (runRaw('launch-dev.cjs') !== 0) throw new Error('开发壳启动失败');
+  shell.assertOwnedDevPort(E.LIB);
+  worst = Math.max(worst, runDesktop('e2e-ui.mjs'));
 /* ★ 2026-11-29（用户报障「是需要我作为用户来裁决吗？可是我连选择或者填入意见的地方都没有啊」）：
    界面上**红字异议（派生条目）必须有裁决入口** —— 两个方向按钮 + 依据输入框。
    ⚠ 放在**壳起来之后**这一段（同 e2e-ui）：它要 CDP 连真壳。
    ⚠ 用例**只读**：不点写盘按钮（裁决会写用户库），只断言控件存在与属性正确。 */
-worst = Math.max(worst, run('e2e-pending-conflict-ruling.mjs'));
+worst = Math.max(worst, runDesktop('e2e-pending-conflict-ruling.mjs'));
 /* ★ 2026-11-27（用户报障「点击『关闭』时，反应特别慢」）：
    实测根因不是"关闭慢"，而是**那一下点击根本没送到页面** ——
    壳的浏览器式打印预览（edge://print）是盖在主窗口内容区里的**整屏原生层**
@@ -1810,7 +1818,7 @@ worst = Math.max(worst, run('e2e-pending-conflict-ruling.mjs'));
      ④ **阴性自证**：把 pointer-events 改回 auto ⇒ ① 必须变红。
    ⚠ 放在**壳起来之后**这一段（而不是用例清单里）：清单跑的时候壳还没起
      ⇒ 用例自己起壳会 taskkill 掉跑门禁的那个 ⇒ 收尾的 e2e-ui 假红。 */
-worst = Math.max(worst, run('neg-print-preview-close-latency.cjs'));
+worst = Math.max(worst, runDesktop('neg-print-preview-close-latency.cjs'));
 if (mode === 'full') {
   /* ⚠ 2026-10-11 新增：**页面内 CTA 按钮**的路由回归。
      起因（用户实测）：「今日总览」点「🔁 进入复习流」→「视图渲染出错 Cannot read properties of undefined (reading '1')」——
@@ -1818,15 +1826,15 @@ if (mode === 'full') {
      ⇒ 用户一用就崩。本项逐个点击六个视图里的所有 `[data-a]|[data-go]|[data-anchor]|[data-pend]` 按钮并断言不报错。
      同时它已抓出第二个真 bug：`shell.js` 里 `U.$id('sideFoot').innerHTML=` 未判空，抛在 render 尾部会连带
      renderHealth/statusbar/顶栏副标题全不执行。 */
-  worst = Math.max(worst, run('verify-v2-route-cta.cjs'));
-  worst = Math.max(worst, run('verify-shell-visual.cjs'));
+  worst = Math.max(worst, runDesktop('verify-v2-route-cta.cjs'));
+  worst = Math.max(worst, runDesktop('verify-shell-visual.cjs'));
   /* ⚠ 2026-10-11 新增：**交互元素穷举扫描**（508 个元素 / 468 次点击 / 22 个范围）。
      起因：route-cta 只覆盖 4 类路由按钮（17 个），而用户会点的其它按钮（筛选 chip、排序、抽屉、灯箱、
      命令面板、主题、学生分段、组卷生成/打印…）从未被点过 —— "没被点过的按钮"就是"没被走过的崩溃路径"
      （上一个真 bug 正是这么漏掉的）。它已抓到 2 处真缺陷：`paper.js` 台账异步写 DOM 的竞态（unhandled
      rejection，界面看着正常、S.render 的 try/catch 接不住）、`chart.js` 单学科标签被压成 width=0
      （不抛错不 console，只能量几何）。本脚本自打桩写通道、跑前跑后校验真源 SHA 不变、localStorage 前后隔离。 */
-  worst = Math.max(worst, run('verify-v2-interactive-sweep.cjs'));
+  worst = Math.max(worst, runDesktop('verify-v2-interactive-sweep.cjs'));
   /* ★ 2026-10-31 E01：写路径闭环用例的**库准入**在这里先声明一次。
      为什么还要在这一层再说一遍（用例自己也会判）：
        ① 让"这次 full 到底有没有验写路径"在**汇总输出**里就看得见 —— 不能只在某个子进程的
@@ -1838,7 +1846,7 @@ if (mode === 'full') {
     console.log('\n[SKIP] e2e-writepath.cjs —— ' + wpGate.reason);
     console.log('       本轮 full **没有**验证写路径闭环（这不是通过，是没跑）。');
   }
-  worst = Math.max(worst, run('e2e-writepath.cjs'));
+  worst = Math.max(worst, runDesktop('e2e-writepath.cjs'));
   /* ★ 2026-11-29：**红字异议的裁决入口**在真实界面上的实机验证。
      为什么单独一个用例（而不是并进 e2e-ui）：真库当前 0 条未裁决红字异议
      （2026-11-29 清理了 10 条假阳性）⇒ e2e-ui 那侧只能 SKIP。
@@ -1846,19 +1854,18 @@ if (mode === 'full') {
      ⇒ 它被异议桥自动推进成派生待办 ⇒ 再起一个带调试口的壳，断言界面上确有裁决控件。
      ⚠ 它**自己起壳**（用副本库当库根）⇒ 只能放在收尾重启**之前**；
        且只写副本库，真库零写入断言不受影响。 */
-  worst = Math.max(worst, run('verify-pending-conflict-ruling-live.cjs'));
-  // 收尾：干净重启（无调试口），把桌面留给用户
-  console.log('\n═══ 收尾：干净重启 ═══');
-  spawnSync('taskkill', ['/F', '/IM', '拾光小册.exe'], { encoding: 'utf8' });
-  await sleep(1500);
-  const p = spawn(path.join(ROOT, 'src', 'app', '拾光小册.exe'), [], { detached: true, stdio: 'ignore' });
-  p.unref();
-  // 无调试口也占单实例互斥体；下一轮独占冒烟必须能按登记认领这个测试实例。
-  require('./_开发壳登记.cjs').rememberDevShell(p.pid, E.LIB);
-  await sleep(2500);
+  worst = Math.max(worst, runDesktop('verify-pending-conflict-ruling-live.cjs'));
+}
+} finally {
+  const cleanup = shell.claimExclusiveShell();
+  console.log('本轮桌面壳清理：' + cleanup.note);
+  if (cleanup.blocked) {
+    console.error('✖ 桌面壳未能安全关闭，本轮拒绝报绿');
+    worst = Math.max(worst, 1);
+  }
 }
 /* 真库零写入断言结账：放在最终汇总**之前**，好让违反并进退出码（早退路径由 exit 钩子兜底） */
 worst = Math.max(worst, checkLibZeroWrite() ? 1 : 0);
 console.log('\n──────────────────────────────');
 console.log(worst === 0 ? `✔ 门禁全绿（${mode}，用时 ${((Date.now() - t0) / 1000).toFixed(0)}s）` : `✖ 门禁未过（exit ${worst}）`);
-process.exit(worst === 0 ? 0 : 1);
+process.exitCode = worst === 0 ? 0 : 1;

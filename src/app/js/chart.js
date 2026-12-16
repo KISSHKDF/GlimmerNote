@@ -37,7 +37,14 @@
     opts = opts || {};
     const size = opts.size || 150, sw = opts.width || 22, r = (size - sw) / 2, cx = size / 2, c = 2 * Math.PI * r;
     const total = items.reduce((a, x) => a + x.value, 0);
-    if (!total) return '<svg width="' + size + '" height="' + size + '"></svg>';
+    /* 全零不是“什么都不画”：旧分支返回无标签空 SVG，违反本文件头的读屏契约，
+       统计页也像图表坏了一样空白。留一个淡色占位环并明确解释当前没有可分布数据。 */
+    if (!total) {
+      const emptyText = opts.emptyText || '暂无';
+      return svgHead(size, size, (opts.label || '占比') + '：暂无数据', ' viewBox="0 0 ' + size + ' ' + size + '"') +
+        '<circle cx="' + cx + '" cy="' + cx + '" r="' + r + '" fill="none" stroke="var(--surface3)" stroke-width="' + sw + '"/>' +
+        '<text x="50%" y="50%" text-anchor="middle" dominant-baseline="central" font-size="' + Math.max(12, size / 9) + '" fill="var(--text3)">' + esc(emptyText) + '</text></svg>';
+    }
     let acc = 0, segs = '';
     for (const it of items) {
       if (!it.value) continue;
@@ -60,11 +67,13 @@
     opts = opts || {};
     const W = opts.width || 460, H = opts.height || 150, padL = 8, padB = 20, padT = 8;
     const maxV = Math.max(1, ...labels.map((_, i) => series.reduce((a, s) => a + (s.values[i] || 0), 0)));
+    const emptyText = opts.emptyText || '暂无数据';
+    const hasData = labels.some((_, i) => series.some(s => Number(s.values[i]) > 0));
     const bw = (W - padL * 2) / Math.max(1, labels.length);
     const barW = Math.min(bw * 0.56, 56);          // 单学科时不被拉成巨条
     /* aria-label 汇总"每个标签的合计"，柱高不再是唯一信息通道。 */
-    const barLabel = (opts.label || '柱状图') + '：' + labels
-      .map((lb, i) => lb + ' ' + series.reduce((a, s) => a + (s.values[i] || 0), 0)).join('，') +
+    const barLabel = (opts.label || '柱状图') + '：' + (hasData ? labels
+      .map((lb, i) => lb + ' ' + series.reduce((a, s) => a + (s.values[i] || 0), 0)).join('，') : emptyText) +
       '（系列：' + series.map(s => s.name).join('/') + '）';
     let g = svgHead(W, H, barLabel, ' viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" style="display:block"');
     labels.forEach((lb, i) => {
@@ -78,6 +87,7 @@
         acc += h;
       });
     });
+    if (!hasData) g += '<text x="50%" y="' + Math.round((H - padB + padT) / 2) + '" text-anchor="middle" dominant-baseline="central" font-size="12" fill="var(--text3)">' + esc(emptyText) + '</text>';
     /* ⚠ 2026-10-11 修（交互穷举扫描抓到的真缺陷，**三条判据都抓不到**：不抛错、不 console，只能靠量几何）：
        标签行原先用 `justify-content:space-between` + `padding:4px ${bw/2}px 0`，
        而 `bw` 是按 **viewBox 宽度 W=460** 算的、不是按**实际渲染宽度**（统计页单学科时卡片内实测 377px）⇒

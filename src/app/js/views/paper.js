@@ -149,7 +149,13 @@
         return S.toast('已选 ' + basket.length + ' 题暂不能组卷' + (why ? '（' + why + '）' : '') +
           '，见上方黄条 · ' + ids.slice(0, 6).join('、') + (ids.length > 6 ? '…' : ''), 'warn', 9000);
       }
+      /* 提交时按「学生|学科」拆成多个台账批次；纸面也必须按同一组顺序
+         排列，否则篮子里交错选择（数学、物理、数学）会在历史复原时变成
+         数学、数学、物理，回录题号就会指向另一道题。勾选打乱只改变组内
+         顺序，未勾选也保持稳定分段——当前台账契约没有保存跨批交错元数据，
+         不能把不可复原的交错顺序印出去。 */
       if (U.$id('ppInter').checked) shuffleWithin(refs);
+      else groupWithin(refs);
       sheet = { title: U.$id('ppTitle').value.trim() || defTitle, refs, form: U.$id('ppForm').value, ans: U.$id('ppAns').checked };
       mode = 'preview'; S.render();
     }
@@ -265,13 +271,20 @@
   }
   function shuffleWithin(refs) {
     const g = {};
-    for (const x of refs) (g[x.subject] = g[x.subject] || []).push(x);
+    for (const x of refs) (g[x.kid + '|' + x.subject] = g[x.kid + '|' + x.subject] || []).push(x);
     const out = [];
     for (const k in g) {
       const arr = g[k];
       for (let i = arr.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1));[arr[i], arr[j]] = [arr[j], arr[i]]; }
       out.push(...arr);
     }
+    refs.length = 0; refs.push(...out);
+  }
+  function groupWithin(refs) {
+    const g = {};
+    for (const x of refs) (g[x.kid + '|' + x.subject] = g[x.kid + '|' + x.subject] || []).push(x);
+    const out = [];
+    for (const k in g) out.push(...g[k]);
     refs.length = 0; refs.push(...out);
   }
   function line(x, i) {
@@ -434,7 +447,11 @@
     /* ★ 2026-11-21（合并录入）：同一次打印拆出的多个学科批次共用一个组号（G+毫秒，唯一即可）。
        台账页凭它把几行合成一个「录入对错」（题号按打印的整张纸连排）；单一批次不发组号。
        组号只串"同一次打印"；跨学生时各组只与同学生的批次合并（题库/判分按学生隔离）。 */
-    const printGroup = keys.length > 1 ? 'G' + Date.now().toString(36) : '';
+    /* 同一次打印拆成多批时，第一次提交会写入一个组号。若其中一批失败，
+       下一次点击保存仍须沿用这个组号；否则历史页会把同一张纸拆成两张卷，
+       题号复原也会再次丢失跨学科边界。单批次继续不发组号。 */
+    const printGroup = sheet.printGroup || (keys.length > 1 ? 'G' + Date.now().toString(36) : '');
+    if (printGroup) sheet.printGroup = printGroup;
     for (let attempt = 0; attempt < 5; attempt++) {
       let curKey = null;                 // F-30：只对「本次失败的那个批次」剔除，不牵连别的组
       try {
@@ -453,18 +470,33 @@
           /* ⚠ 2026-10-25（英语卷入账实测）：node 未捕获异常的 stderr 是「源码框+堆栈」，
              全文远超 400 字且「Error: …」那行在**头部**——旧的 slice(-400) 恰好把原因行切掉，
              界面 toast 只剩一段无头裸堆栈，用户连报错原因都看不见。
-             改为优先摘「Error:/TypeError:/✖ …」整行（截 300 字），摘不到才退回尾部截取；
-             下面 catch 里的编号提取（可剔除重试）也靠这行才能捞到被拦的题号。 */
+             2026-12-16：防重复拦截把题号写在第二行；摘要必须从完整原文补回这些编号，
+             否则 catch 里的「仍要新建练习」确认分支拿不到 ids、永远进不去。 */
           if (!r || r.code !== 0) {
             const raw = String((r && (r.err || r.out)) || '组卷失败');
-            const hit = raw.split(/\r?\n/).map(l => l.trim())
-              .find(l => /^(Error:|TypeError:|SyntaxError:|RangeError:|ReferenceError:|✖)/.test(l));
-            throw new Error(hit ? hit.slice(0, 300) : raw.slice(-400));
+            throw new Error(U.toolErrSummary(raw, new Set(sheet.refs.map(x => x.card.id))));
           }
-          const pm = String(r.out || '').match(/P\d{8}-\d{2}/);
-          sheet.committed[k] = pm ? pm[0] : '?';
+          /* 两位后缀只是显示宽度，不是批次号上限；第 100 张卷必须保留完整
+             的 -100。回执解析失败时直接失败并保留当前 sheet，不能写入 '?'：
+             '?' 是 truthy，会把未确认的批次伪装成已入账并阻止后续重试。 */
+          const receiptText = String(r.out || '');
+          const receiptIds = [...receiptText.matchAll(/(?:^|\n)\s*已入账\s+(P\d{8}-\d+)\b/g)].map(m => m[1]);
+          const anyIds = [...new Set([...receiptText.matchAll(/\bP\d{8}-\d+\b/g)].map(m => m[0]))];
+          /* 生产工具回执以「已入账 P...」为结构化锚点；合成/旧宿主若只回一个
+             批次号仍兼容，但多号回执一律拒绝猜第一条，防止把历史号写到本组。 */
+          const paperId = receiptIds.length === 1 ? receiptIds[0] : (receiptIds.length === 0 && anyIds.length === 1 ? anyIds[0] : null);
+          if (!paperId) throw new Error('组卷成功但未解析到唯一完整批次回执：' + receiptText.slice(-300));
+          const duplicate = Object.entries(sheet.committed).find(([other, id]) => other !== k && id === paperId);
+          if (duplicate) throw new Error('组卷回执批次号重复：' + paperId + ' 已属于 ' + duplicate[0] + '，拒绝覆盖既有批次');
+          sheet.committed[k] = paperId;
           /* 这一组真正入账了：把它涉及的题记进累积集合（后面清篮只按这个集合） */
           for (const x of groups[k]) committedKeys.add(x.kid + '|' + x.card.id);
+          /* 分批提交时，前一组已经真实入账就应立即从选题篮摘掉。
+             如果后一组随后失败或用户取消，已成功组不能继续留在篮子里造成
+             下一次重印；失败组仍留在篮子，供用户修复后重试。最终收尾仍会
+             再按 committedKeys 过滤一次，兼容跨学生/旧篮子实现。 */
+          const committedLeft = M.basket(basketScope).filter(k => !committedKeys.has(k));
+          if (committedLeft.length !== M.basket(basketScope).length) M.basketSet(committedLeft, basketScope);
           /* ★ 2026-10-31（external 复核发现）：**成功的组必须立刻从待提交表里摘掉**。
              否则后续某组被门禁拦下、`continue` 重进循环时，前面的组会被**重复组卷**
              （实测序列 T·数学 → T·物理(被拦) → T·数学 → T·物理），第二次数学会被
@@ -1058,8 +1090,12 @@
     const isGroup = Array.isArray(paperId);
     const batches = isGroup ? b : [b];
     const items = isGroup ? batches.flatMap(x => (x && x.items) || []) : ((b && b.items) || []);
+    /* saved = 本次回录弹窗里已经成功写入的判定（分批提交部分成功时也要记住）。
+       没有它，后续「剩余全判对」会只看到开场时的旧 results，把已入账的错题重选成「对」。 */
+    const saved = Object.assign({}, (draft && draft.saved) || {});
     const results = {};
     for (const x of batches) Object.assign(results, (x && x.results) || {});
+    Object.assign(results, saved);
     const kid = (batches[0] && batches[0].student) || '';
     const lookup = id => M.cards.find(x => x.card.id === id && x.kid === kid);
     const doneN = items.filter(id => results[id]).length;
@@ -1158,7 +1194,7 @@
           confirming = false;
           if (gradeGeneration !== generation || (S.currentRoute && S.currentRoute() !== originRoute) || (version !== null && S.drawerVersion() !== version + 1)) return;
           if (ok) rest.forEach(r => { resume.picked[r.querySelector('.seg[data-res]').dataset.res] = '对'; });
-          gradeDialog(paperId, b, resume);
+          gradeDialog(paperId, b, Object.assign({}, resume, { saved: Object.assign({}, saved) }));
           if (ok) S.toast('已把 ' + rest.length + ' 题判为「对」——记得核对一遍再提交', 'warn', 6000);
         };
         U.$id('lgClear').onclick = () => {
@@ -1190,7 +1226,11 @@
             for (const j of jobs) {
               const r = await H.mark('批改', { paper: j.paper, results: j.pairs.join(','), date: U.today(), note: note });
               if (!r || r.code !== 0) throw new Error(j.paper + '：' + ((r && (r.err || r.out)) || '').slice(-300));
-              j.pairs.forEach(p => { const id = p.split('=')[0]; delete picked[id]; });
+              j.pairs.forEach(p => {
+                const eq = p.indexOf('='), id = p.slice(0, eq), value = p.slice(eq + 1);
+                results[id] = value; saved[id] = value;
+                delete picked[id];
+              });
               upd();
               outs.push((r.out || '').replace(/\s+/g, ' ').trim().slice(0, 60));
             }

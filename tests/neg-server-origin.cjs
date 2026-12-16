@@ -95,10 +95,13 @@ const JSONH = { 'Content-Type': 'application/json' };
       const r = H(await req(PORT, '/api/pending', {
         method: 'POST',
         headers: Object.assign({ Origin: allowed }, JSONH),
-        body: JSON.stringify({ tool: 'ctb-homepage-pending', resolves: [{ id: 'T99999', action: '答', answer: 'E2E 探针：不存在的 id，应被工具忽略、不写真源' }] }),
+        body: JSON.stringify({ tool: 'ctb-homepage-pending', resolves: [{ id: 'T99999', action: '答', answer: 'E2E 探针：不存在的 id，应返回 missing 回执且不写真源' }] }),
         timeoutMs: 60000,
       }));
-      A('不存在的 id → 200 且 results 为空（工具护栏忽略，未落库）', r.status === 200 && Array.isArray((r.json || {}).results) && r.json.results.length === 0,
+      const results = (r.json || {}).results;
+      A('不存在的 id → 200 且逐条回执 status=missing（客户端可保留未落库草稿）',
+        r.status === 200 && Array.isArray(results) && results.length === 1 && results[0].id === 'T99999' &&
+        results[0].status === 'missing' && /T99999/.test(results[0].line || ''),
         'status=' + r.status + ' results=' + JSON.stringify((r.json || {}).results));
       A('_待确认.json 内容哈希未变（真源一字未动）', sha16(PENDING) === before, before + ' → ' + sha16(PENDING));
       A('POST 响应带新状态包（页面原地刷新用的那条语义没变）', !!(r.json && r.json.state && r.json.state.pending), 'hasState=' + !!(r.json && r.json.state));
@@ -138,7 +141,8 @@ const JSONH = { 'Content-Type': 'application/json' };
       '（当时记为**残余风险**）；POST + null + 非 json → 415；ACAO 只回显白名单/null。');
     console.log('  本轮（2026-10-30 S02，本实例实测）：Origin: evil / null → 一律 403 且不发任何 ACAO；' +
       'POST + null（任何 Content-Type）→ 403；server 模式真实客户端（同源 http 页面）形状不变、真源零改动；' +
-      'ACAO 只回显白名单来源。file:// 直开页面不再连服务端（改走桌面壳 postMessage），详见 _服务端.mjs 的 S02 段注释。');
+      'ACAO 只回显白名单来源。file:// 直开页面不再连服务端（改走桌面壳 postMessage），详见 _服务端.mjs 的 S02 段注释。' +
+      '同步契约：missing 项返回逐条 status=missing，防止客户端误清未落库草稿。');
     code = end('BUG-17 Origin: null 加固');
   } finally { await srv.stop(); }
   process.exit(code);

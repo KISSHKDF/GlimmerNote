@@ -522,7 +522,7 @@
        ★ 2026-11-14（异议桥）：派生条目也不进 —— 灯箱的办结按钮写 T 台账，对派生条目必失败。 */
     return scopeItems(viewList).filter(p => !p.derived && p.evidence && p.evidenceOk !== false && (!p.status || p.status === '未确认'));
   }
-  function gItem(p) {
+  function gItem(p, readOnly) {
     /* 2026-10-15 用户指正：待办灯箱此前 orig=证据图自身 ⇒ 「⇄/🗂」开到的还是裁图，永远到不了整页。
        现在按 student|cardId 反查题卡，接原图溯源（M.origOf，与卡片/复习流同一实现）。
        2026-10-16 补第二级回落（T097~T105 实测）：**无卡待办**（cardId 空，"先补录题干再建卡"那类）
@@ -579,10 +579,12 @@
       box: (p.box && p.box.length === 4) ? p.box : null,
       /* 只在这两个有值时才给数：没有 = 0 ⇒ shell 侧 `w > 0 && h > 0` 判据自然回落像素框。 */
       boxNorm: bNorm, imgW: bNormOk ? bwN : 0, imgH: bNormOk ? bhN : 0,
-      foot: '<textarea id="lbAns" rows="2" placeholder="结论/答案（办结必填，作废必写理由）：放大后看到了什么 / 孩子口述了什么 / 老师怎么答…"></textarea>' +
-        '<button class="btn ok" data-lbsolve>✓ 确认办结</button><button class="btn danger" data-lbvoid>🗑 作废</button>' +
-        '<span class="small">Esc 关闭 ｜ ←→ 换条 ｜ 办结后自动跳下一条</span>',
-      onMount: el => {
+      foot: readOnly
+        ? '<span class="small muted">只读查看：此条不在未办结画廊中；本次查看不会办结其它待办。</span>'
+        : '<textarea id="lbAns" rows="2" placeholder="结论/答案（办结必填，作废必写理由）：放大后看到了什么 / 孩子口述了什么 / 老师怎么答…"></textarea>' +
+          '<button class="btn ok" data-lbsolve>✓ 确认办结</button><button class="btn danger" data-lbvoid>🗑 作废</button>' +
+          '<span class="small">Esc 关闭 ｜ ←→ 换条 ｜ 办结后自动跳下一条</span>',
+      onMount: readOnly ? null : el => {
         const ta = el.querySelector('#lbAns');
         el.querySelector('[data-lbsolve]').onclick = () => resolve(p.id, '答', ta.value, true);
         el.querySelector('[data-lbvoid]').onclick = () => resolve(p.id, '作废', ta.value, true);
@@ -592,9 +594,21 @@
   }
   function openLbAt(id, forcedIdx) {
     const g = buildGallery();
+    if (forcedIdx == null && id) {
+      const idx = g.findIndex(p => p.id === id);
+      /* Array.map 会把 (item, index, array) 全部实参传给回调；gItem 的第二参是 readOnly，
+         不能直接把它当 map 回调，否则第 2 条起 index 都是 truthy，变成只读灯箱。 */
+      if (idx >= 0) { S.lightbox(g.map(p => gItem(p, false)), idx); return; }
+      /* 已办结与派生异议不属于可办结画廊。点它们的图仍只读打开自身证据，不能把 -1
+         夹成第 0 项，否则用户对着异议/已办结图片操作时会办结另一条普通待办。 */
+      const target = viewList.find(p => p.id === id);
+      if (!target) return S.toast('这条待办已不在当前列表', 'warn');
+      S.lightbox([gItem(target, true)], 0);
+      return;
+    }
     if (!g.length) return S.toast('这个范围里没有带证据图的未办结待办', 'warn');
-    let idx = forcedIdx != null ? forcedIdx : Math.max(0, g.findIndex(p => p.id === id));
-    S.lightbox(g.map(gItem), idx);
+    const idx = forcedIdx != null ? forcedIdx : 0;
+    S.lightbox(g.map(p => gItem(p, false)), idx);
   }
 
   /* ---------- 红字异议：界面裁决（2026-11-29 新增）----------
@@ -778,13 +792,21 @@
   }
 
   /* ---------- 加待办 ---------- */
-  /* F-35：红框输入校验（台账口径 0~1 归一化，四个数、0≤x≤1、0≤y≤1、0<w≤1、0<h≤1） */
-  function boxNorm(s) {
-    const parts = String(s || '').split(/[,，\s]+/).filter(Boolean).map(Number);
-    if (parts.length !== 4 || parts.some(n => !Number.isFinite(n))) return '';
-    const [x, y, w, h] = parts;
-    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x > 1 || y > 1 || w > 1 || h > 1) return '';
-    return parts.join(',');
+  /* _待确认.mjs 加 --box 的唯一口径是证据图源图像素；工具 parseBox 对四个坐标取整，
+     再要求宽高为正。本页同步取整，并拒绝 0~1 小数落成零宽高的框；不能静默丢弃无效输入。 */
+  function boxPixels(s) {
+    const raw = String(s || '').trim();
+    if (!raw) return { ok: true, value: '' };
+    const parts = raw.split(/[,，\s]+/).filter(Boolean).map(Number);
+    if (parts.length !== 4 || parts.some(n => !Number.isFinite(n))) return { ok: false };
+    /* 旧版误导用户输入 0~1 归一化框。round 后 0.2,0.2,0.7,0.7 会伪装成
+       0,0,1,1（左上角 1×1 像素）并误通过；像素契约下将“全部在 0~1 且至少一个小数”的
+       形状明确视为误输。0/1 整数仍按像素解释，避免封死真实的极小像素框。 */
+    if (parts.every(n => n >= 0 && n <= 1) && parts.some(n => !Number.isInteger(n))) return { ok: false };
+    const px = parts.map(Math.round);
+    const [x, y, w, h] = px;
+    if (x < 0 || y < 0 || w <= 0 || h <= 0) return { ok: false };
+    return { ok: true, value: px.join(',') };
   }
   function addDialog() {
     const kids = M.students();
@@ -805,8 +827,8 @@
         /* F-35：C# AddFlag 支持 --box、_待确认.mjs:322 也读 opt.box，此前表单没有它 ⇒
            新建条目永远没有高亮框（灯箱里看不到红框）。现在补上并透传。 */
         '<div class="opt-item">题号 qRef <input type="text" id="paQref" style="flex:1" placeholder="第12(2)题（留空按卡号自动推导）">　来源 <input type="text" id="paSrc" style="flex:1" placeholder="哪张卷/哪次课"></div>' +
-        '<div class="opt-item">证据图红框 <input type="text" id="paBox" style="width:190px" placeholder="x,y,w,h（0~1 归一化，可留空）">　' +
-        '<span class="small muted">台账口径 0~1；留空则该条没有红框，灯箱只能裸看整页</span></div>' +
+        '<div class="opt-item">证据图红框 <input type="text" id="paBox" style="width:190px" placeholder="x,y,w,h（证据图像素，可留空）">　' +
+        '<span class="small muted">--box 用证据图像素坐标（左上角起）；整页 --origbox 才是 0~1 归一化。留空则没有红框。</span></div>' +
         '<div class="opt-item">证据图相对路径 <input type="text" id="paEv" style="flex:1" placeholder="九年级/原卷/xxx.jpg（强烈建议给）"></div>' +
         (H.mode !== 'shell' ? '<div class="pp-note">当前非桌面壳通道，加条目会失败（落库需 <b>拾光小册.exe</b>）。</div>' : '') +
         '</div>',
@@ -816,11 +838,17 @@
         U.$id('paOk').onclick = async () => {
           const q = U.$id('paQ').value.trim();
           if (!q) return S.toast('问题不能空', 'warn');
+          const boxResult = boxPixels(U.$id('paBox').value);
+          if (!boxResult.ok) {
+        S.toast('红框必须是 x,y,w,h 四个证据图像素坐标（x/y≥0、宽高取整后>0）；0~1 小数归一化框不能填在 --box（0/1整数仍按像素解释）。', 'warn', 7000);
+            U.$id('paBox').focus();
+            return;
+          }
           const fields = {
             student: U.$id('paKid').value, subject: U.$id('paSubj').value.trim(), card: U.$id('paCard').value.trim(),
             kind: U.$id('paKind').value, ask: U.$id('paAsk').value, q, detail: U.$id('paD').value.trim(),
             source: U.$id('paSrc').value.trim(), qref: U.$id('paQref').value.trim(),
-            evidence: U.$id('paEv').value.trim(), box: boxNorm(U.$id('paBox').value), date: U.today(),
+            evidence: U.$id('paEv').value.trim(), box: boxResult.value, date: U.today(),
           };
           try {
             const r = await H.pendingAdd(fields);

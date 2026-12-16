@@ -22,6 +22,11 @@ const A = (label, ok, detail) => {
 };
 
 (async function main() {
+  const shell = require('./_开发壳登记.cjs');
+  if (!process.env.GN_DEV_RUN) {
+    shell.beginDevRun(E.LIB);
+    process.prependListener('exit', () => shell.claimExclusiveShell());
+  }
   console.log('\n═══ §0 建副本库（不碰真库）═══');
   // 年级级和学科级索引都从统一发现入口取，目录名不能冒充student字段。
   const candidates = E.findIndexes().map(rel => ({ rel, doc: JSON.parse(fs.readFileSync(E.lib(rel), 'utf8')) }))
@@ -105,6 +110,8 @@ const A = (label, ok, detail) => {
       cwd: REPO, windowsHide: true, timeout: 180000,
     });
   A('launch-dev 启动', launch.status === 0, 'exit=' + launch.status + ' ' + String(launch.stderr || '').slice(-200));
+  if (launch.status !== 0) throw new Error('副本壳启动失败，已停止界面验证');
+  shell.assertOwnedDevPort(lib);
   const launchOut = String(launch.stdout || '');
   A('★ 壳的库根 = 我的副本（不是真库）', launchOut.indexOf(lib) >= 0, launchOut.split(/\r?\n/).filter(l => /库根|副本库|冻结/.test(l)).join(' | ').slice(0, 160));
 

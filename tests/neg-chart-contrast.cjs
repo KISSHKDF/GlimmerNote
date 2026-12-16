@@ -149,7 +149,9 @@ const CASES = [
   ['ring', () => C.ring(42, { size: 90, label: '掌握率' })],
   ['ring(0%)', () => C.ring(0, { size: 90, label: '到期占比' })],
   ['donut', () => C.donut([{ name: 'K 知识性', value: 3, color: 'var(--k)' }, { name: 'L 逻辑性', value: 1, color: 'var(--l)' }], { label: '错因分布' })],
+  ['donut(0)', () => C.donut([{ name: 'K 知识性', value: 0, color: 'var(--k)' }], { label: '错因分布', emptyText: '暂无错因层记录' })],
   ['bars', () => C.bars(['数学', '英语'], [{ name: 'K', values: [2, 1], color: 'var(--k)' }], { label: '学科分布' })],
+  ['bars(0)', () => C.bars(['数学'], [{ name: 'K', values: [0], color: 'var(--k)' }], { label: '学科分布', emptyText: '暂无错因层记录' })],
   ['line', () => C.line(['12-01', '12-02'], [{ name: '新增', values: [1, 2], color: 'var(--brand)' }], { label: '趋势' })],
   ['heatmap', () => C.heatmap({ '2026-12-01': 2 }, { weeks: 4, rangeLabel: '近 4 周', streak: 1 })],
 ];

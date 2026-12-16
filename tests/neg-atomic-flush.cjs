@@ -9,6 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { pathToFileURL } = require('url');
+const { spawnSync } = require('child_process');
 
 const SOURCE = path.join(__dirname, '..', 'src', 'tools', '_安全写.mjs');
 let total = 0, failed = 0;
@@ -123,6 +124,100 @@ function restoreLegacyInMemory(source) {
           ['抛出原始 I/O 信息', '旧目标字节未变', '未调用 rename'].every(name => rejected.includes(name)),
           rejected.join(' / '));
       }
+    }
+    /* A requested safety backup is a precondition; verify both the primitive
+       writer and the pending CLI retain old bytes and emit no false ✔ receipt. */
+    {
+      const dir = path.join(root, 'gn-backup-required');
+      fs.mkdirSync(dir);
+      const file = path.join(dir, 'db.json');
+      const old = Buffer.from('{"items":["OLD"]}\n');
+      fs.writeFileSync(file, old);
+      const originalCopy = fs.copyFileSync;
+      let error = null;
+      fs.copyFileSync = function (from, to, ...args) {
+        if (String(to).includes('_备份-真源')) throw Object.assign(new Error('EIO: injected backup failure'), { code: 'EIO' });
+        return originalCopy.call(this, from, to, ...args);
+      };
+      try { api.writeJsonAtomic(file, { items: ['NEW'] }, { backup: true }); }
+      catch (e) { error = e; }
+      finally { fs.copyFileSync = originalCopy; }
+      A('backup=true 备份失败会抛错', !!error && /备份/.test(error.message));
+      A('backup=true 备份失败不替换目标', fs.readFileSync(file).equals(old));
+      A('backup=true 备份失败不留临时文件', fs.readdirSync(dir).filter(n => n.includes('.tmp-')).length === 0);
+
+      const lib = path.join(root, 'pending-lib');
+      fs.mkdirSync(lib);
+      const ledger = { note: '合成测试', seq: 1, items: [{ id: 'T001', student: '合成样本', subject: '语文', cardId: 'M0001',
+        source: '', qRef: '', box: null, kind: '系统维护', askWho: '系统', question: '合成写入故障测试', detail: '', raisedAt: '2026-01-01',
+        status: '未确认', answer: '', resolvedAt: '', evidence: '' }] };
+      const ledgerPath = path.join(lib, '_待确认.json');
+      const originalLedger = Buffer.from(JSON.stringify(ledger, null, 1) + '\n');
+      fs.writeFileSync(ledgerPath, originalLedger);
+      // _备份-真源 is deliberately a file, so the production backup mkdir fails before replace.
+      fs.writeFileSync(path.join(lib, '_备份-真源'), 'synthetic obstruction');
+      const pkg = path.join(root, 'resolve.json');
+      fs.writeFileSync(pkg, JSON.stringify({ resolves: [{ id: 'T001', action: '答', answer: '合成答案' }] }));
+      const tool = path.join(path.dirname(SOURCE), '_待确认.mjs');
+      const cli = spawnSync(process.execPath, [tool, '同步', '--file', pkg], {
+        encoding: 'utf8', env: Object.assign({}, process.env, { CTB_DATA: lib }), timeout: 30000,
+      });
+      A('待办 CLI 备份失败退出非零', cli.status !== 0, 'code=' + cli.status);
+      A('待办 CLI 持久化失败前没有打印 ✔ 成功回执', !/✔\s*T001/.test(cli.stdout || ''), (cli.stdout || '').slice(0, 220));
+      A('待办 CLI 持久化失败时原台账逐字节未变', fs.readFileSync(ledgerPath).equals(originalLedger));
+
+      const goodLib = path.join(root, 'pending-lib-good');
+      fs.mkdirSync(goodLib);
+      const goodLedgerPath = path.join(goodLib, '_待确认.json');
+      fs.writeFileSync(goodLedgerPath, originalLedger);
+      const goodPkg = path.join(root, 'resolve-good.json');
+      fs.writeFileSync(goodPkg, JSON.stringify({ resolves: [{ id: 'T001', action: '答', answer: '合成成功答案' }] }));
+      const good = spawnSync(process.execPath, [tool, '同步', '--file', goodPkg], {
+        encoding: 'utf8', env: Object.assign({}, process.env, { CTB_DATA: goodLib }), timeout: 30000,
+      });
+      const goodAfter = JSON.parse(fs.readFileSync(goodLedgerPath, 'utf8'));
+      A('正常待办同步仍成功退出', good.status === 0, 'code=' + good.status);
+      A('正常待办同步在落盘后输出逐条成功回执', /✔\s*T001/.test(good.stdout || ''));
+      A('正常待办同步确实写入合成结论', goodAfter.items[0].status === '已确认' && goodAfter.items[0].answer === '合成成功答案');
+
+      const idLib = path.join(root, 'pending-id-lib');
+      fs.mkdirSync(idLib);
+      fs.writeFileSync(path.join(idLib, '_待确认.json'), JSON.stringify({ note: '合成编号水位线', seq: 999, items: [] }));
+      const add = spawnSync(process.execPath, [tool, '加', '--student', '合成样本', '--q', '合成编号测试？', '--force'], {
+        encoding: 'utf8', env: Object.assign({}, process.env, { CTB_DATA: idLib }), timeout: 30000,
+      });
+      A('编号到四位时 CLI 正常落库', add.status === 0, 'code=' + add.status + ' err=' + String(add.stderr || '').slice(0, 160));
+      A('编号到四位时 CLI 回执包含完整 T1000', /已加\s+T1000\b/.test(add.stdout || ''), (add.stdout || '').split(/\r?\n/)[0] || '');
+    }
+    {
+      const dir = path.join(root, 'gn-backup-collision');
+      fs.mkdirSync(dir);
+      const file = path.join(dir, 'db.json'), sourceBytes = Buffer.from('{"items":["SOURCE"]}\n');
+      fs.writeFileSync(file, sourceBytes);
+      const originalDate = global.Date, originalCopy = fs.copyFileSync;
+      const stamp = '20261215-212345678', kept = [];
+      for (let i = 0; i < 100; i++) {
+        const suffix = i ? '-' + i : '';
+        const dst = path.join(dir, 'db-' + stamp + suffix + '.json');
+        const bytes = Buffer.from('EXISTING-' + i + '\n'); fs.writeFileSync(dst, bytes); kept.push([dst, bytes]);
+      }
+      global.Date = class extends originalDate {
+        constructor(...args) { super(...(args.length ? args : [new originalDate('2026-12-15T21:23:45.678Z').getTime()])); }
+        static now() { return new originalDate('2026-12-15T21:23:45.678Z').getTime(); }
+      };
+      let attempts = 0, error = null;
+      fs.copyFileSync = function (from, to, ...args) {
+        if (path.resolve(from) === path.resolve(file) && path.dirname(to) === dir) {
+          attempts++;
+          throw Object.assign(new Error('EEXIST: occupied backup name'), { code: 'EEXIST' });
+        }
+        return originalCopy.call(this, from, to, ...args);
+      };
+      try { api.backupJson(file, { dir }); } catch (e) { error = e; }
+      finally { fs.copyFileSync = originalCopy; global.Date = originalDate; }
+      A('备份重名达到100次后 fail-closed', !!error && /EEXIST/.test(error.message) && attempts === 100, 'attempts=' + attempts);
+      A('100个既有同名备份均逐字节保留', kept.every(([p, bytes]) => fs.existsSync(p) && fs.readFileSync(p).equals(bytes)));
+      A('备份重名失败不改动源目标', fs.readFileSync(file).equals(sourceBytes));
     }
     A('阴性对照未修改生产源码字节', fs.readFileSync(SOURCE).equals(sourceBefore));
   } finally {

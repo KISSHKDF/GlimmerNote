@@ -677,6 +677,34 @@ function cropFigure(srcImg, outFile, fb) {
 
 /* ───────────────── 主流程：改卡（2026-11-05 新增） ───────────────── */
 
+/* 配图台账的键只有「学生|卡号」。同一学生跨科重号时，即便给了 --subject，
+   更新这条登记也会误伤另一科。锁前、锁内都按配图门禁的发现范围重新查唯一性。 */
+function findFixTarget(root, cardId, student, subject) {
+  const hits = [];
+  for (const idxFile of indexFiles(root)) {
+    const j = readIdx(idxFile);
+    if (student && j.student !== student) continue;
+    const base = path.dirname(idxFile);
+    const collect = (sn, items, dirBase) => {
+      if (!Array.isArray(items)) throw new Error('索引结构异常，无法核对卡号唯一性：' + idxFile);
+      for (const item of items) {
+        if (item && item.id === cardId) hits.push({ idxFile, j, item, student: j.student, subject: sn, dirBase });
+      }
+    };
+    if (Array.isArray(j.items)) collect(j.subject, j.items, base);
+    for (const [sn, group] of Object.entries(j.subjects || {})) collect(sn, group?.items, path.join(base, sn));
+  }
+  if (!hits.length) throw new Error('找不到卡 ' + cardId + '，请核对卡号与 --student');
+  if (new Set(hits.map(h => h.student)).size > 1) throw new Error('卡号 ' + cardId + ' 在多个学生下重复，请显式指定 --student');
+  const hit = hits[0];
+  if (hits.length > 1) throw new Error('配图台账键 ' + hit.student + '|' + cardId + ' 对应多张卡，存在歧义，请先消除同一学生下的重复卡号');
+  if (typeof hit.student !== 'string' || !hit.student.trim() || typeof hit.subject !== 'string' || !hit.subject.trim()) {
+    throw new Error('卡 ' + cardId + ' 的索引未标明学生或学科，拒绝改卡');
+  }
+  if (subject && hit.subject !== subject) throw new Error('卡 ' + cardId + ' 的学科「' + hit.subject + '」与 --subject 不匹配，拒绝改卡');
+  return hit;
+}
+
 /**
  * 改一张**已在库**的卡：重写题干/裁图/错题记录，**保留复习状态**。
  *
@@ -713,40 +741,18 @@ function cmdFix() {
   if (!Array.isArray(payload) || !payload.length) return fail('回传内容里没有 cards（没有要改的卡）', 1);
   if (payload.length > 1) return fail('改卡一次只改一张（收到 ' + payload.length + ' 张）——一次改一张，改错了当场看得见', 2);
   const c = payload[0];
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return fail('改卡内容必须是一张卡的 JSON 对象', 1);
 
   /* ② 找卡：按学生+学科+卡号定位索引条目 */
   const root = ROOT();
-  const idxFiles = [];
-  const walk = (dir, depth) => {
-    if (depth > 3) return;
-    let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const e of ents) {
-      if (!e.isDirectory()) { if (e.name === '_索引.json') idxFiles.push(path.join(dir, e.name)); continue; }
-      if (e.name.startsWith('_') || e.name.startsWith('.')) continue;
-      walk(path.join(dir, e.name), depth + 1);
-    }
-  };
-  walk(root, 0);
-  let hit = null;
-  for (const f of idxFiles) {
-    let j;
-    try { j = readJsonStrict(f, { shape: x => Array.isArray(x.items) || (!!x.subjects && typeof x.subjects === 'object'), what: '索引', label: path.basename(f) }); }
-    catch { continue; }
-    if (student && String(j.student || '') !== student) continue;
-    const subj = subject || (j.subject || '');
-    const groups = j.subjects && typeof j.subjects === 'object'
-      ? Object.entries(j.subjects).map(([n, v]) => [n, v.items || []])
-      : [[subj, j.items || []]];
-    for (const [sn, items] of groups) {
-      const it = items.find(x => String(x.id) === cardId);
-      if (it) { hit = { idxFile: f, j, subject: sn, items, item: it, base: path.dirname(f), student: String(j.student || '') }; break; }
-    }
-    if (hit) break;
-  }
-  if (!hit) return fail('找不到卡 ' + cardId + '（--student/--subject 是否与库里一致？先跑 `node src\\tools\\_录题入库.mjs` 的用法说明）', 2);
+  let hit;
+  try { hit = findFixTarget(root, cardId, student, subject); }
+  catch (e) { return fail('改卡中止：' + e.message, 2); }
+  if (c.student !== undefined && c.student !== hit.student) return fail('回传卡的 student 与目标学生不匹配，拒绝改卡', 2);
+  if (c.subject !== undefined && c.subject !== hit.subject) return fail('回传卡的 subject 与目标学科不匹配，拒绝改卡', 2);
 
   const oldDir = hit.item.dir || cardId;
-  const abs = path.join(hit.base, hit.subject, oldDir);
+  const abs = path.join(hit.dirBase, oldDir);
   if (!fs.existsSync(abs)) return fail('卡的目录不见了：' + abs + '（索引与磁盘不同步——先查 `_体检.mjs`）', 2);
 
   console.log('改卡 ' + cardId + '（' + hit.subject + '）：' + path.basename(abs));
@@ -819,7 +825,7 @@ function cmdFix() {
         const led2 = path.join(root, '_原卷台账.json');
         if (isFile(led2)) {
           const doc2 = readJsonStrict(led2, { shape: j => !!j.cards && typeof j.cards === 'object' && !Array.isArray(j.cards), what: 'cards 对象', label: '_原卷台账.json' });
-          const key = (opt.student || '') + '|' + cardId;
+          const key = hit.student + '|' + cardId;
           const ent = (doc2.cards || {})[key];
           const rel = ent && (ent.page || ent.import);
           if (rel) {
@@ -873,6 +879,11 @@ function cmdFix() {
   const release = acquireLibLock(root, { label: '_录题入库 改卡 ' + cardId });
   let tx = null;
   try {
+    /* 只有台账确实不存在时才新建。锁内严格读，坏 JSON 或坏 cards 在第一笔写入前拒绝。 */
+    const figFile = path.join(root, '_配图台账.json');
+    const led = fs.lstatSync(figFile, { throwIfNoEntry: false })
+      ? readJsonStrict(figFile, { shape: j => !!j?.cards && typeof j.cards === 'object' && !Array.isArray(j.cards), what: 'cards 对象' })
+      : { cards: {} };
     tx = openTransaction(root, { label: '_录题入库 改卡 ' + cardId });
 
     /* ★ 2026-11-23（审计 D-02 · P0）：**取锁后重读索引**。
@@ -880,14 +891,16 @@ function cmdFix() {
        （批改、作答门禁、红字回填）写进同一份索引的内容会被整段覆盖。
        现在锁内重读、重新定位条目，后面只改这份新鲜对象。 */
     {
-      const j2 = readJsonStrict(hit.idxFile, { shape: x => Array.isArray(x.items) || (!!x.subjects && typeof x.subjects === 'object'), what: '索引', label: path.basename(hit.idxFile) });
-      const items2 = (j2.subjects && typeof j2.subjects === 'object')
-        ? (((j2.subjects[hit.subject] || {}).items) || [])
-        : (j2.items || []);
-      const it2 = items2.find(x => String(x.id) === cardId);
-      if (!it2) throw new Error('取锁后重读索引，卡 ' + cardId + ' 已不在（期间被别的工具撤掉或改号）——中止，未写任何文件');
-      if ((it2.dir || cardId) !== oldDir) throw new Error('取锁后重读索引，卡 ' + cardId + ' 的目录已变（' + oldDir + ' → ' + (it2.dir || cardId) + '）——中止，请重跑');
-      hit.j = j2; hit.items = items2; hit.item = it2;
+      let fresh;
+      try { fresh = findFixTarget(root, cardId, student, subject); }
+      catch (e) { throw new Error('取锁后重读索引：' + e.message); }
+      if (fresh.idxFile !== hit.idxFile || fresh.student !== hit.student || fresh.subject !== hit.subject) {
+        throw new Error('取锁后重读索引，卡 ' + cardId + ' 的索引、学生或学科已变——中止，请重跑');
+      }
+      if (fresh.dirBase !== hit.dirBase || (fresh.item.dir || cardId) !== oldDir || !fs.existsSync(abs)) {
+        throw new Error('取锁后重读索引，卡 ' + cardId + ' 的目录已变——中止，请重跑');
+      }
+      hit = fresh;
     }
 
     /* ④a 题干.html
@@ -1070,11 +1083,7 @@ function cmdFix() {
       const figNeed = !!c.hasFigure;
       const figKind = stemHasSvg ? 'svg' : (hasFigFile ? 'jpg' : 'none');
       const figRef = stemHasSvg ? '题干.html 内联 SVG' : (hasFigFile ? '题图.jpg' : '');
-      const figFile = path.join(root, '_配图台账.json');
-      let led = { cards: {} };
-      if (isFile(figFile)) { try { led = JSON.parse(fs.readFileSync(figFile, 'utf8')); } catch { led = { cards: {} }; } }
-      if (!led.cards || typeof led.cards !== 'object') led.cards = {};
-      led.cards[(hit.student || student) + '|' + cardId] = {
+      led.cards[hit.student + '|' + cardId] = {
         need: figNeed && (stemHasSvg || hasFigFile), kind: figKind, ref: figRef,
         note: c.notes || (stemHasSvg ? '题干含图，随题干.html 内联印刷'
           : hasFigFile ? '题图单独裁出（题图.jpg，只含图、不含孩子的作答与红笔）'
@@ -1084,17 +1093,26 @@ function cmdFix() {
       tx.writeJson(figFile, led, { backup: !DRY, newline: true });
     }
 
-    if (!DRY) {
-      const r = tx.commit && tx.commit();
-      void r;
-    } else {
-      tx.rollback();
+    if (DRY) {
+      const r = tx.rollback();
+      tx = null;
+      if (r.failed.length) return fail('--dry 改卡预演后回滚未完成（事务日志已保留，下次取锁会重试）：' + r.failed.join('；'));
+      console.log('--dry：已预演改卡 ' + cardId + '，已整体回滚');
+      return 0;
     }
-    console.log('✔ 改卡完成：' + cardId + '（内容已更新；复习状态与卡号原样保留）' + (DRY ? '  [dry：已整体回滚]' : ''));
+    tx.commit();
+    tx = null;
+    console.log('✔ 改卡完成：' + cardId + '（内容已更新；复习状态与卡号原样保留）');
     return 0;
   } catch (e) {
     console.error('✖ 改卡失败：' + String(e && e.message || e));
-    if (tx) { try { const r = tx.rollback(); if (r && (r.restored || r.removed)) console.error('[事务] 已整体回滚（恢复 ' + r.restored + '、删除 ' + r.removed + '）'); } catch { } }
+    if (tx) {
+      try {
+        const r = tx.rollback();
+        if (r?.failed.length) console.error('[事务] 改卡失败后回滚未完成：' + r.failed.join('；'));
+        else if (r && (r.restored || r.removed)) console.error('[事务] 已整体回滚（恢复 ' + r.restored + '、删除 ' + r.removed + '）');
+      } catch (err) { console.error('[事务] 回滚异常：' + err.message); }
+    }
     return 1;
   } finally {
     release();

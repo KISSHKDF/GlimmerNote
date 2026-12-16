@@ -424,11 +424,21 @@ namespace CTBShell2
                 File.WriteAllText(tmp, pkg, new UTF8Encoding(false));
                 try
                 {
-                    string out1 = RunNode(new[] { ToolPath("_待确认.mjs"), "同步", "--file", tmp }, 180000);
+                    /* 写入动作必须检查真实退出码：RunNode 的既有 0/1
+                       （门禁通过/有未通过项）语义保留给其它调用方，不能用于办结。 */
+                    int syncCode; string syncErr;
+                    string out1 = RunNodeRaw(new[] { ToolPath("_待确认.mjs"), "同步", "--file", tmp }, 180000, out syncCode, out syncErr);
+                    if (syncCode != 0)
+                        throw new Exception("待办同步失败（退出码 " + syncCode + "）：" +
+                            ((syncErr ?? "").Trim().Length > 0 ? syncErr.Trim() : (out1 ?? "").Trim()));
                     results = ParseResults(out1);
                 }
                 finally { try { File.Delete(tmp); } catch { } }
-                string out2 = RunNode(new[] { ToolPath("_状态刷新.mjs"), "pending" }, 120000);
+                int refreshCode; string refreshErr;
+                string out2 = RunNodeRaw(new[] { ToolPath("_状态刷新.mjs"), "pending" }, 120000, out refreshCode, out refreshErr);
+                if (refreshCode != 0)
+                    throw new Exception("待办状态刷新失败（退出码 " + refreshCode + "）：" +
+                        ((refreshErr ?? "").Trim().Length > 0 ? refreshErr.Trim() : (out2 ?? "").Trim()));
                 return "{\"ok\":true,\"results\":" + results + ",\"state\":" + out2 + "}";
             }
             catch (Exception ex)
@@ -460,11 +470,20 @@ namespace CTBShell2
                 AddFlag(args, payload, "qref", "--qref");
                 AddFlag(args, payload, "box", "--box");
                 AddFlag(args, payload, "evidence", "--evidence");
-                string out1 = RunNode(args.ToArray(), 120000);
-                string out2 = RunNode(new[] { ToolPath("_状态刷新.mjs"), "pending" }, 120000);
+                int addCode; string addErr;
+                string out1 = RunNodeRaw(args.ToArray(), 120000, out addCode, out addErr);
+                if (addCode != 0)
+                    throw new Exception("待办添加失败（退出码 " + addCode + "）:" +
+                        ((addErr ?? "").Trim().Length > 0 ? addErr.Trim() : (out1 ?? "").Trim()));
+                int refreshCode; string refreshErr;
+                string out2 = RunNodeRaw(new[] { ToolPath("_状态刷新.mjs"), "pending" }, 120000, out refreshCode, out refreshErr);
+                if (refreshCode != 0)
+                    throw new Exception("待办状态刷新失败（退出码 " + refreshCode + "）:" +
+                        ((refreshErr ?? "").Trim().Length > 0 ? refreshErr.Trim() : (out2 ?? "").Trim()));
                 string newId = "";
-                Match m = Regex.Match(out1 ?? "", "T\\d{3}");
-                if (m.Success) newId = m.Value;
+                Match m = Regex.Match(out1 ?? "", "(?m)^\\s*已加\\s+(T[0-9]{3,})\\b");
+                if (!m.Success) throw new Exception("待办添加已退出成功，但 stdout 中缺少「已加 T编号」回执，不能确认新编号。");
+                newId = m.Groups[1].Value;
                 return "{\"ok\":true,\"newId\":\"" + newId + "\",\"toolOut\":\"" + Esc(TrimTail(out1)) + "\",\"state\":" + out2 + "}";
             }
             catch (Exception ex)

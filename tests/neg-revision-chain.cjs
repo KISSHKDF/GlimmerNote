@@ -661,7 +661,24 @@ if (!OLD_SRC) {
   parity('改问题', ['改问题', '--id', 'T005', '--q', '第42页第3题，「3x+1」这个答案是你自己写的吗？', '--note', '补全问句']);
   parity('改详情', ['改详情', '--id', 'T005', '--detail', '放大原卷后确认是后改的', '--note', '换成人话']);
   parity('去黑话 --dry（不写盘）', ['去黑话', '--dry']);
-  parity('同步（跳过 + 未找到两条分支）', ['同步', '--file', PKG, '--date', '2026-11-03']);
+  /* 2026-12-16 有意改变同步回执时序/通道：新版先保存成功，再统一把逐条回执写 stdout；
+     旧基线对 missing 写 stderr、对其它行即时 stdout。该差异是服务端按 stdout 解析 results 的契约，
+     不再要求逐字节相等；仍逐项锁退出码、两条语义回执、汇总次序及“全跳过/缺失不改真源”。 */
+  {
+    const args = ['同步', '--file', PKG, '--date', '2026-11-03'];
+    const beforeOld = rawLedger(OLD_LIB), beforeNew = rawLedger(NEW_LIB);
+    const oldSync = runTool(OLD_TOOL, OLD_LIB, args), newSync = runTool(NEW_TOOL, NEW_LIB, args);
+    const oldOut = norm(oldSync.out, OLD_LIB), oldErr = norm(oldSync.err, OLD_LIB);
+    const newOut = norm(newSync.out, NEW_LIB), newErr = norm(newSync.err, NEW_LIB);
+    const summaryAt = newOut.indexOf('同步完成：落库 0，跳过 1，未找到 1');
+    A('同步（跳过 + 未找到）两边仍 exit 0', oldSync.code === 0 && newSync.code === 0, oldSync.code + '/' + newSync.code);
+    A('旧基线复现旧通道：missing 在 stderr，stdout 有汇总', /台账中不存在/.test(oldErr) && /同步完成：落库 0，跳过 1，未找到 1/.test(oldOut));
+    A('新契约：missing 与 skipped 逐条回执均在 stdout 且先于汇总，stderr 不再承载回执',
+      /T004：已是/.test(newOut) && /T999：台账中不存在/.test(newOut) && summaryAt > newOut.indexOf('T999') && newErr === '',
+      'stdout=' + newOut.split(/\r?\n/).filter(Boolean).slice(-4).join(' | ') + ' stderr=' + newErr);
+    A('仅 skip/missing 时新旧两库都不写盘，且两边效果仍逐字节一致',
+      rawLedger(OLD_LIB).equals(beforeOld) && rawLedger(NEW_LIB).equals(beforeNew) && rawLedger(OLD_LIB).equals(rawLedger(NEW_LIB)));
+  }
   parity('门禁 --json（收尾态）', ['门禁', '--json']);
   parity('清单（收尾态）', ['清单']);
 

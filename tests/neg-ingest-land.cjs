@@ -95,7 +95,7 @@ console.log('\n═══ B · 前端：host 通道 + 页面入库按钮 ══�
 A('host.js 暴露 H.ingestLand', /H\.ingestLand\s*=\s*async function/.test(HOST));
 A("host.js ingestLand 走 bridge('ingestLand')", /bridge\('ingestLand'/.test(HOST));
 A('ingest.js 有入库按钮 id=igLand', /id="igLand"/.test(INGEST));
-A('ingest.js 的 onLand 调 H.ingestLand', /H\.ingestLand\(st\.taskId/.test(INGEST));
+A('ingest.js 的 onLand 调 H.ingestLand（使用点击时锁定的 taskId）', /H\.ingestLand\(taskId,\s*text,\s*student,\s*st\.subject\)/.test(INGEST));
 A('ingest.js：入库失败明确说"没有写盘"（不许让人以为写进去了）', /没有写盘/.test(INGEST));
 A('ingest.js：旧文案「本页不落库 / 本页不写库」已从校验通过路径移除',
   !/下一步：按 `docs\\\\作答契约\.md` 建卡入库（本页不写库）/.test(INGEST));

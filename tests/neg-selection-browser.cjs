@@ -118,8 +118,9 @@ const geometry = `(function(){
 const installHostStubs = `(function(){
   const H=CTB.host;
   window.probeHostCalls=[];window.probeOriginalMode=H.mode;window.probeOriginalRead=H.readFile;
+  window.probePaperSeq=0;
   H.readFile=async rel=>rel==='_组卷台账.json'?{text:'{"batches":[]}'}:probeOriginalRead(rel);
-  H.mark=async(action,args)=>{probeHostCalls.push({op:'mark',action,args});return {code:0,out:'P20990101-01'};};
+  H.mark=async(action,args)=>{probeHostCalls.push({op:'mark',action,args});const id='P20990101-'+String(++window.probePaperSeq).padStart(2,'0');return {code:0,out:'已入账 '+id};};
   H.pdf=async(name,title)=>{probeHostCalls.push({op:'pdf',name,title,html:document.getElementById('printArea').innerHTML});return {ok:true,bytes:1024};};
   H.printPdf=async name=>{probeHostCalls.push({op:'printPdf',name});return {ok:true};};
   H.print=async()=>{probeHostCalls.push({op:'print',html:document.getElementById('printArea').innerHTML});return {ok:true};};

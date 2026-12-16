@@ -519,7 +519,14 @@ function tmpPidAlive(pid) {
 }
 /** 登记一个**本次进程拥有**的临时目录：退出时统一切除。返回原路径（便于链式使用）。 */
 function registerTempDir(dir) {
-  if (dir) _ownedTmp.add(path.resolve(String(dir)));
+  if (!dir) return dir;
+  const full = path.resolve(String(dir));
+  const root = path.resolve(os.tmpdir());
+  const rel = path.relative(root.toLowerCase(), full.toLowerCase());
+  if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
+    throw new Error('[测试环境] 只允许登记系统临时目录下的夹具：' + full);
+  }
+  _ownedTmp.add(full);
   return dir;
 }
 /** mkdtemp + 登记，一步到位。前缀里嵌 pid ⇒ 被 SIGKILL 后下一轮清扫能认出"主已死"。 */
@@ -531,6 +538,7 @@ function allocTempDir(prefix) {
 /** 退出钩子：删掉本次进程登记过的全部夹具（删不掉也不抛 —— 退出路径必须干净收尾） */
 function cleanupTempDirs() {
   for (const d of [..._ownedTmp]) {
+    if (devShellUsesDir(d) !== false) continue;
     try { fs.rmSync(d, { recursive: true, force: true }); } catch { }
   }
   _ownedTmp.clear();
@@ -538,14 +546,29 @@ function cleanupTempDirs() {
 /** 这个目录正被一个**活着的开发壳**当库根用吗？（清扫时必须跳过它）
     *  依据 = 开发壳登记表（tests\\_开发壳登记.cjs）：记着「壳 pid + 它正在用的库目录」。
     *  壳 pid 死了 ⇒ 它的库就是残留，可以删（登记在 claimExclusiveShell 里清掉）。 */
-function devShellUsesDir(full) {
+function devShellUsesDir(full, adapters = {}) {
   try {
-    const reg = require('./_开发壳登记.cjs').readDevShell();
-    if (!reg || !reg.pid || !reg.lib) return false;
-    if (!reg.pid || reg.pid <= 0) return false;
-    if (path.resolve(reg.lib) !== path.resolve(full)) return false;
-    return require('./_开发壳登记.cjs').pidAlive(reg.pid);
-  } catch { return false; }
+    const manager = adapters.manager || require('./_开发壳登记.cjs');
+    const registryPath = adapters.registryPath || manager.devShellRegistryPath();
+    const hasRegistry = adapters.registryExists ? adapters.registryExists(registryPath) : fs.existsSync(registryPath);
+    if (!hasRegistry) return false;
+    const readRegistry = adapters.readDevShell || manager.readDevShell;
+    const reg = readRegistry();
+    if (!reg || !reg.pid || !reg.lib) return null;
+    const canon = p => {
+      try { return fs.realpathSync.native(String(p)).toLowerCase(); }
+      catch { return path.resolve(String(p)).toLowerCase(); }
+    };
+    if (canon(reg.lib) !== canon(full)) return false;
+    const alive = (adapters.pidAlive || manager.pidAlive)(reg.pid);
+    if (alive === true) return true;
+    if (alive !== false) return null;
+    /* 只有登记器已确认 PID 死亡、且端口状态也可核实时，才回收陈旧登记。 */
+    const stale = (adapters.claimExclusiveShell || manager.claimExclusiveShell)();
+    if (stale.blocked) return null;
+    const after = readRegistry();
+    return after && canon(after.lib || '') === canon(full) ? null : false;
+  } catch { return null; }
 }
 
 /** 启动清扫：清 %TEMP% 里**已知前缀**的崩溃残留。返回 {removed, kept}（供测试直接对拍）。 */
@@ -574,7 +597,7 @@ function sweepStaleTempDirs() {
        判据：开发壳登记表（`_开发壳登记.cjs`）里记着「壳 pid + 它正在用的库目录」，
        那个 pid 还活着且目录对得上 ⇒ 有人在用它，不许删。
        ⚠ 删的是**开发壳自己的库**（测试夹具），不是用户数据 ⇒ 不涉及用户数据安全。 */
-    if (devShellUsesDir(full)) { kept.push(e.name); continue; }
+     if (devShellUsesDir(full) !== false) { kept.push(e.name); continue; }
     try { fs.rmSync(full, { recursive: true, force: true }); removed.push(e.name); } catch { kept.push(e.name); }
   }
   return { removed, kept };
@@ -900,14 +923,14 @@ module.exports = {
      物化夹具（gn-synthlib-*）被删光后零写入断言把每个文件都报成"凭空消失"（假红）。
      消费方（run.mjs）据此跳过对临时夹具的零写入对账 —— 夹具本来就是一次性的，
      真库（非本进程自建）仍全额对账。 */
-  isProcessOwnedFixture: () => !!(LIB_MATERIALIZED_HERE && path.resolve(LIB).startsWith(path.join(os.tmpdir(), 'gn-synthlib-'))),
+   isProcessOwnedFixture: () => !!(LIB_MATERIALIZED_HERE && path.resolve(LIB).toLowerCase().startsWith(path.resolve(path.join(os.tmpdir(), 'gn-synthlib-')).toLowerCase())),
   eachCard, firstStudentWithCards, cardsOfStudent,
   lib, tool, makeTempLib, runToolSync,
   /* ★ 2026-11-03（批次 2）：隔离树复制 —— 把工具**及其相对 import 的传递闭包**一起搬走，
      免得"新增一个兄弟模块"就让别人的对照实例 ERR_MODULE_NOT_FOUND（已踩两次）。 */
   toolDeps, copyToolDeps,
   /* 临时夹具的登记 / 清扫（2026-11-02 批次0尾项）：TMP_PREFIXES 供测试对拍前缀表 */
-  registerTempDir, allocTempDir, cleanupTempDirs, sweepStaleTempDirs, TMP_PREFIXES, TMP_STALE_MS,
+   registerTempDir, allocTempDir, cleanupTempDirs, sweepStaleTempDirs, devShellUsesDir, TMP_PREFIXES, TMP_STALE_MS,
   /* 写盘准入（E01）：三种形态共用 writeGuard 一个判据 */
   writeGuard, assertWritableLib, guardWriteTest, backupRotationAllowed,
   /* 语义等价（E02）：纯函数，可被 neg-semantic-equivalence.cjs 直接对拍 */
