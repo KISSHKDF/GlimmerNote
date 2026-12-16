@@ -96,7 +96,7 @@
     if (f.kp) cs = cs.filter(x => (x.card.kpoints || []).includes(f.kp));
     if (f.subject !== '全部') cs = cs.filter(x => x.subject === f.subject);
     if (f.diff !== '全部') cs = cs.filter(x => x.card.difficulty === f.diff);
-    if (f.layer !== '全部') cs = cs.filter(x => x.card.causeLayer === f.layer);
+    if (f.layer !== '全部') cs = cs.filter(x => M.causeLayerOf(x.card) === f.layer);
     if (f.blind === 'ok') cs = cs.filter(x => M.blindCls(x.card).ok === true);
     if (f.blind === 'no') cs = cs.filter(x => M.blindCls(x.card).ok !== true);
     if (f.hasImg) cs = cs.filter(x => x.card.img);
@@ -333,8 +333,10 @@
        F-RB-7：补 role/tabindex，让 chip 能 Tab 到、回车/空格可激活。 */
     return '<div class="chips">' + vals.map(v => '<button class="chip' + (v === cur ? ' on' : '') + '" aria-pressed="' + (v === cur) + '" data-k="' + U.esc(key) + '" data-v="' + U.esc(v) + '">' + (lb ? lb(v) : U.esc(v)) + '</button>').join('') + '</div>';
   }
-  /* 错因层白名单（F-47）：causeLayer 只许进白名单类名，非法值既不进 class 也不显示 */
-  function layerCls(v) { return M.LAYER[v] ? 'tag ' + v : 'tag gray'; }
+  /* 错因层白名单（F-47）：causeLayer 只许进白名单类名，非法值既不进 class 也不显示。
+     层名统一经 M.causeLayerOf（causeCode 首字母优先），显示文本统一经 M.causeText。 */
+  function layerCls(c) { const v = M.causeLayerOf(c); return M.LAYER[v] ? 'tag ' + v : 'tag gray'; }
+  function layerText(c) { return M.causeText(c); }
   function interleave(list) {           // 交错：同科目不连排（interleaving 练习效应，方向性共识）
     const bySj = Object.create(null); for (const x of list) (bySj[x.subject] = bySj[x.subject] || []).push(x);
     const out = []; let go = true;
@@ -477,7 +479,7 @@
       (c.img ? '<img class="thumb" loading="lazy" data-thumb="' + U.esc(H.asset(c.img)) + '" src="' + U.esc(H.asset(c.img)) + '" alt="">' : '<div class="thumb thumb-no">无图</div>') +
       '<div class="lr-main"><div class="lr-t"><b class="num">' + U.esc(c.id) + '</b>　' + U.esc(c.question) + '</div>' +
       '<div class="lr-x">' + U.esc(c.type || '题目') + ' · ' + U.esc(c.source || '') + ' · ' + U.esc(c.sourceDate || '') + '</div></div>' +
-      '<span class="' + layerCls(c.causeLayer) + '" title="错因三层">' + U.esc((c.causeLayer || '') + (c.causeCode || '')) + (c.causeConfirmed === false ? ' ⚠' : '') + '</span>' +
+      '<span class="' + layerCls(c) + '" title="错因三层">' + U.esc(layerText(c)) + (c.causeConfirmed === false ? ' ⚠' : '') + '</span>' +
       '<span class="diff-' + U.esc(c.difficulty) + ' diff-tag">' + U.esc(c.difficulty || '') + '</span>' +
       '<span class="tag ' + ({ '到期': 'bad', '待批改': 'warn', '已掌握': 'ok', '已归档': 'gray', '未复习': 'gray', '复习中': 'info' }[st]) + '">' + st + (d.code === 'due' ? '·' + d.label : '') + '</span>' +
       (bm.ok === true && reviewPending(c) ? '<span class="tag warn" title="历史盲解通过，当前复核未完成或证据已变化；暂不能正式组卷">复核待完成</span>'
@@ -500,7 +502,7 @@
     const figKey = x.kid + '|' + c.id, fig = (M.state.figState || {})[figKey], blindFresh = (M.state.blindFresh || {})[figKey];
     const owner = S.drawer({
       title: c.id + ' · ' + (c.type || '题目'),
-      chips: '<span class="' + layerCls(c.causeLayer) + '">' + U.esc((c.causeLayer || '') + (c.causeCode || '')) + '</span>' +
+      chips: '<span class="' + layerCls(c) + '">' + U.esc(layerText(c)) + '</span>' +
         '<span class="tag sj" style="background:' + U.sjColor(x.subject) + '">' + U.esc(x.kid + '·' + x.subject) + '</span>',
       body:
         '<div class="sect"><h4>题干（印刷版）</h4>' +
@@ -514,7 +516,7 @@
            —— 2026-11-08 用户报障「题干给了 3 个空，答案只给出一个」指的就是这里。 */
         M.slotAnswerLine(c) +
         '<div class="wrong-ans"><b>孩子错答：</b>' + U.esc(c.studentAnswer || '—') + '</div>' +
-        '<div class="cause-box"><span class="' + layerCls(c.causeLayer) + '">' + U.esc((c.causeLayer || '') + (c.causeCode || '')) + '</span> ' +
+        '<div class="cause-box"><span class="' + layerCls(c) + '">' + U.esc(layerText(c)) + '</span> ' +
         (c.causeConfirmed === false ? '<span class="tag warn">⚠ 待孩子口述确认</span>' : '<span class="tag ok">错因已确认</span>') +
         '<div style="margin-top:6px">' + U.esc(c.causeDesc || '（未写错因说明）') + '</div></div></div>' +
         '<div class="sect"><h4>属性</h4><dl class="kv">' +
@@ -559,7 +561,7 @@
         const bP = d.querySelector('#dvPrint'); if (bP) bP.onclick = () => CTB.views.paper.singlePreview(x);
         const lbItem = (rel, title) => Object.assign({
           src: H.asset(rel), rel, title,
-          chips: '<span class="tag warn">' + U.esc(c.id) + '</span><span class="' + layerCls(c.causeLayer) + '">' + U.esc((c.causeLayer || '') + (c.causeCode || '')) + '</span>',
+          chips: '<span class="tag warn">' + U.esc(c.id) + '</span><span class="' + layerCls(c) + '">' + U.esc(layerText(c)) + '</span>',
           q: c.question,
           detail: '正确答案：' + (c.answer || '—') + (M.slotAnswerLine(c) ? '　｜　逐空：' + M.slotAnswerText(c) : '') + '　｜　当时错答：' + (c.studentAnswer || '—') + '　｜　错因：' + (c.causeDesc || '—'),
           hint: '这是从原图（整页）上按题裁下的单题图（含孩子黑笔作答与红笔订正），仅用于核对，勿用于重做（泄答案防线）。看细节用这张，看这题在第几页/旁边是什么就按 P 切原图。',

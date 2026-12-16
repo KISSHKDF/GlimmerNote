@@ -18,8 +18,8 @@
           "kpoints": [
             "全等三角形"
           ],
-          "causeLayer": "知识",
-          "causeCode": "K01",
+          "causeLayer": "K",
+          "causeCode": "K1",
           "causeDesc": "SAS 记成 SSA",
           "causeConfirmed": true,
           "difficulty": "中",
@@ -29,14 +29,16 @@
           "hasVariants": false,
           "reviews": [
             {
-              "at": "2026-09-12T20:00:00+08:00",
-              "pass": true,
-              "mode": "到期待复习"
+              "date": "2026-09-12",
+              "paper": "合成历史-1",
+              "result": "对",
+              "by": "家长"
             },
             {
-              "at": "2026-09-19T20:00:00+08:00",
-              "pass": true,
-              "mode": "到期待复习"
+              "date": "2026-09-19",
+              "paper": "合成历史-2",
+              "result": "对",
+              "by": "家长"
             }
           ],
           "reviewStatus": "复习中",
@@ -75,8 +77,8 @@
           "kpoints": [
             "一般过去时"
           ],
-          "causeLayer": "知识",
-          "causeCode": "K01",
+          "causeLayer": "K",
+          "causeCode": "K1",
           "causeDesc": "last week 没触发过去时",
           "causeConfirmed": true,
           "difficulty": "易",

@@ -85,12 +85,16 @@
     const cards = M.cardsOf().map(x => ({ ...x, c: x.card }));
     const inBook = cards.filter(x => M.dueInfo(x.c).code !== 'arch');
 
-    /* 错因三层（F-15：LAYER 取值保护——非 K/L/S 的 causeLayer 不再让整页抛 TypeError） */
+    /* 错因三层（F-15：LAYER 取值保护——非 K/L/S 的 causeLayer 不再让整页抛 TypeError）
+       层归属走 M.causeLayerOf 唯一实现：causeCode 首字母优先（历史数据把「概念」「K1」
+       写进 causeLayer 时仍能归到 K/L/S），编码不合法且层非法的计数到 badLayer 并可见。 */
     const layerCnt = { K: 0, L: 0, S: 0 };
     const codeCnt = {};
     let badLayer = 0;
+    const layerOf = c => M.causeLayerOf(c);
     for (const x of inBook) {
-      if (x.c.causeLayer) { if (M.LAYER[x.c.causeLayer]) layerCnt[x.c.causeLayer]++; else badLayer++; }
+      const lv = layerOf(x.c);
+      if (lv) layerCnt[lv]++; else if (x.c.causeCode || x.c.causeLayer) badLayer++;
       const ck = M.causeKey(x.c); if (ck) codeCnt[ck] = (codeCnt[ck] || 0) + 1;
     }
     const layerItems = Object.entries(layerCnt).map(([k, v]) => ({ name: k + ' ' + M.LAYER[k].name, value: v, color: M.LAYER[k].color }));
@@ -98,7 +102,7 @@
     /* 学科 × 层 矩阵 */
     const subjects = [...new Set(inBook.map(x => x.subject))];
     const mat = { K: [], L: [], S: [] };
-    for (const sj of subjects) for (const k of ['K', 'L', 'S']) mat[k].push(inBook.filter(x => x.subject === sj && x.c.causeLayer === k).length);
+    for (const sj of subjects) for (const k of ['K', 'L', 'S']) mat[k].push(inBook.filter(x => x.subject === sj && layerOf(x.c) === k).length);
 
     /* 难度 */
     const diffCnt = M.DIFFS.map(d => inBook.filter(x => x.c.difficulty === d).length);
@@ -215,6 +219,7 @@
       '<div class="row" style="gap:16px">' +
       qc('待口述错因', M.cardsOf().filter(x => x.card.causeConfirmed === false).length, '问孩子后卡上打 ✓') +
       qc('盲解未过/存疑', M.cardsOf().filter(x => M.blindCls(x.card).ok !== true).length, '未过不进组卷池') +
+      (badLayer ? qc('错因编码无法归层', badLayer, '按 causeCode 首字母修正后可归入 K/L/S') : '') +
       qc('未办结待办', M.pendingOpen().length, '工作台分区办结') +
       '</div></div>' +
       '</div></div>';

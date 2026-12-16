@@ -17,8 +17,8 @@
       "kpoints": [
         "浮力"
       ],
-      "causeLayer": "技能",
-      "causeCode": "S01",
+      "causeLayer": "S",
+      "causeCode": "S1",
       "causeDesc": "体积单位没换算",
       "causeConfirmed": true,
       "difficulty": "中",
@@ -28,14 +28,16 @@
       "hasVariants": false,
       "reviews": [
         {
-          "at": "2026-09-05T20:00:00+08:00",
-          "pass": true,
-          "mode": "到期待复习"
+          "date": "2026-09-05",
+          "paper": "合成历史-1",
+          "result": "对",
+          "by": "家长"
         },
         {
-          "at": "2026-09-12T20:00:00+08:00",
-          "pass": true,
-          "mode": "到期待复习"
+          "date": "2026-09-12",
+          "paper": "合成历史-2",
+          "result": "对",
+          "by": "家长"
         }
       ],
       "reviewStatus": "复习中",
@@ -67,8 +69,8 @@
       "kpoints": [
         "欧姆定律"
       ],
-      "causeLayer": "技能",
-      "causeCode": "S02",
+      "causeLayer": "S",
+      "causeCode": "S2",
       "causeDesc": "没取最大电阻",
       "causeConfirmed": true,
       "difficulty": "中",

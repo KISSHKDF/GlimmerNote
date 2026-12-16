@@ -629,7 +629,7 @@
         ? '<div class="small muted">（本题答案写在图上／按图形批改，卷面不留答题区）</div>' : '';
       h += '<div class="q"><div class="q-hd">' + (i + 1) + '．' + U.esc(c.id) + '　<span style="font-weight:400">' + U.esc(c.type || '') + '</span></div>' +
         '<div class="ans-a"><b>答案：</b>' + U.esc(c.answer || '—') + '</div>' + slotLine + modeTip +
-        '<div class="why"><b>当时错答：</b>' + U.esc(c.studentAnswer || '—') + '　<b>错因：</b>' + U.esc((c.causeLayer || '') + (c.causeCode || '')) + '　' + U.esc(c.causeDesc || '') + '</div>' +
+        '<div class="why"><b>当时错答：</b>' + U.esc(c.studentAnswer || '—') + '　<b>错因：</b>' + U.esc(M.causeText(c)) + '　' + U.esc(c.causeDesc || '') + '</div>' +
         traceLines(c) + '</div>';
     });
     return h + '</div>';

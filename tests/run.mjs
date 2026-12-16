@@ -1254,6 +1254,10 @@ const unitTests = [
      ③ 图元级 <title> 不得被新写法吃掉（数值不只靠柱高/扇区颜色传递）。
      ④ 阴性自证：把浅色 --d-mid 调到 1.033:1 ⇒ ① 必红；摘掉 aria-label ⇒ ② 必红。 */
   ['neg-chart-contrast.cjs'],
+  /* ★ 2026-12-16：折线图数值轴刻度 + 错因层/编码规格化（两处真实缺陷，见用例头注释）。
+     零库依赖（只读源码 + vm 合成 DOM/内存变异），本轮按仓规先挂 unitTests；fixture 白名单
+     需在干净克隆实测后再扩。 */
+  ['neg-cause-and-axis-20261216.cjs'],
   /* ★ 2026-12-10（W-3 FSRS 影子估计）：新模块 `src\tools\_fsrs.mjs` 按 FSRS-6 公式原文实现
      "今天还记得的概率 R"，**只算不用**（不参与任何排期）。公式真源逐行核对过：
      open-spaced-repetition/awesome-fsrs wiki「The Algorithm」。

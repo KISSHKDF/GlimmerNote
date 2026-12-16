@@ -381,7 +381,35 @@
   /* ⚠ 2026-12-01（C3-4 清理）：`M.distBy` 已删除（定义即唯一引用：全仓含 tests/ 只有这一处）。
      它只是 `U.count` 的一层门面，而 `U.count` 也只有它一个调用点 ⇒ 两个一起删。
      真正在用的同族是下面两个：`M.causeKey`（判据）与 `M.kpointRank`（榜，带 F-17 的 null 不入榜）。 */
-  M.causeKey = c => c.causeLayer && c.causeCode ? c.causeLayer + c.causeCode : null;
+  /* 错因规格化（唯一实现）：现行口径是 K/L/S 三层 + K1…S5 等编码，`causeLayer` 只是
+     `causeCode` 的首字母派生。历史数据/导入数据里存在 `概念`、`K1`、`S5` 之类把
+     编码写进层字段的情况（实测线上 22 张化学卡），旧实现把它当独立层 ⇒ 统计页
+     `M.LAYER[x.c.causeLayer]` 认不出、卡片芯片又拼成 `K1K1`/`概念K1`。
+     现在：能从 `causeCode` 首字母判层的一律以编码为准；编码缺失才回退合法层；
+     编码不合法（如旧 `W01`）保留原码但判层为空，绝不臆造层。 */
+  M.causeLayerOf = function (c) {
+    if (!c || typeof c !== 'object') return '';
+    const code = String(c.causeCode == null ? '' : c.causeCode).trim();
+    if (/^[KLS]/i.test(code)) return code[0].toUpperCase();
+    const layer = String(c.causeLayer == null ? '' : c.causeLayer).trim();
+    return M.LAYER[layer] ? layer : '';
+  };
+  M.causeKey = function (c) {
+    if (!c || typeof c !== 'object') return null;
+    const code = String(c.causeCode == null ? '' : c.causeCode).trim();
+    if (code) {
+      if (/^[KLS]/i.test(code)) return code[0].toUpperCase() + code.slice(1);
+      const layer = M.causeLayerOf(c);
+      return layer ? layer + code : code;
+    }
+    return M.causeLayerOf(c) || null;
+  };
+  M.causeText = function (c) {
+    if (!c || typeof c !== 'object') return '';
+    const key = M.causeKey(c);
+    if (key) return key;
+    return String((c.causeLayer == null ? '' : c.causeLayer) + (c.causeCode == null ? '' : c.causeCode)).trim();
+  };
   M.kpointRank = function (cards, minN) {
     const m = {}; for (const x of cards) for (const kp of ((x.card && x.card.kpoints) || [])) { if (kp == null || kp === '') continue; m[kp] = (m[kp] || 0) + 1; }   // F-17：null 不入榜
     return U.sortEntries(m).filter(e => !minN || e[1] >= minN);

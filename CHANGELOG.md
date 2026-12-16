@@ -20,6 +20,28 @@
 
 
 
+## [2026.12.16.02] - 2026-12-16 · 折线图坐标轴与错因层口径修复 + 合成库复习形状对齐
+
+**变更分类**：Fixed / Changed
+**升级影响**：不迁移用户题库。历史数据里把「概念」「知识」「K1」等写法放进 `causeLayer` 的卡，界面改为按 `causeCode` 首字母归入 K/L/S，错因码只显示一次（如 `K1`）；无法归层的编码（如旧 `W01`）保留原码并在统计页「数据质量面板」显式提示。统计页错因层分布、学科×错因层矩阵与题库层筛选统一走同一口径，历史卡片不再漏计或显示成「概念K1」。近 14 天新增趋势的纵轴刻度不再出现「1 1 0 0」这样的重复数字。开发/演示用合成库的复习记录改为现行 `{date,result,paper}` 形状，fixture 的 FSRS 影子评估由恒失败恢复为可算出收据；只影响合成数据，不触碰用户数据。
+
+### 根因与修复
+
+- **折线图 Y 轴刻度重复**（[chart.js](src/app/js/chart.js)）：旧实现把 `max` 三等分后直接 `Math.round`，当近 14 天每天新增 ≤1 题时四个刻度渲染成「1 1 0 0」，max=2 时为「2 2 1 1」。现在按 1/2/5×10^n 选取步长（整数计数轴步长 ≥1），生成唯一、升序、从 0 开始且覆盖最大值的刻度；空序列、负数、NaN/Infinity 脏数据都按 0 处理且不产生 NaN 坐标。同时防御 `labels/series` 非数组与空数组输入。
+- **错因层/错因码口径分裂**（[model.js](src/app/js/model.js)、[stats.js](src/app/js/views/stats.js)、[bank.js](src/app/js/views/bank.js)、[review.js](src/app/js/views/review.js)、[paper.js](src/app/js/views/paper.js)）：真库实测 22 张化学卡把「概念」「表述」「K1」「S5」等写进 `causeLayer`。旧代码把 `causeLayer + causeCode` 直接拼接 ⇒ 卡片芯片显示「概念K1」「K1K1」「S5S5」；统计页按 `causeLayer === 'K'` 精确匹配 ⇒ 这些卡完全不进 K/L/S 分布与学科×错因层矩阵；题库层筛选同样漏掉；`badLayer` 只计数不展示。现新增唯一实现 `M.causeLayerOf / M.causeKey / M.causeText`（`causeCode` 首字母优先、归一化大小写、编码缺失才回退合法层、非法码不臆造层），五处展示/筛选/统计全部改走它；统计页数据质量面板显示「错因编码无法归层」数量。
+- **合成库复习形状过期**（[make-fixture-lib.mjs](scripts/make-fixture-lib.mjs)、[make-demo-lib.mjs](scripts/make-demo-lib.mjs)、`fixtures/库-形状/`）：生成器仍产出 `{at,pass,mode:'到期待复习'}` 的旧复习记录，`_FSRS影子评估` 严格要求 `date/result` ⇒ 合成库 `fsrsShadow.ok` 恒为 `false`（"未知复习模式/日期不合法"），界面统计的掌握、待批改、复习周对比也读不到这些记录。现按既有语义映射为 `{date,result,paper,by}`（半对保留为 `半对`），重新生成 `fixtures/库-形状`；`fsrsShadow` 恢复 `ok:true`（11 卡 / 13 条复习 / 8 条独立评估）。同时把演示库与形状库里过期的 `知识/技能/审式` + `K01/S01/W01` 错因码规范为现行 `K/L/S` + `K1/S1` 口径。
+
+### 回归断言
+
+- 新增 [neg-cause-and-axis-20261216.cjs](tests/neg-cause-and-axis-20261216.cjs)：49 条断言。折线图 0/1/2/3/4/13/100、全 0、脏数据、空序列刻度；`M.causeLayerOf/M.causeKey/M.causeText` 规范/历史/非法/空值 14 组；真前端统计页图例计数、错因代码分布、数据质量面板、题库芯片与层/码筛选；fixture 复习形状与 `fsrsShadow.ok`；含「三等分取整」「旧口径只命中 1/3」等阴性自证。
+- 既有 `neg-chart-contrast`(22)、`neg-kid-mode`(17)、`neg-bank-stars-and-filter-cache`(55)、`neg-selection-flow`(22)、`neg-cram-ui`(17)、`neg-parent-report`(32)、`neg-interface-polish`(49)、`neg-fsrs-evaluation`(52)、`fixtures-smoke`(15)、`neg-workspace-layout`(57) 等专项复跑全部 PASS。
+
+### 同类产品增量核验（2026-12-16）
+
+- [Anki 26.11](https://www.softpedia.com/progChangelog/Anki-Changelog-75438.html) 2026-12-09 发布：无 FSRS / 统计功能变更，仅修复禁用 FSRS 时用 FSRS 专属排序重建筛选牌组的报错、改进浏览器选择性能、新增数值字段范围搜索。维持「不把上游更新当迁移理由、生产排程不动」。
+- [RemNote 考试计划](https://help.remnote.com/zh-CN/articles/16081995-考试学习计划) 把「已到期复习」与「尚未学习的新卡」分开呈现并给出预计工作量；拾光已有 `normal/catchup/final` 三阶段与首页`到期待复习`口径，不再复制入口。
+- 结论：本轮吸收的是「把统计/图表口径做成机器可检、历史脏数据显式可见」的工程做法，不新增云依赖、不引入新调度器。
+
 ## [2026.12.16.01] - 2026-12-16 · 待办像素框边界与录题/回录归属修复
 
 **变更分类**：Fixed

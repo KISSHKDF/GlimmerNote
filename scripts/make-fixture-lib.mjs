@@ -55,17 +55,17 @@ const F = (id, slug, o) => Object.assign({ id, slug }, o);
  * 目录形态：九年级-学生甲\数学\_索引.json + 九年级-学生甲\物理\_索引.json，同一 student） */
 const M9 = [
   F('C0101', '有理数混合运算', {
-    kp: '有理数运算', q: '计算 (−5)+3×(−2) = ____。', a: '−11', sa: '1', type: '填空题', cl: '技能', cc: 'S01', cd: '先加后乘', diff: '易',
+    kp: '有理数运算', q: '计算 (−5)+3×(−2) = ____。', a: '−11', sa: '1', type: '填空题', cl: 'S', cc: 'S1', cd: '先加后乘', diff: '易',
     stem: '<p>计算 <b>(−5)+3×(−2)</b> = ____。</p>',
     shape: '复习中·半对', reviews: [RD[0], RD[1], RD[2]], lastPass: false, half: true,
   }),
   F('C0102', '一元二次方程判别式', {
-    kp: '一元二次方程', q: '方程 x²−4x+m=0 有两个不相等实根，求 m 的取值范围。', a: 'm<4', sa: 'm≤4', type: '解答题', cl: '知识', cc: 'K01', cd: '漏排等于零', diff: '中',
+    kp: '一元二次方程', q: '方程 x²−4x+m=0 有两个不相等实根，求 m 的取值范围。', a: 'm<4', sa: 'm≤4', type: '解答题', cl: 'K', cc: 'K1', cd: '漏排等于零', diff: '中',
     stem: '<p>关于 x 的方程 <b>x²−4x+m=0</b> 有两个不相等的实数根，求 m 的取值范围。</p>',
     shape: '未复习', reviews: [],
   }),
   F('C0103', '反比例函数过点', {
-    kp: '反比例函数', q: '反比例函数 y=k/x 经过点 (3,−2)，则 k = ____。', a: '−6', sa: '6', type: '填空题', cl: '知识', cc: 'K02', cd: 'k=xy 记反', diff: '易',
+    kp: '反比例函数', q: '反比例函数 y=k/x 经过点 (3,−2)，则 k = ____。', a: '−6', sa: '6', type: '填空题', cl: 'K', cc: 'K2', cd: 'k=xy 记反', diff: '易',
     stem: '<p>反比例函数 <b>y=k/x</b> 的图像经过点 (3, −2)，则 k = ____。</p>',
     shape: '已掌握', reviews: [RD[0], RD[1], RD[2], RD[3]], lastPass: true, mastered: true,
   }),
@@ -74,7 +74,7 @@ const M9 = [
    * svg/img/table 标签——本卡的 <img> 标签就在题干里，所以 need=true 天然满足（inline 判定过）；
    * 图文件本体由清单物化（题图.png），门禁不检查它的字节，只检查显示链路（F-57 才查）。 */
   F('C0104', '函数图像读点', {
-    kp: '一次函数', q: '如图，直线经过点 (1,2)，求它的解析式。', a: 'y=2x', sa: 'y=x+2', type: '解答题', cl: '审式', cc: 'W01', cd: '把斜率当成截距', diff: '中',
+    kp: '一次函数', q: '如图，直线经过点 (1,2)，求它的解析式。', a: 'y=2x', sa: 'y=x+2', type: '解答题', cl: 'K', cc: 'K1', cd: '把斜率当成截距', diff: '中',
     stem: '<p>如图，直线经过点 (1, 2)。</p><p><img src="题图.png" alt="直线图像"></p>',
     shape: '未复习', reviews: [], inlineImg: '题图.png',
     figWords: true,   // 题干提到"如图" ⇒ 配图台账必须登记 need=true（门禁 L2）
@@ -82,14 +82,14 @@ const M9 = [
   /* 形状②：fig 兜底——题干.html 里放**内联 svg**（hasInlineFig 的判定就是题干里出现 <svg），
    * 卡目录同时保留独立 配图.svg（生成状态 读它产生 fig 字段，喂 F-58 的 fig 兜底链路）。 */
   F('C0105', '几何示意图求角', {
-    kp: '平行线性质', q: '如图，AB∥CD，∠1=55°，求∠2 的度数。', a: '125°', sa: '55°', type: '填空题', cl: '知识', cc: 'K01', cd: '同位角与内错角混', diff: '易',
+    kp: '平行线性质', q: '如图，AB∥CD，∠1=55°，求∠2 的度数。', a: '125°', sa: '55°', type: '填空题', cl: 'K', cc: 'K1', cd: '同位角与内错角混', diff: '易',
     stem: '<p>如图，AB∥CD，∠1=55°，求 ∠2 的度数。</p><svg xmlns="http://www.w3.org/2000/svg" width="220" height="60"><line x1="10" y1="50" x2="210" y2="50" stroke="#333"/><line x1="60" y1="10" x2="120" y2="50" stroke="#333" stroke-width="2"/></svg>',
     shape: '复习中·再错', reviews: [RD[0], RD[1]], lastPass: false, figSvg: true, figInlineSvg: true,
     figWords: true,
   }),
   /* 形状⑧：题干提到图但**明确无需图**（文字自足；配图台账 need=false 的样本） */
   F('C0106', '统计表读数', {
-    kp: '数据统计', q: '下表是某次测验成绩：85、90、78、90，则众数是 ____。', a: '90', sa: '85', type: '填空题', cl: '审式', cc: 'W01', cd: '众数与中位数混', diff: '易',
+    kp: '数据统计', q: '下表是某次测验成绩：85、90、78、90，则众数是 ____。', a: '90', sa: '85', type: '填空题', cl: 'K', cc: 'K1', cd: '众数与中位数混', diff: '易',
     stem: '<p>下表是某次测验成绩：85、90、78、90，则众数是 ____。</p>',
     shape: '未复习', reviews: [],
     figWordsTable: true, figNeedFalse: true,
@@ -99,7 +99,7 @@ const M9 = [
    * 注意：这种卡过不了配图门禁的 need=true 判定（FIG_ASSETS 只认 jpg），所以台账记 need=false
    * ——配图门禁与 F-58 的 fig 兜底是两条独立链路，各吃各的样本，这里不硬凑同一张卡。 */
   F('C0107', '数轴表示解集', {
-    kp: '不等式', q: '不等式 x>2 的解集在数轴上表示为：开口向右、从 2 起画空心圆圈。请描述画法。', a: '向右开口，2 处空心', sa: '向左开口', type: '解答题', cl: '知识', cc: 'K01', cd: '空心实心混淆', diff: '易',
+    kp: '不等式', q: '不等式 x>2 的解集在数轴上表示为：开口向右、从 2 起画空心圆圈。请描述画法。', a: '向右开口，2 处空心', sa: '向左开口', type: '解答题', cl: 'K', cc: 'K1', cd: '空心实心混淆', diff: '易',
     stem: '<p>不等式 x&gt;2 的解集在数轴上如何表示？请描述画法。</p>',
     shape: '未复习', reviews: [], figSvg: true,
   }),
@@ -108,14 +108,14 @@ const M9 = [
 const P9 = [
   /* 形状④：原卷对位卡——台账登记整页 + 归一化 box，整页 PNG 运行时生成 */
   F('C0201', '浮力与密度综合', {
-    kp: '浮力', q: '物体浸没在水中，排开水的体积是 2×10⁻⁴ m³，求浮力大小。（g=10N/kg）', a: '2N', sa: '20N', type: '计算题', cl: '技能', cc: 'S01', cd: '体积单位没换算', diff: '中',
+    kp: '浮力', q: '物体浸没在水中，排开水的体积是 2×10⁻⁴ m³，求浮力大小。（g=10N/kg）', a: '2N', sa: '20N', type: '计算题', cl: 'S', cc: 'S1', cd: '体积单位没换算', diff: '中',
     stem: '<p>物体浸没在水中，排开水的体积是 <b>2×10⁻⁴ m³</b>，求浮力大小（g=10N/kg）。</p>',
     shape: '复习中', reviews: [RD[0], RD[1]], lastPass: true,
     origPage: true,
   }),
   /* 形状⑤：素材灭失——lost=true（豁免路径样本） */
   F('C0202', '欧姆定律动态电路', {
-    kp: '欧姆定律', q: '电源电压 6V，定值电阻 10Ω，串联滑动变阻器（0~20Ω），电流最小是多少？', a: '0.2A', sa: '0.6A', type: '计算题', cl: '技能', cc: 'S02', cd: '没取最大电阻', diff: '中',
+    kp: '欧姆定律', q: '电源电压 6V，定值电阻 10Ω，串联滑动变阻器（0~20Ω），电流最小是多少？', a: '0.2A', sa: '0.6A', type: '计算题', cl: 'S', cc: 'S2', cd: '没取最大电阻', diff: '中',
     stem: '<p>电源电压 6V，定值电阻 10Ω，串联滑动变阻器（0~20Ω），电流最小是多少？</p>',
     shape: '未复习', reviews: [],
     lost: true,
@@ -124,12 +124,12 @@ const P9 = [
 /* 学生乙（八年级）· 单学科索引（对照组：不拆分；目录形态 八年级-学生乙\_索引.json，subjects 两门） */
 const E8 = [
   F('C0301', '全等三角形判定', {
-    kp: '全等三角形', q: '两边和它们的夹角对应相等的两个三角形 ____。', a: '全等', sa: '相似', type: '填空题', cl: '知识', cc: 'K01', cd: 'SAS 记成 SSA', diff: '中',
+    kp: '全等三角形', q: '两边和它们的夹角对应相等的两个三角形 ____。', a: '全等', sa: '相似', type: '填空题', cl: 'K', cc: 'K1', cd: 'SAS 记成 SSA', diff: '中',
     stem: '<p>两边和它们的<b>夹角</b>对应相等的两个三角形 ____。</p>',
     shape: '复习中·半对', reviews: [RD[1], RD[2]], lastPass: false, half: true,
   }),
   F('C0302', '英语一般过去时', {
-    kp: '一般过去时', q: 'He ____ (visit) the museum last week.', a: 'visited', sa: 'visits', type: '填空题', cl: '知识', cc: 'K01', cd: 'last week 没触发过去时', diff: '易',
+    kp: '一般过去时', q: 'He ____ (visit) the museum last week.', a: 'visited', sa: 'visits', type: '填空题', cl: 'K', cc: 'K1', cd: 'last week 没触发过去时', diff: '易',
     stem: '<p>He ____ (visit) the museum last week.</p>',
     shape: '未复习', reviews: [],
   }),
@@ -154,8 +154,14 @@ function buildIndex(student, grade, subjects) {
       const items = [];
       for (const c of cards) {
       const n = c.reviews.length;
-      const rs = c.reviews.map((at, i) => ({ at, pass: i < n - 1 ? true : (c.half ? true : c.lastPass), mode: '到期待复习' }));
-      if (c.half && n) rs[n - 1].pass = true;         // 半对：最后一次判"对"但前序有错（errorCount 体现）
+      /* 复习记录必须用现行真源形状（date/result/paper）：旧生成器把记录写成
+         `{at,pass,mode:'到期待复习'}` —— 这种形状连 fsrs-shadow 都读不了
+         （实测 `生成状态` 报「reviews[0].date 日期不合法」，合成库 FSRS 阴影始终 ok:false），
+         UI 统计 / 掌握 / 复习流也全都读不到。这里按既有语义映射：
+         pass=true→'对'，最后一次半对→'半对'，其余 false→'错'。 */
+      const rd = d => d.slice(0, 10);
+      const rs = c.reviews.map((at, i) => ({ date: rd(at), paper: '合成历史-' + (i + 1),
+        result: i < n - 1 ? '对' : (c.half ? '半对' : (c.lastPass ? '对' : '错')), by: '家长' }));
       const mastered = !!c.mastered;
       const it = {
         id: c.id, dir: c.id + '-' + c.slug, source: '合成样例·单元卷' + (1 + (n % 3)) + ' 第' + (1 + (n % 9)) + '题',
@@ -164,9 +170,9 @@ function buildIndex(student, grade, subjects) {
         difficulty: c.diff, errorCount: c.half ? 2 : (n ? 1 : 1), status: '在册', hasImage: !!(c.inlineImg || c.figSvg), hasVariants: false,
         reviews: rs, reviewStatus: mastered ? '已掌握' : (n ? '复习中' : '未复习'),
         reviewCount: n, passStreak: n ? (c.lastPass || c.half ? Math.max(1, n - 1) : 0) : 0,
-        lastReviewedAt: n ? rs[n - 1].at : '',
+        lastReviewedAt: n ? rs[n - 1].date : '',
         nextDue: mastered ? '' : (n ? '2026-10-24' : '2026-10-26'),
-        masteredAt: mastered ? rs[n - 1].at : null,
+        masteredAt: mastered ? rs[n - 1].date : null,
         blindStatus: '已通过', blindSolveAt: '2026-09-01T21:00:00+08:00', blindSolver: '合成样例',
         blindNote: '', blindFingerprint: '0000000000000000',
         answerSource: '独立判卷', answerSourceNote: '合成样例，无真实来源',

@@ -102,19 +102,47 @@
   };
 
   /* ---------- 折线（周趋势） ---------- */
+  /* 数值轴刻度（唯一实现）：旧实现把 max 三等分后直接 Math.round ⇒ max=1 时
+     四个刻度渲染成「1 1 0 0」、max=2 时成「2 2 1 1」，看起来像坐标轴坏了。
+     这里按 1/2/5×10^n 取步长；整数计数轴保证步长≥1 且刻度不重复。 */
+  function niceAxisStep(rawStep) {
+    if (!(rawStep > 0) || !Number.isFinite(rawStep)) return 1;
+    const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+    const norm = rawStep / mag;
+    const nice = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10;
+    return nice * mag;
+  }
+  function lineAxis(rawMax) {
+    const raw = Number.isFinite(rawMax) && rawMax > 0 ? rawMax : 1;
+    const integerData = Number.isInteger(raw);
+    let step = niceAxisStep(raw / 3);
+    if (integerData) step = Math.max(1, Math.ceil(step - 1e-9));
+    else if (step <= 0) step = 1;
+    const top = Math.ceil(raw / step - 1e-9) * step;
+    const ticks = [];
+    for (let v = 0; v <= top + step * 1e-9; v += step) ticks.push(Number(v.toFixed(10)));
+    const decimals = step < 1 ? Math.min(4, Math.max(0, Math.ceil(-Math.log10(step)))) : 0;
+    return { top, ticks, label: v => decimals ? v.toFixed(decimals) : String(Math.round(v)) };
+  }
   C.line = function (labels, series, opts) {
     opts = opts || {};
     const W = opts.width || 560, H = opts.height || 150, padL = 26, padR = 8, padT = 10, padB = 22;
-    const max = Math.max(1, ...series.flatMap(s => s.values));
-    const xs = i => padL + (W - padL - padR) * (labels.length === 1 ? 0.5 : i / (labels.length - 1));
+    labels = Array.isArray(labels) ? labels : [];
+    series = (Array.isArray(series) ? series : []).map(s => Object.assign({}, s, { values: (Array.isArray(s.values) ? s.values : []).map(v => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    }) }));
+    const axis = lineAxis(Math.max(0, ...series.flatMap(s => s.values)));
+    const max = axis.top;
+    const xs = i => padL + (W - padL - padR) * (labels.length === 1 ? 0.5 : i / Math.max(1, labels.length - 1));
     const ys = v => H - padB - (H - padT - padB) * v / max;
     const lineLabel = (opts.label || '趋势图') + '：' + series.map(s =>
       s.name + ' 共 ' + s.values.reduce((a, v) => a + v, 0) + '（' + labels.length + ' 个点）').join('，');
     let g = svgHead(W, H, lineLabel, ' viewBox="0 0 ' + W + ' ' + H + '" width="100%" style="display:block"');
-    for (let k = 0; k <= 3; k++) {
-      const yv = max * k / 3, y = ys(yv);
+    for (const yv of axis.ticks) {
+      const y = ys(yv);
       g += '<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + y + '" y2="' + y + '" stroke="var(--line)" stroke-dasharray="3 4"/>' +
-        '<text x="' + (padL - 6) + '" y="' + (y + 3.5) + '" text-anchor="end" font-size="10" fill="var(--text3)">' + Math.round(yv) + '</text>';
+        '<text x="' + (padL - 6) + '" y="' + (y + 3.5) + '" text-anchor="end" font-size="10" fill="var(--text3)">' + axis.label(yv) + '</text>';
     }
     series.forEach(s => {
       if (!s.values.length) return;

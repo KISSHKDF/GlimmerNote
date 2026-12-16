@@ -1,6 +1,6 @@
 {
   "version": 3,
-  "generatedAt": "2026-10-25T05:00:20.438Z",
+  "generatedAt": "2026-12-16T11:34:53.350Z",
   "data": [
     {
       "name": "学生甲",
@@ -21,8 +21,8 @@
               "kpoints": [
                 "有理数运算"
               ],
-              "causeLayer": "技能",
-              "causeCode": "S01",
+              "causeLayer": "S",
+              "causeCode": "S1",
               "causeDesc": "先加后乘",
               "causeConfirmed": true,
               "difficulty": "易",
@@ -32,19 +32,22 @@
               "hasVariants": false,
               "reviews": [
                 {
-                  "at": "2026-09-05T20:00:00+08:00",
-                  "pass": true,
-                  "mode": "到期待复习"
+                  "date": "2026-09-05",
+                  "paper": "合成历史-1",
+                  "result": "对",
+                  "by": "家长"
                 },
                 {
-                  "at": "2026-09-12T20:00:00+08:00",
-                  "pass": true,
-                  "mode": "到期待复习"
+                  "date": "2026-09-12",
+                  "paper": "合成历史-2",
+                  "result": "对",
+                  "by": "家长"
                 },
                 {
-                  "at": "2026-09-19T20:00:00+08:00",
-                  "pass": true,
-                  "mode": "到期待复习"
+                  "date": "2026-09-19",
+                  "paper": "合成历史-3",
+                  "result": "对",
+                  "by": "家长"
                 }
               ],
               "reviewStatus": "复习中",
@@ -60,6 +63,13 @@
               "blindFingerprint": "0000000000000000",
               "answerSource": "独立判卷",
               "answerSourceNote": "合成样例，无真实来源",
+              "answerMode": "blank",
+              "answerSlots": [
+                "−11"
+              ],
+              "answerSlotsBy": "fixture",
+              "answerSlotsAt2": "2026-10-25",
+              "cardDir": "%E4%B9%9D%E5%B9%B4%E7%BA%A7-%E5%AD%A6%E7%94%9F%E7%94%B2/%E6%95%B0%E5%AD%A6/C0101-%E6%9C%89%E7%90%86%E6%95%B0%E6%B7%B7%E5%90%88%E8%BF%90%E7%AE%97",
               "img": null,
               "md": null,
               "stem": null,
@@ -69,7 +79,11 @@
               "origPage": null,
               "origBox": null,
               "origImport": null,
-              "origBy": "make-fixture-lib"
+              "origBy": "make-fixture-lib",
+              "origRegions": null,
+              "origResolve": null,
+              "origImportResolve": null,
+              "elo": null
             },
             {
               "id": "C0102",
@@ -82,8 +96,8 @@
               "kpoints": [
                 "一元二次方程"
               ],
-              "causeLayer": "知识",
-              "causeCode": "K01",
+              "causeLayer": "K",
+              "causeCode": "K1",
               "causeDesc": "漏排等于零",
               "causeConfirmed": true,
               "difficulty": "中",
@@ -105,6 +119,10 @@
               "blindFingerprint": "0000000000000000",
               "answerSource": "独立判卷",
               "answerSourceNote": "合成样例，无真实来源",
+              "answerMode": "zone",
+              "answerSlotsBy": "fixture",
+              "answerSlotsAt2": "2026-10-25",
+              "cardDir": "%E4%B9%9D%E5%B9%B4%E7%BA%A7-%E5%AD%A6%E7%94%9F%E7%94%B2/%E6%95%B0%E5%AD%A6/C0102-%E4%B8%80%E5%85%83%E4%BA%8C%E6%AC%A1%E6%96%B9%E7%A8%8B%E5%88%A4%E5%88%AB%E5%BC%8F",
               "img": null,
               "md": null,
               "stem": null,
@@ -114,7 +132,11 @@
               "origPage": null,
               "origBox": null,
               "origImport": null,
-              "origBy": "make-fixture-lib"
+              "origBy": "make-fixture-lib",
+              "origRegions": null,
+              "origResolve": null,
+              "origImportResolve": null,
+              "elo": null
             },
             {
               "id": "C0103",
@@ -127,8 +149,8 @@
               "kpoints": [
                 "反比例函数"
               ],
-              "causeLayer": "知识",
-              "causeCode": "K02",
+              "causeLayer": "K",
+              "causeCode": "K2",
               "causeDesc": "k=xy 记反",
               "causeConfirmed": true,
               "difficulty": "易",
@@ -138,24 +160,28 @@
               "hasVariants": false,
               "reviews": [
                 {
-                  "at": "2026-09-05T20:00:00+08:00",
-                  "pass": true,
-                  "mode": "到期待复习"
+                  "date": "2026-09-05",
+                  "paper": "合成历史-1",
+                  "result": "对",
+                  "by": "家长"
                 },
                 {
-                  "at": "2026-09-12T20:00:00+08:00",
-                  "pass": true,
-                  "mode": "到期待复习"
+                  "date": "2026-09-12",
+                  "paper": "合成历史-2",
+                  "result": "对",
+                  "by": "家长"
                 },
                 {
-                  "at": "2026-09-19T20:00:00+08:00",
-                  "pass": true,
-                  "mode": "到期待复习"
+                  "date": "2026-09-19",
+                  "paper": "合成历史-3",
+                  "result": "对",
+                  "by": "家长"
                 },
                 {
-                  "at": "2026-09-26T20:00:00+08:00",
-                  "pass": true,
-                  "mode": "到期待复习"
+                  "date": "2026-09-26",
+                  "paper": "合成历史-4",
+                  "result": "对",
+                  "by": "家长"
                 }
               ],
               "reviewStatus": "已掌握",
@@ -171,6 +197,13 @@
               "blindFingerprint": "0000000000000000",
               "answerSource": "独立判卷",
               "answerSourceNote": "合成样例，无真实来源",
+              "answerMode": "blank",
+              "answerSlots": [
+                "−6"
+              ],
+              "answerSlotsBy": "fixture",
+              "answerSlotsAt2": "2026-10-25",
+              "cardDir": "%E4%B9%9D%E5%B9%B4%E7%BA%A7-%E5%AD%A6%E7%94%9F%E7%94%B2/%E6%95%B0%E5%AD%A6/C0103-%E5%8F%8D%E6%AF%94%E4%BE%8B%E5%87%BD%E6%95%B0%E8%BF%87%E7%82%B9",
               "img": null,
               "md": null,
               "stem": null,
@@ -180,7 +213,11 @@
               "origPage": null,
               "origBox": null,
               "origImport": null,
-              "origBy": "make-fixture-lib"
+              "origBy": "make-fixture-lib",
+              "origRegions": null,
+              "origResolve": null,
+              "origImportResolve": null,
+              "elo": null
             },
             {
               "id": "C0104",
@@ -193,8 +230,8 @@
               "kpoints": [
                 "一次函数"
               ],
-              "causeLayer": "审式",
-              "causeCode": "W01",
+              "causeLayer": "K",
+              "causeCode": "K1",
               "causeDesc": "把斜率当成截距",
               "causeConfirmed": true,
               "difficulty": "中",
@@ -216,6 +253,10 @@
               "blindFingerprint": "0000000000000000",
               "answerSource": "独立判卷",
               "answerSourceNote": "合成样例，无真实来源",
+              "answerMode": "zone",
+              "answerSlotsBy": "fixture",
+              "answerSlotsAt2": "2026-10-25",
+              "cardDir": "%E4%B9%9D%E5%B9%B4%E7%BA%A7-%E5%AD%A6%E7%94%9F%E7%94%B2/%E6%95%B0%E5%AD%A6/C0104-%E5%87%BD%E6%95%B0%E5%9B%BE%E5%83%8F%E8%AF%BB%E7%82%B9",
               "img": null,
               "md": null,
               "stem": null,
@@ -225,7 +266,11 @@
               "origPage": null,
               "origBox": null,
               "origImport": null,
-              "origBy": "make-fixture-lib"
+              "origBy": "make-fixture-lib",
+              "origRegions": null,
+              "origResolve": null,
+              "origImportResolve": null,
+              "elo": null
             },
             {
               "id": "C0105",
@@ -238,8 +283,8 @@
               "kpoints": [
                 "平行线性质"
               ],
-              "causeLayer": "知识",
-              "causeCode": "K01",
+              "causeLayer": "K",
+              "causeCode": "K1",
               "causeDesc": "同位角与内错角混",
               "causeConfirmed": true,
               "difficulty": "易",
@@ -249,14 +294,16 @@
               "hasVariants": false,
               "reviews": [
                 {
-                  "at": "2026-09-05T20:00:00+08:00",
-                  "pass": true,
-                  "mode": "到期待复习"
+                  "date": "2026-09-05",
+                  "paper": "合成历史-1",
+                  "result": "对",
+                  "by": "家长"
                 },
                 {
-                  "at": "2026-09-12T20:00:00+08:00",
-                  "pass": false,
-                  "mode": "到期待复习"
+                  "date": "2026-09-12",
+                  "paper": "合成历史-2",
+                  "result": "错",
+                  "by": "家长"
                 }
               ],
               "reviewStatus": "复习中",
@@ -272,6 +319,10 @@
               "blindFingerprint": "0000000000000000",
               "answerSource": "独立判卷",
               "answerSourceNote": "合成样例，无真实来源",
+              "answerMode": "zone",
+              "answerSlotsBy": "fixture",
+              "answerSlotsAt2": "2026-10-25",
+              "cardDir": "%E4%B9%9D%E5%B9%B4%E7%BA%A7-%E5%AD%A6%E7%94%9F%E7%94%B2/%E6%95%B0%E5%AD%A6/C0105-%E5%87%A0%E4%BD%95%E7%A4%BA%E6%84%8F%E5%9B%BE%E6%B1%82%E8%A7%92",
               "img": null,
               "md": null,
               "stem": null,
@@ -281,7 +332,11 @@
               "origPage": null,
               "origBox": null,
               "origImport": null,
-              "origBy": "make-fixture-lib"
+              "origBy": "make-fixture-lib",
+              "origRegions": null,
+              "origResolve": null,
+              "origImportResolve": null,
+              "elo": null
             },
             {
               "id": "C0106",
@@ -294,8 +349,8 @@
               "kpoints": [
                 "数据统计"
               ],
-              "causeLayer": "审式",
-              "causeCode": "W01",
+              "causeLayer": "K",
+              "causeCode": "K1",
               "causeDesc": "众数与中位数混",
               "causeConfirmed": true,
               "difficulty": "易",
@@ -317,6 +372,13 @@
               "blindFingerprint": "0000000000000000",
               "answerSource": "独立判卷",
               "answerSourceNote": "合成样例，无真实来源",
+              "answerMode": "blank",
+              "answerSlots": [
+                "90"
+              ],
+              "answerSlotsBy": "fixture",
+              "answerSlotsAt2": "2026-10-25",
+              "cardDir": "%E4%B9%9D%E5%B9%B4%E7%BA%A7-%E5%AD%A6%E7%94%9F%E7%94%B2/%E6%95%B0%E5%AD%A6/C0106-%E7%BB%9F%E8%AE%A1%E8%A1%A8%E8%AF%BB%E6%95%B0",
               "img": null,
               "md": null,
               "stem": null,
@@ -326,7 +388,11 @@
               "origPage": null,
               "origBox": null,
               "origImport": null,
-              "origBy": "make-fixture-lib"
+              "origBy": "make-fixture-lib",
+              "origRegions": null,
+              "origResolve": null,
+              "origImportResolve": null,
+              "elo": null
             },
             {
               "id": "C0107",
@@ -339,8 +405,8 @@
               "kpoints": [
                 "不等式"
               ],
-              "causeLayer": "知识",
-              "causeCode": "K01",
+              "causeLayer": "K",
+              "causeCode": "K1",
               "causeDesc": "空心实心混淆",
               "causeConfirmed": true,
               "difficulty": "易",
@@ -362,6 +428,10 @@
               "blindFingerprint": "0000000000000000",
               "answerSource": "独立判卷",
               "answerSourceNote": "合成样例，无真实来源",
+              "answerMode": "figure",
+              "answerSlotsBy": "fixture",
+              "answerSlotsAt2": "2026-10-25",
+              "cardDir": "%E4%B9%9D%E5%B9%B4%E7%BA%A7-%E5%AD%A6%E7%94%9F%E7%94%B2/%E6%95%B0%E5%AD%A6/C0107-%E6%95%B0%E8%BD%B4%E8%A1%A8%E7%A4%BA%E8%A7%A3%E9%9B%86",
               "img": null,
               "md": null,
               "stem": null,
@@ -371,7 +441,11 @@
               "origPage": null,
               "origBox": null,
               "origImport": null,
-              "origBy": "make-fixture-lib"
+              "origBy": "make-fixture-lib",
+              "origRegions": null,
+              "origResolve": null,
+              "origImportResolve": null,
+              "elo": null
             }
           ]
         },
@@ -390,8 +464,8 @@
               "kpoints": [
                 "浮力"
               ],
-              "causeLayer": "技能",
-              "causeCode": "S01",
+              "causeLayer": "S",
+              "causeCode": "S1",
               "causeDesc": "体积单位没换算",
               "causeConfirmed": true,
               "difficulty": "中",
@@ -401,14 +475,16 @@
               "hasVariants": false,
               "reviews": [
                 {
-                  "at": "2026-09-05T20:00:00+08:00",
-                  "pass": true,
-                  "mode": "到期待复习"
+                  "date": "2026-09-05",
+                  "paper": "合成历史-1",
+                  "result": "对",
+                  "by": "家长"
                 },
                 {
-                  "at": "2026-09-12T20:00:00+08:00",
-                  "pass": true,
-                  "mode": "到期待复习"
+                  "date": "2026-09-12",
+                  "paper": "合成历史-2",
+                  "result": "对",
+                  "by": "家长"
                 }
               ],
               "reviewStatus": "复习中",
@@ -424,13 +500,17 @@
               "blindFingerprint": "0000000000000000",
               "answerSource": "独立判卷",
               "answerSourceNote": "合成样例，无真实来源",
+              "answerMode": "zone",
+              "answerSlotsBy": "fixture",
+              "answerSlotsAt2": "2026-10-25",
+              "cardDir": "%E4%B9%9D%E5%B9%B4%E7%BA%A7-%E5%AD%A6%E7%94%9F%E7%94%B2/%E7%89%A9%E7%90%86/C0201-%E6%B5%AE%E5%8A%9B%E4%B8%8E%E5%AF%86%E5%BA%A6%E7%BB%BC%E5%90%88",
               "img": null,
               "md": null,
               "stem": null,
               "stemHtml": "<p>物体浸没在水中，排开水的体积是 <b>2×10⁻⁴ m³</b>，求浮力大小（g=10N/kg）。</p>\n",
               "fig": null,
               "pdf": null,
-              "origPage": "%E4%B9%9D%E5%B9%B4%E7%BA%A7/%E5%8E%9F%E5%8D%B7/C0201-%E6%95%B4%E9%A1%B5.png",
+              "origPage": null,
               "origBox": [
                 0.08,
                 0.12,
@@ -438,7 +518,11 @@
                 0.2
               ],
               "origImport": null,
-              "origBy": "make-fixture-lib"
+              "origBy": "make-fixture-lib",
+              "origRegions": null,
+              "origResolve": "lost",
+              "origImportResolve": null,
+              "elo": null
             },
             {
               "id": "C0202",
@@ -451,8 +535,8 @@
               "kpoints": [
                 "欧姆定律"
               ],
-              "causeLayer": "技能",
-              "causeCode": "S02",
+              "causeLayer": "S",
+              "causeCode": "S2",
               "causeDesc": "没取最大电阻",
               "causeConfirmed": true,
               "difficulty": "中",
@@ -474,6 +558,10 @@
               "blindFingerprint": "0000000000000000",
               "answerSource": "独立判卷",
               "answerSourceNote": "合成样例，无真实来源",
+              "answerMode": "zone",
+              "answerSlotsBy": "fixture",
+              "answerSlotsAt2": "2026-10-25",
+              "cardDir": "%E4%B9%9D%E5%B9%B4%E7%BA%A7-%E5%AD%A6%E7%94%9F%E7%94%B2/%E7%89%A9%E7%90%86/C0202-%E6%AC%A7%E5%A7%86%E5%AE%9A%E5%BE%8B%E5%8A%A8%E6%80%81%E7%94%B5%E8%B7%AF",
               "img": null,
               "md": null,
               "stem": null,
@@ -483,11 +571,19 @@
               "origPage": null,
               "origBox": null,
               "origImport": null,
-              "origBy": "make-fixture-lib"
+              "origBy": "make-fixture-lib",
+              "origRegions": null,
+              "origResolve": null,
+              "origImportResolve": null,
+              "elo": null
             }
           ]
         }
-      ]
+      ],
+      "abilities": {
+        "数学": 1549,
+        "物理": 1523
+      }
     },
     {
       "name": "学生乙",
@@ -508,8 +604,8 @@
               "kpoints": [
                 "全等三角形"
               ],
-              "causeLayer": "知识",
-              "causeCode": "K01",
+              "causeLayer": "K",
+              "causeCode": "K1",
               "causeDesc": "SAS 记成 SSA",
               "causeConfirmed": true,
               "difficulty": "中",
@@ -519,14 +615,16 @@
               "hasVariants": false,
               "reviews": [
                 {
-                  "at": "2026-09-12T20:00:00+08:00",
-                  "pass": true,
-                  "mode": "到期待复习"
+                  "date": "2026-09-12",
+                  "paper": "合成历史-1",
+                  "result": "对",
+                  "by": "家长"
                 },
                 {
-                  "at": "2026-09-19T20:00:00+08:00",
-                  "pass": true,
-                  "mode": "到期待复习"
+                  "date": "2026-09-19",
+                  "paper": "合成历史-2",
+                  "result": "对",
+                  "by": "家长"
                 }
               ],
               "reviewStatus": "复习中",
@@ -542,6 +640,13 @@
               "blindFingerprint": "0000000000000000",
               "answerSource": "独立判卷",
               "answerSourceNote": "合成样例，无真实来源",
+              "answerMode": "blank",
+              "answerSlots": [
+                "全等"
+              ],
+              "answerSlotsBy": "fixture",
+              "answerSlotsAt2": "2026-10-25",
+              "cardDir": "%E5%85%AB%E5%B9%B4%E7%BA%A7-%E5%AD%A6%E7%94%9F%E4%B9%99/%E6%95%B0%E5%AD%A6/C0301-%E5%85%A8%E7%AD%89%E4%B8%89%E8%A7%92%E5%BD%A2%E5%88%A4%E5%AE%9A",
               "img": null,
               "md": null,
               "stem": null,
@@ -551,7 +656,11 @@
               "origPage": null,
               "origBox": null,
               "origImport": null,
-              "origBy": "make-fixture-lib"
+              "origBy": "make-fixture-lib",
+              "origRegions": null,
+              "origResolve": null,
+              "origImportResolve": null,
+              "elo": null
             }
           ]
         },
@@ -570,8 +679,8 @@
               "kpoints": [
                 "一般过去时"
               ],
-              "causeLayer": "知识",
-              "causeCode": "K01",
+              "causeLayer": "K",
+              "causeCode": "K1",
               "causeDesc": "last week 没触发过去时",
               "causeConfirmed": true,
               "difficulty": "易",
@@ -593,6 +702,13 @@
               "blindFingerprint": "0000000000000000",
               "answerSource": "独立判卷",
               "answerSourceNote": "合成样例，无真实来源",
+              "answerMode": "blank",
+              "answerSlots": [
+                "visited"
+              ],
+              "answerSlotsBy": "fixture",
+              "answerSlotsAt2": "2026-10-25",
+              "cardDir": "%E5%85%AB%E5%B9%B4%E7%BA%A7-%E5%AD%A6%E7%94%9F%E4%B9%99/%E8%8B%B1%E8%AF%AD/C0302-%E8%8B%B1%E8%AF%AD%E4%B8%80%E8%88%AC%E8%BF%87%E5%8E%BB%E6%97%B6",
               "img": null,
               "md": null,
               "stem": null,
@@ -602,11 +718,18 @@
               "origPage": null,
               "origBox": null,
               "origImport": null,
-              "origBy": "make-fixture-lib"
+              "origBy": "make-fixture-lib",
+              "origRegions": null,
+              "origResolve": null,
+              "origImportResolve": null,
+              "elo": null
             }
           ]
         }
-      ]
+      ],
+      "abilities": {
+        "数学": 1523
+      }
     }
   ],
   "papers": [
@@ -697,6 +820,7 @@
         "detail": "合成样例：字迹较潦草",
         "source": "合成样例",
         "raisedAt": "2026-10-20",
+        "status": "未确认",
         "evidence": "九年级-学生甲/数学/待办证据/T101.png",
         "evidenceOk": false,
         "qRef": "第3题",
@@ -708,7 +832,8 @@
         "boxFix": "",
         "origFix": ""
       }
-    ]
+    ],
+    "doneItems": []
   },
   "figState": {
     "学生甲|C0101": {
@@ -819,48 +944,112 @@
   },
   "admit": {
     "学生甲|C0101": {
-      "ok": true,
-      "why": ""
+      "ok": false,
+      "why": "盲解指纹未通过：待重盲解"
     },
     "学生甲|C0102": {
-      "ok": true,
-      "why": ""
+      "ok": false,
+      "why": "盲解指纹未通过：待重盲解"
     },
     "学生甲|C0103": {
-      "ok": true,
-      "why": ""
+      "ok": false,
+      "why": "盲解指纹未通过：待重盲解"
     },
     "学生甲|C0104": {
-      "ok": true,
-      "why": ""
+      "ok": false,
+      "why": "盲解指纹未通过：待重盲解"
     },
     "学生甲|C0105": {
-      "ok": true,
-      "why": ""
+      "ok": false,
+      "why": "盲解指纹未通过：待重盲解"
     },
     "学生甲|C0106": {
-      "ok": true,
-      "why": ""
+      "ok": false,
+      "why": "盲解指纹未通过：待重盲解"
     },
     "学生甲|C0107": {
-      "ok": true,
-      "why": ""
+      "ok": false,
+      "why": "盲解指纹未通过：待重盲解"
     },
     "学生甲|C0201": {
-      "ok": true,
-      "why": ""
+      "ok": false,
+      "why": "盲解指纹未通过：待重盲解"
     },
     "学生甲|C0202": {
-      "ok": true,
-      "why": ""
+      "ok": false,
+      "why": "盲解指纹未通过：待重盲解"
     },
     "学生乙|C0301": {
-      "ok": true,
-      "why": ""
+      "ok": false,
+      "why": "盲解指纹未通过：待重盲解"
     },
     "学生乙|C0302": {
-      "ok": true,
-      "why": ""
+      "ok": false,
+      "why": "盲解指纹未通过：待重盲解"
+    }
+  },
+  "reviewQueue": {
+    "items": [],
+    "summary": {
+      "pending": 0,
+      "processing": 0,
+      "retry": 0,
+      "completed": 0,
+      "blocked": 0
+    }
+  },
+  "fsrsShadow": {
+    "ok": true,
+    "schemaVersion": 1,
+    "algorithmVersion": "FSRS-6-default-v1",
+    "eventVersion": "index-reviews-v1",
+    "generatedOn": "2026-12-16",
+    "sourceFingerprint": "sha256:0d5808549d4715691f07fedb865ea97e9a523aa60c58956a9681d355e2a892e7",
+    "source": {
+      "kind": "index-reviews",
+      "scope": "current-retained-index-reviews",
+      "maxDepth": 2,
+      "indexes": [
+        {
+          "file": "九年级-学生甲/数学/_索引.json",
+          "fingerprint": "sha256:c2b9c8057cb7cac0c4265dfc5b47baefea5fc54b5e206f4964b9dd24719afe85",
+          "cardCount": 7,
+          "reviewCount": 9
+        },
+        {
+          "file": "九年级-学生甲/物理/_索引.json",
+          "fingerprint": "sha256:914376990e57265a0bbd3d55488f29c7a9ed7142ec876182e8f8c4d589104afa",
+          "cardCount": 2,
+          "reviewCount": 2
+        },
+        {
+          "file": "八年级-学生乙/_索引.json",
+          "fingerprint": "sha256:3af52597602c66f4c1c2b139f0f33e23c055eb6466f63b4381f8ce9624684ce0",
+          "cardCount": 2,
+          "reviewCount": 2
+        }
+      ]
+    },
+    "summary": {
+      "indexCount": 3,
+      "cardCount": 11,
+      "reviewCount": 13,
+      "evaluatedCount": 8,
+      "firstReviewExcludedCount": 5,
+      "sameDayExcludedCount": 0,
+      "cramExcludedCount": 0
+    },
+    "metrics": {
+      "fsrs": {
+        "n": 8,
+        "brier": 0.10053825948718816,
+        "logLoss": 0.32625323987677846
+      },
+      "priorLaplacePassRate": {
+        "n": 8,
+        "brier": 0.1317361111111111,
+        "logLoss": 0.4398725521648174
+      }
     }
   },
   "_pendingSrc": {},

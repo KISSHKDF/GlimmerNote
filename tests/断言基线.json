@@ -445,7 +445,8 @@
   "neg-assertion-baseline-update.cjs": 5,
   "neg-bank-stars-and-filter-cache.cjs": 55,
   "neg-launch-dev-process.cjs": 23,
-  "neg-pending-box-pixels.cjs": 30
+  "neg-pending-box-pixels.cjs": 30,
+  "neg-cause-and-axis-20261216.cjs": 49
  },
  "full": {
   "chunk-roundtrip.cjs": 25,
@@ -669,6 +670,7 @@
   "neg-assertion-baseline-update.cjs": 5,
   "neg-bank-stars-and-filter-cache.cjs": 55,
   "neg-launch-dev-process.cjs": 23,
-  "neg-pending-box-pixels.cjs": 30
+  "neg-pending-box-pixels.cjs": 30,
+  "neg-cause-and-axis-20261216.cjs": 49
  }
 }

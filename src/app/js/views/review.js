@@ -45,8 +45,9 @@ let longOpen = false, maskOpen = false;
     reveal = false; noteVal = ''; longOpen = false; maskOpen = false;
     S.render();
   }
-  /* F-47：causeLayer 只许进白名单类名（非 K/L/S 的取值此前直接进 class 属性位 = 属性逃逸面） */
-  const layerCls = v => M.LAYER[v] ? 'tag ' + v : 'tag gray';
+  /* F-47：causeLayer 只许进白名单类名（非 K/L/S 的取值此前直接进 class 属性位 = 属性逃逸面）。
+     层归属与显示文本统一经 M.causeLayerOf / M.causeText（历史数据可能是「概念」「K1」等）。 */
+  const layerCls = c => M.LAYER[M.causeLayerOf(c)] ? 'tag ' + M.causeLayerOf(c) : 'tag gray';
   /* ★ 2026-11-09 随机速测的洗牌缓存：**模块级**、键含 学生+学科+卡数 ——
      复核发现：放 setup() 闭包里时，任何整页重绘（切学生/自动重读/落库后重绘）都会重跑 setup
      ⇒ 随机池静默重洗，与"画界面不重抽、点「🎲 换一批」才重洗"的承诺矛盾。
@@ -348,7 +349,7 @@ let longOpen = false, maskOpen = false;
       '<div class="rv-meta adm"><span class="tag sj" style="background:' + U.sjColor(x.subject) + '">' + U.esc(x.kid + '·' + x.subject) + '</span>' +
       '<b class="num">' + U.esc(c.id) + '</b><span class="tag gray">' + U.esc(c.type || '题目') + '</span>' +
       '<span class="diff-' + U.esc(c.difficulty) + ' diff-tag">' + U.esc(c.difficulty || '') + '</span>' +
-      '<span class="' + layerCls(c.causeLayer) + '">' + U.esc((c.causeLayer || '') + (c.causeCode || '')) + '</span>' +
+      '<span class="' + layerCls(c) + '">' + U.esc(M.causeText(c)) + '</span>' +
       (c.errorCount > 1 ? '<span class="tag bad num">重做错过 ' + c.errorCount + ' 次</span>' : '') +
       (staleDays > 0 ? '<span class="tag gray num">入册 ' + staleDays + ' 天</span>' : '') +
       (M.dueInfo(c).code === 'due' ? '<span class="tag bad">' + M.dueInfo(c).label + '</span>' : '') + '</div>' +
@@ -436,7 +437,7 @@ let longOpen = false, maskOpen = false;
       '<div class="wrong-ans"><b>当时错答：</b>' + U.esc(c.studentAnswer || '—') + '</div>' +
       '</div>' +
       (masked ? '<div class="small muted rv-maskhint">🙈 答案已遮罩 —— 点上面那块（或按 M）看清</div>' : '') +
-      '<div class="cause-box"><span class="adm ' + layerCls(c.causeLayer) + '">' + U.esc((c.causeLayer || '') + (c.causeCode || '')) + ' ' + (M.LAYER[c.causeLayer] ? M.LAYER[c.causeLayer].name : '') + '</span>' +
+      '<div class="cause-box"><span class="adm ' + layerCls(c) + '">' + U.esc(M.causeText(c)) + ' ' + (M.LAYER[M.causeLayerOf(c)] ? M.LAYER[M.causeLayerOf(c)].name : '') + '</span>' +
       '<div class="cause-x">' + U.esc(c.causeDesc || '（无错因说明）') + '</div>' +
       (c.causeConfirmed === false ? '<div class="small cause-warn adm">⚠ 错因未经孩子口述确认，判分前先问问当时怎么想的</div>' : '') + '</div>' +
       (c.img ? '<div class="ans-fig"><img class="rv-img rv-img-s" src="' + U.esc(H.asset(c.img)) + '" alt="原卷核对"></div>' : '') +

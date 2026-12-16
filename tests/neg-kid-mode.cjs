@@ -55,7 +55,7 @@ console.log('\n══ ③ 做题屏的家长向信号都在 adm 覆盖内 ══
   const cases = [
     ['meta 行（学生·学科 / 卡号 / 难度 / 错因码 / 重做次数 / 入册天数）', /class="rv-meta adm"/],
     ['对·半对·错 计数', /<span class="adm">' \+ ztag\('ok'/],
-    ['错因码（causeLayer + causeCode）', /class="adm ' \+ layerCls\(c\.causeLayer\)/],
+    ['错因码（causeLayer + causeCode）', /class="adm ' \+ layerCls\(c\)/],
     ['「错因未经孩子口述确认」提示', /cause-warn adm"/],
   ];
   for (const [what, re] of cases) A(`  ${what}`, re.test(review), '');

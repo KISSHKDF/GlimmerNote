@@ -17,8 +17,8 @@
       "kpoints": [
         "有理数运算"
       ],
-      "causeLayer": "技能",
-      "causeCode": "S01",
+      "causeLayer": "S",
+      "causeCode": "S1",
       "causeDesc": "先加后乘",
       "causeConfirmed": true,
       "difficulty": "易",
@@ -28,19 +28,22 @@
       "hasVariants": false,
       "reviews": [
         {
-          "at": "2026-09-05T20:00:00+08:00",
-          "pass": true,
-          "mode": "到期待复习"
+          "date": "2026-09-05",
+          "paper": "合成历史-1",
+          "result": "对",
+          "by": "家长"
         },
         {
-          "at": "2026-09-12T20:00:00+08:00",
-          "pass": true,
-          "mode": "到期待复习"
+          "date": "2026-09-12",
+          "paper": "合成历史-2",
+          "result": "对",
+          "by": "家长"
         },
         {
-          "at": "2026-09-19T20:00:00+08:00",
-          "pass": true,
-          "mode": "到期待复习"
+          "date": "2026-09-19",
+          "paper": "合成历史-3",
+          "result": "对",
+          "by": "家长"
         }
       ],
       "reviewStatus": "复习中",
@@ -75,8 +78,8 @@
       "kpoints": [
         "一元二次方程"
       ],
-      "causeLayer": "知识",
-      "causeCode": "K01",
+      "causeLayer": "K",
+      "causeCode": "K1",
       "causeDesc": "漏排等于零",
       "causeConfirmed": true,
       "difficulty": "中",
@@ -114,8 +117,8 @@
       "kpoints": [
         "反比例函数"
       ],
-      "causeLayer": "知识",
-      "causeCode": "K02",
+      "causeLayer": "K",
+      "causeCode": "K2",
       "causeDesc": "k=xy 记反",
       "causeConfirmed": true,
       "difficulty": "易",
@@ -125,24 +128,28 @@
       "hasVariants": false,
       "reviews": [
         {
-          "at": "2026-09-05T20:00:00+08:00",
-          "pass": true,
-          "mode": "到期待复习"
+          "date": "2026-09-05",
+          "paper": "合成历史-1",
+          "result": "对",
+          "by": "家长"
         },
         {
-          "at": "2026-09-12T20:00:00+08:00",
-          "pass": true,
-          "mode": "到期待复习"
+          "date": "2026-09-12",
+          "paper": "合成历史-2",
+          "result": "对",
+          "by": "家长"
         },
         {
-          "at": "2026-09-19T20:00:00+08:00",
-          "pass": true,
-          "mode": "到期待复习"
+          "date": "2026-09-19",
+          "paper": "合成历史-3",
+          "result": "对",
+          "by": "家长"
         },
         {
-          "at": "2026-09-26T20:00:00+08:00",
-          "pass": true,
-          "mode": "到期待复习"
+          "date": "2026-09-26",
+          "paper": "合成历史-4",
+          "result": "对",
+          "by": "家长"
         }
       ],
       "reviewStatus": "已掌握",
@@ -177,8 +184,8 @@
       "kpoints": [
         "一次函数"
       ],
-      "causeLayer": "审式",
-      "causeCode": "W01",
+      "causeLayer": "K",
+      "causeCode": "K1",
       "causeDesc": "把斜率当成截距",
       "causeConfirmed": true,
       "difficulty": "中",
@@ -216,8 +223,8 @@
       "kpoints": [
         "平行线性质"
       ],
-      "causeLayer": "知识",
-      "causeCode": "K01",
+      "causeLayer": "K",
+      "causeCode": "K1",
       "causeDesc": "同位角与内错角混",
       "causeConfirmed": true,
       "difficulty": "易",
@@ -227,14 +234,16 @@
       "hasVariants": false,
       "reviews": [
         {
-          "at": "2026-09-05T20:00:00+08:00",
-          "pass": true,
-          "mode": "到期待复习"
+          "date": "2026-09-05",
+          "paper": "合成历史-1",
+          "result": "对",
+          "by": "家长"
         },
         {
-          "at": "2026-09-12T20:00:00+08:00",
-          "pass": false,
-          "mode": "到期待复习"
+          "date": "2026-09-12",
+          "paper": "合成历史-2",
+          "result": "错",
+          "by": "家长"
         }
       ],
       "reviewStatus": "复习中",
@@ -266,8 +275,8 @@
       "kpoints": [
         "数据统计"
       ],
-      "causeLayer": "审式",
-      "causeCode": "W01",
+      "causeLayer": "K",
+      "causeCode": "K1",
       "causeDesc": "众数与中位数混",
       "causeConfirmed": true,
       "difficulty": "易",
@@ -308,8 +317,8 @@
       "kpoints": [
         "不等式"
       ],
-      "causeLayer": "知识",
-      "causeCode": "K01",
+      "causeLayer": "K",
+      "causeCode": "K1",
       "causeDesc": "空心实心混淆",
       "causeConfirmed": true,
       "difficulty": "易",
