@@ -304,9 +304,13 @@ function pidAlive(pid) {
    修前注释描述了"心跳刷新 + HEARTBEAT_STALE_MS"，代码里从来没有，已删）。
 
    启动时间来源（两侧必须同源，比较才有意义）：
-     · Windows：PowerShell `(Get-Process -Id N).StartTime.ToFileTime()` —— 内核在进程创建时记下的
-       FILETIME，事后校时不改变它；代价是**每个取锁的进程**多一次 PowerShell 冷启动（实测量级
-       数百毫秒，杀软扫描时更久）。这是正确性换来的，不是"零开销"。
+     · 本进程（pid === process.pid）：`Date.now() - process.uptime()*1000`（单调时钟 + 墙钟，实测与
+       Windows StartTime 相差 ~47ms，判据容差 3s）。旧实现连自己取锁都要 PowerShell 冷启动，
+       2026-12-17 全量门禁并行时实测 2.4~2.8s，超过旧 2500ms 超时 ⇒ startedAt 写 0，PID 复用
+       判据被静默降级且每次写盘都白等约 2s。自启动时间必须零子进程、永远拿得到。
+     · Windows 其它 PID：PowerShell `(Get-Process -Id N).StartTime.ToFileTime()` —— 内核在进程创建时
+       记下的 FILETIME，事后校时不改变它。超时从 2500ms 提到 10000ms（同一轮全量实测冷启动
+       可到 2.8s；超短会在高负载下随机退化）。只有锁被别人占用/疑似僵尸时才查别的 PID。
      · Linux：/proc/<pid>/stat 第 22 字段（开机后的 jiffies）+ /proc/stat 的 btime。2026-11-05 补上，
        修前 Linux 恒返回 0 ⇒ H1 判据在 Linux 上从未被测试真正执行过（复核 P2-4）。
      · 其他平台 / 查不到 ⇒ 0（调用方退回旧判据，**绝不**拿当前时刻冒充，见 P1-3）。
@@ -320,14 +324,12 @@ function readProcStartTime(pid) {
   if (process.platform === 'win32') {
     try {
       /* ⚠ 用 ToFileTime()（FILETIME，100ns 单位）—— 实测 UtcTicks 在管道环境下输出空/转型得 0。 */
-      /* ⚠ 2026-11-05（CI 偶发红两次后定位）：单次超从 5000ms 降到 **2500ms**。
-       *   背景：PowerShell 冷启动在慢机器/杀软扫描时可能好几秒；原 5 秒超时会让
-       *   **每一次判活**都阻塞那么久（等锁轮询里反复付这个代价）⇒ "立刻清掉僵尸锁"
-       *   变成"等好几秒才清"，CI 实测 5062ms。
-       *   实测本机冷启动约 220ms，2.5 秒留足余量；查不到就返回 0，
-       *   调用方退回**旧判据**（保守：宁可等，也不误删别人的锁）⇒ 降超时不会引入误删。 */
-      const out = execFileSync('powershell', ['-NoProfile', '-Command',
-        '(Get-Process -Id ' + pid + ' -ErrorAction Stop).StartTime.ToFileTime()'], { encoding: 'utf8', timeout: 2500, stdio: ['ignore', 'pipe', 'ignore'] });
+      /* ⚠ 2026-12-17：本机全量门禁并发时 PowerShell 冷启动实测 2.4~2.8s（旧 2500ms 超时频繁
+         返回 0）。本进程已不需要走这里（见 procStartTime 的 uptime 分支）；其它 PID 只在锁被
+         占用时查询，给 10s 预算避免高负载下把"未知"误当"通道不可用"。仍失败才返回 0，调用方
+         保守退回旧判据。 */
+      const out = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+        '(Get-Process -Id ' + pid + ' -ErrorAction Stop).StartTime.ToFileTime()'], { encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] });
       const ft = Number(String(out).trim());
       return Number.isFinite(ft) && ft > 0 ? Math.floor(ft / 10000) - 11644473600000 : 0;
     } catch { return 0; }
@@ -348,6 +350,13 @@ function procStartTime(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return 0;
   const hit = procStartCache.get(pid);
   if (hit && (pid === process.pid || Date.now() - hit.at < PROC_START_TTL_MS)) return hit.t;
+  /* 本进程启动时间：Node 自己就有单调时钟，不必起 PowerShell（旧实现每次取锁白等约 2s，
+     高负载下还会超时写 0）。只算一次并永久缓存，避免墙钟校准改变它。 */
+  if (pid === process.pid) {
+    const self = Math.round(Date.now() - process.uptime() * 1000);
+    if (self > 0) procStartCache.set(pid, { t: self, at: Date.now() });
+    return self > 0 ? self : 0;
+  }
   const t = readProcStartTime(pid);
   /* 查不到（0）不缓存：下一轮再试，避免一次超时把"未知"钉死 */
   if (t) procStartCache.set(pid, { t, at: Date.now() });

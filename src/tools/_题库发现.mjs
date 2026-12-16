@@ -45,12 +45,40 @@ export const SKIP_DIR_RE = /(作业|假期)/;
  *
  *  ⚠ 目录名以 `_` / `.` 开头 ⇒ 跳过**目录**；但**文件**要单独判 `_索引.json`
  *    —— 否则 `_索引.json` 自己被 `_` 前缀规则挡掉，一个学生都找不到。 */
+/* 库根名册元数据（fixtures\库-最小 与 make-demo-lib 的根 `_索引.json`）：
+   `{schemaVersion, students:[…], grades:[…], subjectDirs:{…}}` —— 它**不是**学生册，
+   没有 `student/items/subjects`。旧扫描把它当学生册交给 `_标记复习.mjs::readIndex`
+   的严格形状校验 ⇒ 生成状态在「组卷准入」通道整链失败，演示库生成器与最小夹具都跑不到头。
+   只在起始目录（库根）识别并跳过这类元数据；合法的根学生册（带 items/subjects 或 student）
+   仍照常发现。解析失败不跳过：保留给下游的严格读取响亮报错，不能静默当成没这个文件。 */
+function isRootMetadataIndex(file) {
+  try {
+    if (fs.statSync(file).size > 64 * 1024) return false;
+    const text = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+    const j = JSON.parse(text);
+    return !!j && typeof j === 'object' && !Array.isArray(j)
+      && Array.isArray(j.students) && j.student == null
+      && !Array.isArray(j.items)
+      && !(j.subjects && typeof j.subjects === 'object' && !Array.isArray(j.subjects));
+  } catch { return false; }
+}
+
 export function indexFiles(dir, acc = [], maxDepth = Infinity) {
+  return scanIndexFiles(dir, acc, maxDepth, true);
+}
+
+function scanIndexFiles(dir, acc, maxDepth, isStart) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (!e.isDirectory()) { if (e.name === '_索引.json') acc.push(path.join(dir, e.name)); continue; }
+    if (!e.isDirectory()) {
+      if (e.name === '_索引.json') {
+        const file = path.join(dir, e.name);
+        if (!(isStart && isRootMetadataIndex(file))) acc.push(file);
+      }
+      continue;
+    }
     if (e.name.startsWith('_') || e.name.startsWith('.')) continue;
     if (SKIP_DIR_RE.test(e.name)) continue;
-    if (maxDepth > 0) indexFiles(path.join(dir, e.name), acc, maxDepth - 1);
+    if (maxDepth > 0) scanIndexFiles(path.join(dir, e.name), acc, maxDepth - 1, false);
   }
   return acc;
 }

@@ -446,7 +446,8 @@
   "neg-bank-stars-and-filter-cache.cjs": 55,
   "neg-launch-dev-process.cjs": 23,
   "neg-pending-box-pixels.cjs": 30,
-  "neg-cause-and-axis-20261216.cjs": 49
+  "neg-cause-and-axis-20261216.cjs": 49,
+  "neg-root-meta-index-20261216.cjs": 9
  },
  "full": {
   "chunk-roundtrip.cjs": 25,
@@ -671,6 +672,7 @@
   "neg-bank-stars-and-filter-cache.cjs": 55,
   "neg-launch-dev-process.cjs": 23,
   "neg-pending-box-pixels.cjs": 30,
-  "neg-cause-and-axis-20261216.cjs": 49
+  "neg-cause-and-axis-20261216.cjs": 49,
+  "neg-root-meta-index-20261216.cjs": 9
  }
 }

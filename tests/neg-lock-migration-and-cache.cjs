@@ -170,13 +170,25 @@ function scenario(modUrl) {
   /* ══════════ ④ P1-2 / P1-3：启动时间缓存与兜底 ══════════ */
   console.log('\n══ ④ 启动时间：缓存在 PID 死亡后作废；查不到写 0 ══');
   const m = await import(pathToFileURL(SRC).href);
-  const self = m.__test_procStartTime(process.pid);
+  /* ★ 2026-12-17：本进程走 uptime 计算（瞬时）；**其它 PID** 仍走 PowerShell 冷启动
+     （2026-12-17 超时由 2.5s 提到 10s；全量并行时实测冷启动可达 2.8s）。0 在产品里的语义是
+     「本轮未知，保守退回旧判据」，不是数据错误；测试要判的是「平台通道可用」，不该把一次超时
+     当永久不可用。最多重试 3 次，仍为 0 才判红。 */
+  const pollStart = async (pid) => {
+    let t = 0;
+    for (let i = 0; i < 3 && !(t > 0); i++) {
+      t = m.__test_procStartTime(pid);
+      if (!(t > 0) && i < 2) await new Promise(r => setTimeout(r, 250));
+    }
+    return t;
+  };
+  const self = await pollStart(process.pid);
   const supported = process.platform === 'win32' || process.platform === 'linux';
   if (supported) {
     A('本进程启动时间可查（平台通道可用）', self > 0 && self <= Date.now(), String(self));
     const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 20000)'], { stdio: 'ignore' });
     await new Promise(r => setTimeout(r, 300));
-    const t1 = m.__test_procStartTime(child.pid);
+    const t1 = await pollStart(child.pid);
     A('子进程启动时间可查', t1 > 0, String(t1));
     A('缓存里有子进程的条目', m.__test_procStartCache.has(child.pid));
     child.kill();

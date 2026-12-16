@@ -1,6 +1,6 @@
 {
   "version": 3,
-  "generatedAt": "2026-10-24T09:53:00.129Z",
+  "generatedAt": "2026-12-16T14:14:34.879Z",
   "data": [
     {
       "name": "学生A",
@@ -21,8 +21,8 @@
               "kpoints": [
                 "有理数加法"
               ],
-              "causeLayer": "知识",
-              "causeCode": "K01",
+              "causeLayer": "K",
+              "causeCode": "K1",
               "causeDesc": "进位加法算错",
               "causeConfirmed": true,
               "difficulty": "易",
@@ -32,15 +32,16 @@
               "hasVariants": false,
               "reviews": [
                 {
-                  "at": "2026-10-02T20:00:00+08:00",
-                  "pass": true,
-                  "mode": "到期待复习"
+                  "date": "2026-10-02",
+                  "paper": "合成历史-1",
+                  "result": "对",
+                  "by": "家长"
                 }
               ],
               "reviewStatus": "复习中",
               "reviewCount": 1,
               "passStreak": 1,
-              "lastReviewedAt": "2026-10-02T20:00:00+08:00",
+              "lastReviewedAt": "2026-10-02",
               "nextDue": "2026-10-05",
               "masteredAt": null,
               "blindStatus": "已通过",
@@ -50,16 +51,21 @@
               "blindFingerprint": "0000000000000000",
               "answerSource": "独立判卷",
               "answerSourceNote": "合成样例，无真实来源",
+              "cardDir": "%E4%B9%9D%E5%B9%B4%E7%BA%A7/%E6%95%B0%E5%AD%A6/S0001-%E7%A4%BA%E4%BE%8B%E5%8A%A0%E6%B3%95",
               "img": null,
               "md": null,
               "stem": null,
-              "stemHtml": "<p>计算 <b>1 + 1 = ____</b>。</p>\r\n",
+              "stemHtml": "<p>计算 <b>1 + 1 = ____</b>。</p>\n",
               "fig": null,
               "pdf": null,
               "origPage": null,
               "origBox": null,
               "origImport": null,
-              "origBy": "合成样本"
+              "origBy": "合成样本",
+              "origRegions": null,
+              "origResolve": null,
+              "origImportResolve": null,
+              "elo": null
             }
           ]
         },
@@ -78,8 +84,8 @@
               "kpoints": [
                 "浮力方向"
               ],
-              "causeLayer": "知识",
-              "causeCode": "K02",
+              "causeLayer": "K",
+              "causeCode": "K2",
               "causeDesc": "浮力方向记反",
               "causeConfirmed": true,
               "difficulty": "易",
@@ -101,20 +107,28 @@
               "blindFingerprint": "",
               "answerSource": "",
               "answerSourceNote": "",
+              "cardDir": "%E4%B9%9D%E5%B9%B4%E7%BA%A7/%E7%89%A9%E7%90%86/S0002-%E7%A4%BA%E4%BE%8B%E6%B5%AE%E5%8A%9B",
               "img": null,
               "md": null,
               "stem": null,
-              "stemHtml": "<p>物体浸没在水中受到的浮力方向是？</p>\r\n",
+              "stemHtml": "<p>物体浸没在水中受到的浮力方向是？</p>\n",
               "fig": null,
               "pdf": null,
               "origPage": null,
               "origBox": null,
               "origImport": null,
-              "origBy": "合成样本"
+              "origBy": "合成样本",
+              "origRegions": null,
+              "origResolve": null,
+              "origImportResolve": null,
+              "elo": null
             }
           ]
         }
-      ]
+      ],
+      "abilities": {
+        "数学": 1518
+      }
     }
   ],
   "papers": [
@@ -164,7 +178,8 @@
     "alignProblems": {},
     "ids": [],
     "dupId": [],
-    "items": []
+    "items": [],
+    "doneItems": []
   },
   "figState": {
     "学生A|S0001": {
@@ -194,12 +209,64 @@
   },
   "admit": {
     "学生A|S0001": {
-      "ok": true,
-      "why": ""
+      "ok": false,
+      "why": "盲解指纹未通过：待重盲解"
     },
     "学生A|S0002": {
       "ok": false,
       "why": "盲解未过：未盲解"
+    }
+  },
+  "reviewQueue": {
+    "items": [],
+    "summary": {
+      "pending": 0,
+      "processing": 0,
+      "retry": 0,
+      "completed": 0,
+      "blocked": 0
+    }
+  },
+  "fsrsShadow": {
+    "ok": true,
+    "schemaVersion": 1,
+    "algorithmVersion": "FSRS-6-default-v1",
+    "eventVersion": "index-reviews-v1",
+    "generatedOn": "2026-12-16",
+    "sourceFingerprint": "sha256:f8380af8c4ed30b2dd9b794f673f3dd586dc1570155ec1e3ebe5ed57ce0b95cf",
+    "source": {
+      "kind": "index-reviews",
+      "scope": "current-retained-index-reviews",
+      "maxDepth": 2,
+      "indexes": [
+        {
+          "file": "九年级/_索引.json",
+          "fingerprint": "sha256:d096a69623ed41855990e765da6771cbf5d1d6148b09f53e54f53a1ed2be4a5e",
+          "cardCount": 2,
+          "reviewCount": 1
+        }
+      ]
+    },
+    "summary": {
+      "indexCount": 1,
+      "cardCount": 2,
+      "reviewCount": 1,
+      "evaluatedCount": 0,
+      "firstReviewExcludedCount": 1,
+      "sameDayExcludedCount": 0,
+      "cramExcludedCount": 0
+    },
+    "metrics": {
+      "fsrs": {
+        "n": 0,
+        "brier": null,
+        "logLoss": null
+      },
+      "priorLaplacePassRate": {
+        "n": 0,
+        "brier": null,
+        "logLoss": null
+      }
     }
   },
   "_pendingSrc": {},

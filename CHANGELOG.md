@@ -20,6 +20,23 @@
 
 
 
+## [2026.12.16.03] - 2026-12-16 · 根元数据索引不再被误当学生册，合成夹具与演示库可重建
+
+**变更分类**：Fixed
+**升级影响**：不迁移用户数据、不改数据格式。真实库根没有元数据 `_索引.json`（该修复只影响开发/测试夹具与 `scripts\make-demo-lib.mjs`）；写锁仅优化本进程启动时间的取值方式，锁文件字段与判据口径不变。
+
+### 根因与修复
+
+- **库根元数据 `_索引.json` 被当成学生册**（[ `_题库发现.mjs`](src/tools/_题库发现.mjs)）：`fixtures\库-最小\_索引.json` 与 `make-demo-lib.mjs` 写出的根索引是 `{schemaVersion, students, grades, subjectDirs}` 库级名册，没有 `student/items/subjects`。`indexFiles()` 原先一律返回，`_标记复习.mjs` 的严格索引校验在「组卷准入」通道抛「安全读 结构异常」⇒ `生成状态.mjs` 在最小夹具与演示库上整体失败（`make-demo-lib.mjs` 实际无法完成）。现在只在**起始目录**识别 `students` 数组且无 `student`/`items`/`subjects` 的小体积 JSON 元数据并跳过；真正的根学生册照常发现；嵌套目录同形状文件、损坏 JSON、未知形状都不猜测跳过，仍交给严格读取响亮报错。
+- **最小夹具复习形状与错因码过期**（[`fixtures\库-最小\九年级\_索引.json`](fixtures/库-最小/九年级/_索引.json)）：S0001 仍是 `{at,pass,mode:'到期待复习'}` + `知识/K01`，FSRS 影子评估对其报 `reviews[0].date 日期不合法`。按现行真源规范为 `{date,result,paper,by}` + `K/K1`，`K2`；重新生成 `fixtures\库-最小\_状态.json` 后 `fsrsShadow.ok=true`，演示库生成器实跑 `fsrsShadow.ok=true` 且 20 条评估样本。
+- **写锁每次取锁白等约 2 秒**（[`src\tools\_安全写.mjs`](src/tools/_安全写.mjs)）：以前连本进程自己的启动时间也走 PowerShell `(Get-Process).StartTime.ToFileTime()`；2026-12-17 全量门禁并行时实测 2.4~2.8s，超过旧 2500ms 超时后返回 0、锁里 `startedAt=0`，PID 复用判据在测试中随机降级（full 连续两次红在 `neg-lock-reclaim-race` / `neg-lock-migration-and-cache`）。现在本进程启动时间直接用 `Date.now() - process.uptime()*1000` 并永久缓存（实测与 OS StartTime 差约 47ms，比较容差 3s）；其它 PID 仍走 OS FILETIME，超时提到 10000ms。独立探针旧路径约 2517ms → 新路径约 166ms（含 Node 启动），每次写工具取锁省去约 2.3s 的 PowerShell 冷启动；跨进程校验（测试里另一进程比对锁的 `startedAt`）仍通过。
+
+### 回归断言
+
+- 新增 [`tests\neg-root-meta-index-20261216.cjs`](tests/neg-root-meta-index-20261216.cjs)：9 条断言。根元数据跳过 / 正常学生及年级索引不误伤 / 根学生册不误跳过 / 元数据形状只认起始目录 / 损坏 JSON 不猜测跳过 / 真生成器在最小夹具退出 0 并得到学生A+2卡+`fsrsShadow.ok=true` / `make-demo-lib.mjs` 实跑 2 学生 18 卡且影子可算 / 阴性自证（关闭跳过判据则根元数据被当学生册返回）。挂入 `unitTests`（quick/full）。
+- 既有 `neg-libfind-convergence`(13)、`neg-tool-convergence`(89)、`fixtures-smoke`(15)、`neg-card-shape-reviews`(5)、`verify-variant-retrieval`(23)、`neg-fsrs-evaluation`(52)、`neg-cause-and-axis-20261216`(49) 复跑全部 PASS。
+- 测试稳定性（[`tests\neg-lock-migration-and-cache.cjs`](tests/neg-lock-migration-and-cache.cjs)）：进程启动时间通道为每次 PowerShell 冷启动（单次超时 2.5s），并行全量门禁下偶发超时返回 0 会误判「平台通道不可用」。动态段改为最多重试 3 次（每次间隔 250ms），仍为 0 才判红；产品侧 `procStartTime` 的「0=本轮未知、保守回退旧判据」语义不变。
+
 ## [2026.12.16.02] - 2026-12-16 · 折线图坐标轴与错因层口径修复 + 合成库复习形状对齐
 
 **变更分类**：Fixed / Changed
