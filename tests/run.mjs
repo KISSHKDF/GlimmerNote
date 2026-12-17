@@ -1262,6 +1262,10 @@ const unitTests = [
      旧 indexFiles 把它交给严格读取导致生成状态失败、演示库生成器跑不完。零库依赖
      （只读源码 + 临时目录自建夹具 + 真生成器实跑）。 */
   ['neg-root-meta-index-20261216.cjs'],
+  /* ★ 2026-12-17：打印态页脚残留 skip-link「跳到主要内容」+ 多出一页。
+     根因是 .skip-link 在 #app 之外、旧打印隐藏规则 #app>* 管不到；补 @media print 隐藏。
+     零库依赖（只读源码 + 正则，含阴性自证）。 */
+  ['neg-print-chrome-20261217.cjs'],
   /* ★ 2026-12-10（W-3 FSRS 影子估计）：新模块 `src\tools\_fsrs.mjs` 按 FSRS-6 公式原文实现
      "今天还记得的概率 R"，**只算不用**（不参与任何排期）。公式真源逐行核对过：
      open-spaced-repetition/awesome-fsrs wiki「The Algorithm」。

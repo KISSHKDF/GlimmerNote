@@ -20,6 +20,28 @@
 
 
 
+## [2026.12.17.01] - 2026-12-17 · 单题预览打印不再残留「跳到主要内容」skip-link
+
+**变更分类**：Fixed
+**升级影响**：纯前端打印样式，不改数据格式、不迁移用户数据。仅在 `@media print` 隐藏 `#app` 之外的 `.skip-link`；屏幕态焦点可达的无障碍跳转链接保留。单题预览的答案区若内容超出一页仍会自然续页，本次不改变分页策略。
+
+### 根因
+
+- `index.html` 的 `.skip-link` 位于 `#app` 之外，旧打印清理只写 `@media print { #app>*{display:none !important} }`，管不到它；屏幕态靠 `translateY(-180%)` 藏起，在分页媒体里却会被印出来。
+- 2026-12-17 用真实 Edge `Page.printToPDF` 打开 `M0001` 单题预览实测：第 1 页页脚出现蓝色「跳到主要内容」，同时内容被挤成 2 页；其余 8 个抽样（覆盖 2 学生全部 8 个学生×学科组合）没有该字样。数据本体无缺；属于打印期界面洁净度缺陷。
+
+### 改法
+
+- [src/app/css/app.css](src/app/css/app.css) 的打印区新增 `@media print{ .skip-link{display:none !important} }`，只影响打印媒体；屏幕读屏/键盘跳转入口不变。
+- 新增 [tests/neg-print-chrome-20261217.cjs](tests/neg-print-chrome-20261217.cjs)：断言打印态显式隐藏、`.skip-link` 仍在 `#app` 之外的根因夹具成立、既有 `#app>*` 打印隔离未丢、屏幕态未被全局隐藏、以及删掉规则后判据必红的阴性自证（5 条）。
+- 已挂入 `tests/run.mjs` 的 `unitTests`（quick/full）。
+
+### 回归断言
+
+- 新增 5 条静态/阴性断言，直接运行 `node tests\neg-print-chrome-20261217.cjs` 实测 PASS（断言=5）。
+- 本轮完整 `tests\run.mjs full`、`tools\lint.mjs`、`tests\portability.cjs` 与发布链路结果见本次发布回执；修复前已用真实无头 Edge 打印复现，修复后同一入口复验页脚无 skip-link。
+
+
 ## [2026.12.16.03] - 2026-12-16 · 根元数据索引不再被误当学生册，合成夹具与演示库可重建
 
 **变更分类**：Fixed

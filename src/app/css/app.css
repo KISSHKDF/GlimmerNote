@@ -706,6 +706,10 @@ textarea{width:100%;resize:vertical;min-height:64px;line-height:1.7}
 .health-banner code{background:var(--surface3);padding:1px 5px;border-radius:5px}
 .sb-bad{color:var(--bad-ink);font-weight:700}
 @media print{ .health-banner{display:none !important} }   /* 红条不上卷 */
+/* 2026-12-17：skip-link 在 #app 之外，原 `#app>*{display:none}` 管不到它。
+   单题预览打印实测会在页脚印出「跳到主要内容」，并把答案区挤到第二页。
+   打印时显式隐藏该无障碍跳转链接（屏幕态不受影响）。 */
+@media print{ .skip-link{display:none !important} }
 
 /* ---------- 打印 ---------- */
 .print-area{display:none}
