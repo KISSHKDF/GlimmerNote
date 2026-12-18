@@ -555,6 +555,7 @@ switch (action) {
     const lane = String(opt.lane || '1') === '2' ? 'lane2' : 'lane1';
     const lanes = loadLanes();
     const log = [];
+    const assumedCleared = [];
     for (const [id, v] of pairs) {
       const it = map[id];
       if (!it) fail('编号 ' + id + ' 不在 ' + opt.student + ' 库中');
@@ -578,6 +579,17 @@ switch (action) {
       it.blindFingerprint = fp;
       it.blindFingerprintVer = 3;
       it.blindAnswerRequired = true;
+      /* ★ 2026-12-18（第三轮全量核实）：`blindFpAssumed` 是"指纹是补登记的、假设题干没改过"的
+         历史警示。现在两路都按当前题面重新独立解题并落下 v3 指纹时，这个假定已经被新证据取代：
+         清掉 boolean（保留 blindFpAssumedAt 作为历史，另记 clearedAt），门禁的 assumedFp 告警
+         才会真实归零。**只跑一路 / 指纹不等 / 非通过时不销** —— 否则就是洗白。 */
+      if (it.blindFpAssumed && VERIFIED.includes(composed) && rec.lane1 && rec.lane2 &&
+          Number(rec.lane1.fpVer || 1) >= 3 && Number(rec.lane2.fpVer || 1) >= 3 &&
+          rec.lane1.fp === fp && rec.lane2.fp === fp) {
+        it.blindFpAssumed = false;
+        it.blindFpAssumedClearedAt = date;
+        assumedCleared.push(id);
+      }
       /* 顺带补 answerSource（见 fillAnswerSource 注释）：只补字段缺失/空串的卡，已有值一律不动 */
       const asVal = fillAnswerSource(it, rec);
       log.push(`   ${id} ${lane} → ${st} ｜ 合成=${composed}  fp=${fp}` +
@@ -596,6 +608,7 @@ switch (action) {
     saveLanes(lanes);
     console.log(`已录入盲解结论 ${pairs.length} 条（${opt.student} · ${lane} · ${date}）`);
     console.log(log.join('\n'));
+    if (assumedCleared.length) console.log(`已清除假设指纹标记 ${assumedCleared.length} 条（两路新指纹一致）：${assumedCleared.join(',')}`);
     break;
   }
 

@@ -20,6 +20,28 @@
 
 
 
+## [2026.12.18.01] - 2026-12-18 · 两路重盲解通过后自动清除「假设指纹」标记
+
+**变更分类**：Fixed
+**升级影响**：不改数据格式、不迁移用户数据。只影响 `_盲解复核.mjs` 的 `录入/批量` 在两路都按当前题面重新独立解题、指纹均对上当前值时的写回：把 `blindFpAssumed` 置 false 并记录 `blindFpAssumedClearedAt`（保留 `blindFpAssumedAt` 历史）；只跑一路或指纹不等时不清，告警照旧。
+
+### 根因
+
+- `blindFpAssumed` 是早年为旧盲解结论补指纹时打的“假设题干没改过”旗标；此前没有任何代码路径会在真正两路重解后清掉它，导致三轮全量核实报告里的 `assumedFp 198` 即使重解也无法销账。
+- 2026-12-18 第三轮对 238 张历史告警卡重做两路独立盲解后，只能手工改旗标才能让门禁计数归零；这会把“有证据的复查”变成不可复核的数据手改。
+
+### 改法
+
+- [src/tools/_盲解复核.mjs](src/tools/_盲解复核.mjs) 的 `批量`：仅当 `composed` 为通过、两路都 `fpVer>=3` 且两路 `fp===当前题面指纹` 时，清 `blindFpAssumed=false`、写 `blindFpAssumedClearedAt=date` 并打印清除清单；否则保留告警。
+- 新增 [tests/neg-blind-assumed-clear.cjs](tests/neg-blind-assumed-clear.cjs)：20 条断言，覆盖单路不清、两路一致才清、两路之间改题干指纹不等不清、门禁 `meta.assumedFp` 真下降、历史 `blindFpAssumedAt` 保留、幂等；含阴性自证（单路与指纹不等两种场景都不会清）。
+- 测试临时目录前缀 `gn-assumed-clear-` 登记进 [tests/_测试环境.cjs](tests/_测试环境.cjs)；[tests/neg-v2-pagesmoke.cjs](tests/neg-v2-pagesmoke.cjs) 的 F-57 失败诊断改为输出完整 src（此前 `slice(-40)` 把 URL 前缀截掉，掩盖了 9333 端口上旧审计 Edge 进程残留的真实原因）。
+
+### 回归断言
+
+- `node tests\neg-blind-assumed-clear.cjs`：`RESULT=PASS 断言=20 通过=20 失败=0`。
+- `tools\lint.mjs` PASS；`tests\run.mjs quick` 与 `tests\run.mjs full` 结果见本次发布回执；修复后 `_盲解复核.mjs 门禁` 的 `assumedFp` 由 198 降至 3（剩余 3 张见数据核实报告，因原卷配图问题未重登记）。
+
+
 ## [2026.12.17.01] - 2026-12-17 · 单题预览打印不再残留「跳到主要内容」skip-link
 
 **变更分类**：Fixed

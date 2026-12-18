@@ -448,7 +448,8 @@
   "neg-pending-box-pixels.cjs": 30,
   "neg-cause-and-axis-20261216.cjs": 49,
   "neg-root-meta-index-20261216.cjs": 9,
-  "neg-print-chrome-20261217.cjs": 5
+  "neg-print-chrome-20261217.cjs": 5,
+  "neg-blind-assumed-clear.cjs": 20
  },
  "full": {
   "chunk-roundtrip.cjs": 25,
@@ -675,6 +676,7 @@
   "neg-pending-box-pixels.cjs": 30,
   "neg-cause-and-axis-20261216.cjs": 49,
   "neg-root-meta-index-20261216.cjs": 9,
-  "neg-print-chrome-20261217.cjs": 5
+  "neg-print-chrome-20261217.cjs": 5,
+  "neg-blind-assumed-clear.cjs": 20
  }
 }

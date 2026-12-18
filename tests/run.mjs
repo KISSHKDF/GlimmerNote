@@ -1266,6 +1266,9 @@ const unitTests = [
      根因是 .skip-link 在 #app 之外、旧打印隐藏规则 #app>* 管不到；补 @media print 隐藏。
      零库依赖（只读源码 + 正则，含阴性自证）。 */
   ['neg-print-chrome-20261217.cjs'],
+  /* ★ 2026-12-18（第三轮全量核实）：两路重新盲解并落当前指纹后，清除历史
+     `blindFpAssumed` 告警（只跑一路 / 两路指纹不等时不许清）。临时合成库真跑 CLI。 */
+  ['neg-blind-assumed-clear.cjs'],
   /* ★ 2026-12-10（W-3 FSRS 影子估计）：新模块 `src\tools\_fsrs.mjs` 按 FSRS-6 公式原文实现
      "今天还记得的概率 R"，**只算不用**（不参与任何排期）。公式真源逐行核对过：
      open-spaced-repetition/awesome-fsrs wiki「The Algorithm」。

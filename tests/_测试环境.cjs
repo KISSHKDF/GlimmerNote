@@ -374,6 +374,7 @@ const COPY_FILES = [
    ⚠ 只认**已知前缀**、只在 os.tmpdir() 下、只删目录 —— 不做通配清理，不跟随重解析点。
    ══════════════════════════════════════════════════════════════════════ */
 const TMP_PREFIXES = [
+  'gn-assumed-clear-', // tests\neg-blind-assumed-clear.cjs 的合成库
   'gn-testlib-',      // makeTempLib()（本文件）
   'gn-synthlib-',     // tests\_合成库.cjs materialize()
   'gn-libsnap-',      // tests\run.mjs 语义等价快照

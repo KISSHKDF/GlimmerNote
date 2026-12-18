@@ -141,7 +141,7 @@ async function main() {
       var x=xs[i],h=CTB.model.stemHtmlSafe(x.card),m=h.match(/<img[^>]*src="([^"]+)"/i);
       if(!m)continue;tried++;
       var probe=await new Promise(function(r){var im=new Image();im.onload=function(){r('OK '+im.naturalWidth+'x'+im.naturalHeight)};im.onerror=function(){r('ERR')};im.src=m[1];setTimeout(function(){r('TIMEOUT')},8000)});
-      res.push({id:x.card.id,src:m[1].slice(-40),r:probe});
+      res.push({id:x.card.id,src:m[1].slice(0,260),r:probe});
     }
     return JSON.stringify({n:xs.length,res:res})})()`));
   if (!IMG.n) P('[SKIP] F-57 没有内联 <img> 的卡');
