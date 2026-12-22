@@ -253,7 +253,8 @@
   "neg-blind-answer.cjs": 18,
   "neg-bank-stars-and-filter-cache.cjs": 55,
   "neg-launch-dev-process.cjs": 23,
-  "neg-pending-box-pixels.cjs": 30
+  "neg-pending-box-pixels.cjs": 30,
+  "neg-grade-withdrawn-card.cjs": 32
  },
  "_legacyNote": "旧扁平格式的基线（2026-12-02 之前）；分档后不再参与对账",
  "quick": {
@@ -449,7 +450,8 @@
   "neg-cause-and-axis-20261216.cjs": 49,
   "neg-root-meta-index-20261216.cjs": 9,
   "neg-print-chrome-20261217.cjs": 5,
-  "neg-blind-assumed-clear.cjs": 20
+  "neg-blind-assumed-clear.cjs": 20,
+  "neg-grade-withdrawn-card.cjs": 32
  },
  "full": {
   "chunk-roundtrip.cjs": 25,

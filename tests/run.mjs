@@ -476,6 +476,9 @@ if (mode === 'fixture') {
     ['neg-review-queue.cjs', '复核租约、五进程互斥、旧回执拒绝和真实门禁完成'],
     ['neg-blind-answer.cjs', '普通卡答案变更、旧回执兼容与逐卡组卷拦截'],
     ['neg-multi-index-grading.cjs', '分学科索引批改与撤批选对题库'],
+    /* ★ 2026-12-22：撤过卡的题不能把整卷批改拖死（用户报障「不能录入对错」的根因）。
+       零库依赖：自建 %TEMP% 合成库 + copyToolDeps 真跑 CLI，不碰真库、不需要 exe。 */
+    ['neg-grade-withdrawn-card.cjs', '撤出题库的卡不再拖死整卷批改（跳过+报出，无证据仍拒）'],
     ['neg-mastery-last-result.cjs', '最新错/半对不能被历史答对判为掌握'],
     ['neg-withdraw-flat.cjs', '撤卡从平铺索引实际移除而非仅修改副本'],
     ['neg-withdraw-transaction.cjs', '撤卡多文件事务、目录搬移与强杀恢复'],
@@ -957,6 +960,13 @@ const unitTests = [
   ['neg-blind-answer.cjs'],
   ['neg-assertion-baseline-update.cjs'],
   ['neg-multi-index-grading.cjs'],
+  /* ★ 2026-12-22（用户报障「居然不能录入对错」）：**撤过卡的题**不能把整卷批改拖死。
+     真库现场：某学生 P20261220-01 的 46 题里 M0159 于 12-21 撤卡留档，第二天整卷提交
+     被它 throw ⇒ 事务整体回滚、另外 45 题一道没落库 ⇒ 用户看到的就是"录入对错坏了"。
+     修法两侧都改：`_撤卡.mjs` 撤卡时在批次登记 `withdrawn[卡号]`（不动 items 题序）；
+     `_标记复习.mjs` 批改时凭该标记或 `_撤卡留档` 撤销记录**跳过并报出**，
+     两条证据都没有则照旧响亮拒绝（"编号打错/索引选错"必须继续是硬错误）。32 断言含阴性自证。 */
+  ['neg-grade-withdrawn-card.cjs'],
   ['neg-mastery-last-result.cjs'],
   ['neg-withdraw-flat.cjs'],
   ['neg-withdraw-transaction.cjs'],

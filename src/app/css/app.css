@@ -588,6 +588,13 @@ html[data-theme="dark"] .hm-cell{stroke:rgba(255,255,255,.05)}
 /* ★ 2026-11-12（批次 3 / UX-14）：批改回录的「当前行」——键盘 ↑↓ 会把它移来移去，
    1/2/3 判的就是这一行。没有可见焦点时键盘判分等于盲操作。 */
 .lg-gline.cur{border-color:var(--focus);box-shadow:0 0 0 2px color-mix(in srgb,var(--focus) 28%,transparent)}
+/* ★ 2026-12-22（用户报障「不能录入对错」）：**卡已不在题库**的行要看得出来。
+   真库现场：某学生 2026-12-20 那张 46 题卷里的 M0159 已于 12-21 撤卡留档，
+   第二天整卷提交被它拖死、其它 45 题一并回滚。现在这行左侧加警示条 + 虚线边，
+   与「已判过（.done）」的灰底区分开——它既不是"还没判"，也不是"判好了"。 */
+.lg-gline.gone{border-style:dashed;border-color:var(--warn);background:color-mix(in srgb,var(--warn) 8%,var(--surface))}
+.lg-gline.gone .lg-no{background:color-mix(in srgb,var(--warn) 26%,transparent);color:var(--text)}
+.lg-gline .tag.warn{flex:none}
 .lg-keys kbd,.lg-keys b{font-family:var(--font-num)}
 
 /* ═══ 答案遮罩（2026-11-12 批次 4）══════════════════════════════════════════

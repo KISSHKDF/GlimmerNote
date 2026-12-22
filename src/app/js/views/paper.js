@@ -1060,7 +1060,7 @@
      见 commitPaper 里 `--no-interleave` 那段注释），内部编号退居第二列。
      results 传批次已有结果：已录过的值就地标亮，但提交只写**本次点过**的题——
      重写未点的行会把它们的复习日期刷成今天（错题本的口径里，日期就是下次建议复习日的起点）。 */
-  V.gradeRows = function (items, lookup, results, sectionOf) {
+  V.gradeRows = function (items, lookup, results, sectionOf, goneOf) {
     results = results || {};
     return (items || []).map(function (id, i) {
       const no = i + 1;
@@ -1071,10 +1071,19 @@
       /* ★ 2026-11-21（合并录入）：可选的分节标题（组内第 2 批起，在它的第一行前插一条）。
          标题只带学科名——纸上这几段题号是连排的，节标题不重置题号（题号口径=打印的整张纸）。 */
       const sec = sectionOf && i > 0 && sectionOf(i) ? '<div class="lg-gsec">' + U.esc(sectionOf(i)) + '</div>' : '';
-      return sec + '<div class="lg-gline' + (prev ? ' done' : '') + '" data-no="' + no + '" data-id="' + U.esc(id) + '">' +
+      /* ★ 2026-12-22（用户报障「不能录入对错」）：**卡已不在题库**的行必须自己说出来。
+         修前它长得和普通行一模一样（题干只是"（题干为空）"），用户照常点对错 ⇒
+         提交后整批失败、且提示被截成裸堆栈 ⇒ 看起来像"录入功能坏了"。
+         现在：行上直接标「题库里没有这张卡」，并说明判分不会写进复习流水。
+         ⚠ 仍然保留三档按钮（不把行变成不可点）：真·数据缺陷（不是撤卡）时工具必须照旧响亮拒绝，
+         这里只负责让原因在**点之前**就看得见。题号与 items 一一对应，绝不为缺卡而跳过（会整体串号）。 */
+      const gone = !!(goneOf && goneOf(id));
+      const goneTag = gone ? '<span class="tag warn" title="这张卡已不在题库（多半是撤卡留档）。判分无处可写，提交时工具会逐条报出，不会算进复习流水。">题库里没有这张卡</span>' : '';
+      return sec + '<div class="lg-gline' + (prev ? ' done' : '') + (gone ? ' gone' : '') + '" data-no="' + no + '" data-id="' + U.esc(id) + '">' +
         '<span class="lg-no" title="卷面第 ' + no + ' 题">' + no + '</span>' +
         '<span class="lg-id small num" title="题库内部编号">' + U.esc(id) + '</span>' +
         '<span class="lg-q small" title="' + U.esc(q) + '">' + U.esc(q.slice(0, 50) || '（题干为空）') + '</span>' +
+        goneTag +
         '<div class="seg sm" data-res="' + U.esc(id) + '">' + btn('对') + btn('半对') + btn('错') + '</div>' +
         '</div>';
     }).join('');
@@ -1098,6 +1107,10 @@
     Object.assign(results, saved);
     const kid = (batches[0] && batches[0].student) || '';
     const lookup = id => M.cards.find(x => x.card.id === id && x.kid === kid);
+    /* ★ 2026-12-22：卡已不在题库（多半是撤卡留档）——抽屉要**点之前**就标出来。
+       判据只有一条：当前学生册里找不到这个 id。至于是"撤卡"还是"索引没读到"，
+       由工具侧用 `_撤卡留档` 的撤销记录裁决（前端不猜，也不许替工具放行）。 */
+    const goneOf = id => !lookup(id);
     const doneN = items.filter(id => results[id]).length;
     /* 题号 → 所属批次（提交拆分用）。合并模式里同 id 理论上不可能出现在两批（防重复门禁拦着），
        真出现了也只记第一处——同一题判两次本来就是脏数据。 */
@@ -1116,12 +1129,22 @@
         '后面 <span class="num">M0048</span> 是题库内部编号。按题给结果（与 _标记复习.mjs 批改一致：对/半对/错）。' +
         (isGroup ? '这是<b>同一次打印拆成的 ' + batches.length + ' 个批次</b>，题号连着排，按纸上顺序一次录完。' : '') +
         (doneN ? '已有 <b>' + doneN + '</b> 题录过（按钮已亮），不重点它就不会被重写。' : '') + '</div>' +
+        (function () {
+          /* ★ 2026-12-22：把「哪几题已不在题库」提前说清（真库实测：某学生 2026-12-20 那张卷里的 M0159
+             于 12-21 被撤卡留档，第二天整卷提交被它拖死，其它 45 题一并回滚）。 */
+          const gone = items.filter(id => !lookup(id));
+          if (!gone.length) return '';
+          return '<div class="pp-note" style="margin-bottom:10px;border-left:4px solid var(--warn)"><b>' +
+            gone.length + ' 题已不在题库</b>（' + U.esc(gone.join('、')) + '）：多半是撤卡留档。' +
+            '这些行照常点对错也可以提交——工具会逐条报出来并跳过，<b>不写进复习流水</b>，其余题正常落库。' +
+            '若这几题本该在册，请先查撤卡留档或索引，别在这里硬判。</div>';
+        })() +
         /* ★ 2026-11-12（批次 3 / UX-14）：30 题以前要点 30 次。现在键盘一条龙：
            ↑↓ 移到某行、1/2/3 判对/半对/错并**自动跳下一行**、Ctrl+Enter 提交。
            提示写在最显眼处 —— 键盘功能"藏起来"等于没有。 */
         '<div class="small muted lg-keys" style="margin-bottom:10px">⌨ 键盘：<b>↑ ↓</b> 选题 · ' +
         '<b>1 / 2 / 3</b> 判「对 / 半对 / 错」并跳到下一题 · <b>Ctrl+Enter</b> 提交</div>' +
-        '<div class="stack" style="gap:8px">' + V.gradeRows(items, lookup, results, sectionOf) + '</div>' +
+        '<div class="stack" style="gap:8px">' + V.gradeRows(items, lookup, results, sectionOf, goneOf) + '</div>' +
         '<div class="opt-item" style="margin-top:12px">备注 <input type="text" id="lgNote" style="flex:1" placeholder="可选：本次重做整体情况"></div>',
       footer: '<span class="small muted" style="flex:1">这次点了 <b id="lgDone">0</b> / ' + items.length +
         ' 题；只提交点过的（结果存本地临时，提交一次性写库）</span>' +
@@ -1154,8 +1177,10 @@
 
         /* ★ 2026-11-12（批次 3 / UX-14）：当前行（键盘焦点）——原来是"30 题点 30 次"。
            从第一道**还没录**的题开始（续录：批次分几次判完时，省得在 30 行里找）。 */
-        let curI = rows.findIndex(r => !r.classList.contains('done'));
-        if (curI < 0) curI = 0;
+        /* ★ 2026-12-22：起点跳过「已不在题库」的行——判了也写不进复习流水，别把焦点停在死行上。 */
+        const liveRow = r => !r.classList.contains('done') && !r.classList.contains('gone');
+        let curI = rows.findIndex(liveRow);
+        if (curI < 0) curI = Math.max(0, rows.findIndex(r => !r.classList.contains('done')));
         const setCur = i => {
           if (!rows.length) return;
           curI = Math.max(0, Math.min(rows.length - 1, i));
@@ -1181,7 +1206,13 @@
         /* 批量入口：只在"孩子确实都做对了"时用，所以给二次确认（判错会写进复习排程，重判要再来一次） */
         U.$id('lgAllYes').onclick = async () => {
           if (!current() || submitting) return;
-          const rest = rows.filter(r => { const id = r.querySelector('.seg[data-res]').dataset.res; return !picked[id] && !results[id]; });
+          /* ★ 2026-12-22：「题库里没有这张卡」的行**不参与批量判对**——
+             它们判了也写不进复习流水（工具会跳过），把它算进"待判 N 题"只会让用户
+             以为还有活没干完。其余行照旧。 */
+          const rest = rows.filter(r => {
+            const id = r.querySelector('.seg[data-res]').dataset.res;
+            return !picked[id] && !results[id] && !goneOf(id);
+          });
           if (!rest.length) return S.toast('没有待判的题了', 'warn');
           const resume = { picked: Object.assign({}, picked), note: U.$id('lgNote').value || '', curI };
           const version = S.drawerVersion ? S.drawerVersion() : null;
@@ -1225,7 +1256,14 @@
             const outs = [];
             for (const j of jobs) {
               const r = await H.mark('批改', { paper: j.paper, results: j.pairs.join(','), date: U.today(), note: note });
-              if (!r || r.code !== 0) throw new Error(j.paper + '：' + ((r && (r.err || r.out)) || '').slice(-300));
+              /* ★ 2026-12-22：**不许**只留尾部 300 字。node 未捕获异常的原文是「源码框 + 堆栈」，
+                 真正的 `Error: …` 在**头部** —— `slice(-300)` 恰好把它切掉，
+                 用户看到的是一段没头没尾的裸堆栈（"录入对错失败"那次现场就是这样）。
+                 改用 U.toolErrSummary（唯一实现）：保留判词行 + 从完整原文捞回涉及题号。 */
+              if (!r || r.code !== 0) {
+                const raw = String((r && (r.err || r.out)) || '批改失败');
+                throw new Error(j.paper + '：' + U.toolErrSummary(raw, new Set(j.pairs.map(p => p.split('=')[0]))));
+              }
               j.pairs.forEach(p => {
                 const eq = p.indexOf('='), id = p.slice(0, eq), value = p.slice(eq + 1);
                 results[id] = value; saved[id] = value;
@@ -1308,7 +1346,9 @@
             const outs = [];
             for (const pid of ids) {
               const r = await H.mark('撤批', { paper: pid });
-              if (!r || r.code !== 0) throw new Error((r.err || r.out || '').slice(-300));
+              /* ★ 2026-12-22：同批改——撤批失败的原文同样是"头部有判词、尾部是堆栈"，
+                 slice(-300) 会把原因切掉。走 U.toolErrSummary。 */
+              if (!r || r.code !== 0) throw new Error(U.toolErrSummary(String((r && (r.err || r.out)) || '撤销失败')));
               outs.push(pid);
             }
             S.closeDrawer();

@@ -529,6 +529,58 @@ function findBatchIndexFile(batch) {
 }
 function splitIds(s) { return String(s || '').split(/[,;\s]+/).map(x => x.trim().toUpperCase()).filter(Boolean); }
 
+/* ★ 2026-12-22（用户报障「拾光小册居然不能录入对错」的根因）：
+   **「卡已被撤出题库」不是「编号打错了」**，两者在批改里必须分开处置。
+
+   现场（真库）：某学生 2026-12-20 那张 46 题的卷 `P20261220-01` 的 items 里有 `M0159`；
+   该卡 2026-12-21 因「原卷第15题学生答对6，系截图误取第16题」被 `_撤卡.mjs` 撤卡留档
+   （目录搬进 `_撤卡留档\`、索引条目移除）。第二天家长对着这张纸把整卷判完提交
+   ⇒ actGrading 逐个 id 找卡，命中 M0159 时 `throw` ⇒ **事务整体回滚**：
+   另外 45 道判好的题一道也没落库，界面只剩一段被截断的裸堆栈（`slice(-300)` 把
+    `Error: 编号 M0159 不在 <学生> 库中` 那行切掉了）——用户看到的就是「不能录入对错」。
+
+   判据（缺一不可；**宁可拒绝也不要静默吞**，因为"编号打错/索引选错"是硬错误）：
+     ① 该批次**自己**记着这个 id 已撤出（`batch.withdrawn[id]`，由 `_撤卡.mjs` 撤卡时写入，
+        批改首次发现时也会补写）；或
+     ② `_撤卡留档\<留档目录>\_撤销记录.json` 里确有「该学生 + 该卡号」的撤销记录（历史数据兜底：
+        2026-12-22 之前的撤卡没写批次标记，真库里 P20261015-01/P20261025-04/P20261107-07/
+        P20261122-01/P20261122-03/P20261220-01 六个批次都是这种形态）。
+   两条都拿不到证据 ⇒ 照旧响亮拒绝（`tests\neg-multi-index-grading.cjs` 与
+   `tests\neg-paper-split-subject-index.cjs` 的「编号…不在库中」断言必须继续成立）。
+
+   为什么**不能**从 `batch.items` 里删掉这张卡：items 是**印在纸上的题号**（卷面第 N 题），
+   删一条会让后面所有题号整体前移，批改结果就贴到别的题上了（P20261015-01 实测事故的同一类）。 */
+let WITHDRAWN_INDEX = null;
+function withdrawnIndex() {
+  if (WITHDRAWN_INDEX) return WITHDRAWN_INDEX;
+  const m = new Map();
+  const dir = path.join(ROOT, '_撤卡留档');
+  let names = [];
+  try { names = fs.readdirSync(dir, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name); }
+  catch { names = []; }
+  for (const name of names) {
+    const rec = path.join(dir, name, '_撤销记录.json');
+    let j;
+    try { if (!fs.existsSync(rec)) continue; j = JSON.parse(fs.readFileSync(rec, 'utf8').replace(/^\uFEFF/, '')); }
+    catch { continue; }   // 留档记录坏了不影响批改：拿不到证据 ⇒ 走响亮拒绝分支
+    if (!j || typeof j !== 'object' || !j.cardId) continue;
+    const student = String(j.student || '').trim();
+    if (!student) continue;
+    const key = student + '|' + String(j.cardId).trim().toUpperCase();
+    if (!m.has(key)) m.set(key, { at: String(j.withdrawnAt || ''), reason: String(j.reason || ''), archive: name });
+  }
+  WITHDRAWN_INDEX = m;
+  return m;
+}
+/** 这个 id 能否被证明「已撤出题库」？能 ⇒ 返回证据；不能 ⇒ null（调用方必须响亮拒绝）。 */
+function withdrawnEvidence(batch, id) {
+  const own = batch && batch.withdrawn && batch.withdrawn[id];
+  if (own) return { at: String(own.at || ''), reason: String(own.reason || ''), source: 'batch' };
+  const hit = withdrawnIndex().get(String((batch && batch.student) || '') + '|' + String(id).toUpperCase());
+  if (hit) return { at: hit.at, reason: hit.reason, source: 'archive:' + hit.archive };
+  return null;
+}
+
 /* ---------------- 动作 ---------------- */
 
 /**
@@ -684,12 +736,25 @@ function actGrading(paperId, resultsStr, date, note, by, ledgerBeforeSync = null
     parsed[key] = pair.slice(i + 1).trim();
   }
   const log = [];
+  /* ★ 2026-12-22：本批次里「已被撤出题库」的卡——判分跳过它们（见 withdrawnEvidence 的长注释）。
+     跳过必须**响亮可见**（逐条打印原因 + 次数），不许静默当成"这题不存在"：
+     用户要能对上纸面，知道第 N 题为什么没进复习流水。 */
+  const skippedWithdrawn = [];
   for (const id of b.items) {
     if (!(id in parsed)) continue;
     const res = parsed[id];
     if (!OK_RES.includes(res)) throw new Error('非法结果：' + id + '=' + res + '（只能 对/半对/错）');
     const card = known[id];
-    if (!card) throw new Error('编号 ' + id + ' 不在 ' + b.student + ' 库中');
+    if (!card) {
+      const wd = withdrawnEvidence(b, id);
+      if (!wd) throw new Error('编号 ' + id + ' 不在 ' + b.student + ' 库中');
+      /* 撤卡留档是**只增不删**的旁证：把结论写回批次，下次批改不必再扫留档目录。
+         写的是"这题当时撤了"，不是"这题没印过"——items 保持原样（卷面题号不能动）。 */
+      b.withdrawn = b.withdrawn || {};
+      if (!b.withdrawn[id]) b.withdrawn[id] = { at: wd.at, reason: wd.reason, by: byOf(by) };
+      skippedWithdrawn.push({ id, res, at: wd.at, reason: wd.reason });
+      continue;
+    }
     const it = card.item;
     /* 在改 reviews/results 之前冻结旧贡献；同步入口传合并前台账，不能把新评分误当历史。 */
     const eloWarning = recordEloResult(json, ledgerBeforeSync || ledger,
@@ -732,7 +797,11 @@ function actGrading(paperId, resultsStr, date, note, by, ledgerBeforeSync = null
   /* 估计范围沿用每索引 json.ability（学生级多学科索引也共享）；更正后其它卡也须重放。 */
   if (log.length) replayElo(json);
   b.results = b.results || {};
-  const filled = b.items.filter(id => b.results[id]);
+  /* ★ 2026-12-22：「已撤出」的卡**没有可写的判分**（卡都不在册了，写进复习流水就是假账），
+     但它也不该让整批永远停在「待批改」——那样这张卷在台账上永远显示「等你批改」，
+     用户下次还得再来一次。所以它算「已处置」，只是处置方式是"撤出"而不是"判分"。 */
+  const withdrawnOf = b.withdrawn || {};
+  const filled = b.items.filter(id => b.results[id] || withdrawnOf[id]);
   if (b.items.length && filled.length >= b.items.length) { b.status = '已批改'; b.gradedAt = day; }
   if (String(b.source || '').startsWith('首页')) b.source = '首页(已入库)';
   if (note) b.note = note;
@@ -742,7 +811,7 @@ function actGrading(paperId, resultsStr, date, note, by, ledgerBeforeSync = null
   writeJson(file, json);
   const st = {}; rows.forEach(r => st[r.id] = r.status);
   log.forEach(l => l.status = st[l.id]);
-  return { batch: b, log, indexFile: file, indexJson: json };
+  return { batch: b, log, skippedWithdrawn, indexFile: file, indexJson: json };
 }
 
 /**
@@ -1246,6 +1315,14 @@ switch (action) {
     const r = actGrading(opt.paper, opt.results, opt.date ? validDate(opt.date, '批改 --date') : today(), opt.note, opt.by);
     console.log('已回录 ' + r.batch.paperId + '（批次状态：' + r.batch.status + '）');
     r.log.forEach(l => console.log('   ' + l.id + ' 结果=' + l.res + ' → ' + l.status + ' · 连对 ' + l.pass + ' 次 · 建议复习 ' + l.nextDue));
+    /* ★ 2026-12-22：撤出题库的卡**明确报出来**，不静默吞（用户要能对上纸面第 N 题）。
+       修前这里会整批 throw + 事务回滚 ⇒ 同一张卷上其它判好的题全部丢失（"不能录入对错"的根因）。 */
+    if (r.skippedWithdrawn && r.skippedWithdrawn.length) {
+      console.log('   ↷ 已撤出题库、未写复习流水（' + r.skippedWithdrawn.length + ' 题）：' +
+        r.skippedWithdrawn.map(x => x.id + '（' + (x.at || '撤卡日期未记') + ' 撤卡' +
+          (x.reason ? '：' + x.reason : '') + '）').join('；'));
+      console.log('     说明：这些卡已不在册，判分无处可写；卷面题号保留不动（删掉会让后面题号整体前移）。');
+    }
     if (r.batch.status === '已掌握' || r.log.some(l => l.status === '已掌握')) console.log('   ★ 有题连对 2 次 → 已掌握，默认退出组卷池；可说“归档 Mxxxx”永久沉淀');
     /* ★ 2026-11-14（口述确认闭环 · 用户报障「224 题错因未经孩子口述确认」永远弹）：
        --cause-confirmed="M0001,M0002" = 复习流判分时孩子**填了转折点笔记**的编号清单——

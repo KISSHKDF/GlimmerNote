@@ -16,6 +16,12 @@
  *   ⑤ 从 `_原卷台账.json` / `_配图台账.json` / `_盲解双路.json` 清登记；
  *   ⑥ **保留**：`_录题\t-*.json`（录题历史）、`_盲解\` 清稿（盲解留痕，只增不删）。
  *   ⑦ `_状态.json` 是**派生件** —— 重跑 `生成状态.mjs` 自动重建。
+ *   ⑧ ★ 2026-12-22：**在 `_组卷台账.json` 的每个相关批次上登记 `withdrawn[卡号]`** ——
+ *      撤卡不是"这张卡从来没印过"：纸上那张卷仍然带着它，家长迟早要照着纸面录对错。
+ *      修前撤卡不碰组卷台账 ⇒ 批次里留着一个索引已无的卡号 ⇒ 整卷「批改」必然抛错回滚
+ *      （真库实测：某学生 P20261220-01 的 M0159 于 2026-12-21 撤卡，第二天整卷 46 题录不进去，
+ *      其它 45 题一并回滚，用户看到的就是「不能录入对错」）。
+ *      ⚠ 登记**不是**从 items 里删题号：items 是印在纸上的题序，删一条会让后面题号整体前移。
  *
  * 用法（node _撤卡.mjs <动作>）：
  *   撤卡 --card <学生>|<卡号> --reason "<原因>" [--evidence "<依据>"] [--lesson "<教训>"]
@@ -136,6 +142,27 @@ for (const L of LEDGERS) {
   }
 }
 
+/* ---------- 组卷台账：把"这张卡已撤出"写进每一个印过它的批次 ----------
+   ★ 2026-12-22（用户报障「不能录入对错」的根因，见文件头 ⑧）：
+   撤卡前不碰组卷台账 ⇒ 批次 items 里留着一个索引已无的卡号 ⇒ 整卷批改必然抛错回滚。
+   现在：凡是 items 含这个卡号的批次，都登记 `withdrawn[卡号] = {at, reason}`。
+   批改侧凭这个标记跳过它（`_标记复习.mjs::withdrawnEvidence`），其余题照常落库。
+   ⚠ 这里**只加字段**：不动 items（卷面题号）、不动 results（已判的题）、不动 status
+     ——已批改的批次不会因为撤了一张卡就退回待批改。 */
+const PAPER_LEDGER = path.join(ROOT, '_组卷台账.json');
+const paperHit = [];
+if (fs.existsSync(PAPER_LEDGER)) {
+  const led = readJsonStrict(PAPER_LEDGER, {
+    shape: v => !!v && Array.isArray(v.batches),
+    what: '含 batches 数组的组卷台账', label: '_组卷台账.json',
+  });
+  for (const b of led.batches) {
+    if (!b || b.student !== hit.student) continue;
+    if (!Array.isArray(b.items) || !b.items.includes(hit.item.id)) continue;
+    paperHit.push({ paperId: b.paperId, status: b.status, graded: Object.keys(b.results || {}).length });
+  }
+}
+
 const plan = [
   ...(PATCH ? [] : [
     '卡目录搬进留档：' + path.relative(ROOT, cardDirAbs) + '  ⇒  ' + path.relative(ROOT, archiveAbs),
@@ -144,6 +171,8 @@ const plan = [
   ]),
   '从索引移除：' + path.relative(ROOT, hit.idxFile) + ' 的 ' + (hit.subject || '?') + ' 条目（' + hit.item.id + '）',
   ...ledgerHits.map(l => '台账清登记：' + l.file + ' 里的 ' + l.key),
+  ...paperHit.map(p => '组卷台账登记「已撤出」：' + p.paperId + '（' + (p.status || '?') +
+    (p.graded ? '，已判 ' + p.graded + ' 题' : '') + '）—— 题号保留，批改时跳过该题'),
   '保留（只增不删）：_录题\\t-*.json（录题历史）、_盲解\\ 清稿（盲解留痕）',
   '重跑 生成状态.mjs 重建 _状态.json（派生件）',
   ...(PATCH ? ['（补做模式：目录已在留档，不重复搬、不重写留档记录）'] : []),
@@ -225,6 +254,38 @@ for (const l of ledgerHits) {
   delete j[l.keyPath][l.key];
   TX.writeJson(p, j, { backup: true });
   console.log('  · 台账清登记：' + l.file + ' 删掉 ' + l.key);
+}
+
+/* ⑤ 组卷台账登记「已撤出」（★ 2026-12-22，见文件头 ⑧）——
+   与上面"清登记"方向相反：那三个台账是**证据索引**（卡不在了就该清），
+   而组卷台账记的是**印过的纸卷**（纸还在孩子手上，不能假装没印过）。
+   所以这里**加标记不删行**：items 原样、results 原样、status 原样。 */
+if (paperHit.length) {
+  const led = readJsonStrict(PAPER_LEDGER, {
+    shape: v => !!v && Array.isArray(v.batches),
+    what: '含 batches 数组的组卷台账', label: '_组卷台账.json',
+  });
+  let touched = 0;
+  for (const b of led.batches) {
+    if (!b || b.student !== hit.student) continue;
+    if (!Array.isArray(b.items) || !b.items.includes(hit.item.id)) continue;
+    b.withdrawn = b.withdrawn || {};
+    /* 幂等：已有标记只补空字段，不覆盖首次撤卡日期/原因（撤了又复原再撤是另一件事，
+       但历史标记是"这张纸上的这一题曾经撤出过"的事实，不该被后来的覆盖）。 */
+    const prev = b.withdrawn[hit.item.id] || {};
+    b.withdrawn[hit.item.id] = {
+      at: prev.at || today(),
+      reason: prev.reason || String(opt.reason),
+      by: prev.by || '_撤卡',
+      /* 补做模式下本次没新建留档目录（那是上次做的）⇒ 只继承已有 archive，不写本次算出的名字。 */
+      ...(prev.archive ? { archive: prev.archive } : (PATCH ? {} : { archive: archiveName })),
+    };
+    touched++;
+  }
+  if (touched) {
+    TX.writeJson(PAPER_LEDGER, led, { backup: true });
+    console.log('  · 组卷台账：' + touched + ' 个批次的 ' + hit.item.id + ' 登记为「已撤出」（题号保留，批改时跳过）');
+  }
 }
 
 TX.commit(); TX = null;

@@ -178,7 +178,10 @@ console.log('\n═══ ④ 合并录入抽屉：题号连排 / 分节不重置
 {
   const V = loadEngine();
   A('前置：暴露纯函数 V.gradeRows（复用实现，不另抄行模板）', typeof V.gradeRows === 'function');
-  A('★ 抽屉不是另抄一份（gradeRows 调用点带分节参数）', /V\.gradeRows\(items, lookup, results, sectionOf\)/.test(paper), '');
+  /* ★ 2026-12-22：gradeRows 增加第 5 个可选参数 goneOf（标出"卡已不在题库"的行）。
+     锚点跟着改宽：仍要求抽屉复用同一个纯函数，且仍带分节参数——
+     只放宽尾部，不放宽"必须复用实现"这条判据。 */
+  A('★ 抽屉不是另抄一份（gradeRows 调用点带分节参数）', /V\.gradeRows\(items, lookup, results, sectionOf[,)]/.test(paper), '');
   A('★ 分节标题只带学科名，不带题号（题号连排不重置）', /'── ' \+ \(batches\[k\]\.subject \|\| ''\)/.test(paper), '');
   A('★ 提交按题回查所属批次（ownerOf 拆分）', /const ownerOf = \{\}/.test(paper) && /ownerOf\[p\.split\('=' \)\[0\]\]/.test(paper.replace(/\s+/g, ' ')) || /ownerOf\[/.test(paper), '');
   A('★ 逐批落库仍走唯一写入口 H.mark（\'批改\'）', /H\.mark\('批改', \{ paper: j\.paper/.test(paper), '');
