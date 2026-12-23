@@ -62,6 +62,7 @@ import { isRealInkConflict } from './_红字冲突.mjs';
 /* ★ 2026-11-13（批次 4 / 后接 Elo）：难度在线估计（零副作用纯函数）。 */
 import { recordEloResult, removeEloPaper, replayElo, resolveEloCard } from './_难度.mjs';
 import { reviewAdmissionBlocks } from './_复核队列.mjs';
+import { loadSameQuestionContext, sameQuestionCheck, cardDirOf } from './_题图同题.mjs';
 import { CRAM_VERSION, cramLogPath, loadCramLog, cramBatches, parseCramResults, planCramRecord, planCramUndo } from './_突击练习.mjs';
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -920,6 +921,7 @@ switch (action) {
        从而杜绝"界面上选得动、工具一提交就拒"的口径漂移（2026-10-10 实测踩到）。 */
     const admit = {};
     const blindReason = blindAdmission();
+    const sqCtx = loadSameQuestionContext(ROOT);
     const reviewBlocked = reviewAdmissionBlocks(ROOT, { student: opt.student || '', taskId: opt['review-task'],
       token: opt['review-token'], revision: opt['review-revision'] });
     let totalAll = 0, canAll = 0;
@@ -927,16 +929,17 @@ switch (action) {
       const j = readJson(f);
       if (opt.student && j.student !== opt.student) continue;
       let can = 0; const noSrc = [], noBlind = [];
-      for (const { item } of itemsOf(j)) {
+      for (const { item, subject } of itemsOf(j)) {
         const b = blindVerified(item);
         const tc = teacherConflictOpen(item);
         const a = answerSourceOk(item) && !tc;
         const key = j.student + '|' + item.id;
         const reason = blindReason(key);
-        const ok = b && a && !reviewBlocked.has(key) && !reason;
+        const sq = sameQuestionCheck(sqCtx, key, item, cardDirOf(f, j, subject, item));
+        const ok = b && a && !reviewBlocked.has(key) && !reason && sq.ok;
         const why = !b ? '盲解未过：' + (item.blindStatus || '未盲解')
           : tc ? '教师异议待裁决：红字 ' + item.teacherConflict.teacher + ' ≠ 采用 ' + item.teacherConflict.adopted
-          : reviewBlocked.get(key) || reason || (a ? '' : answerSourceWhy(item));
+          : reviewBlocked.get(key) || reason || (!sq.ok ? '题图同题未过：' + sq.why : '') || (a ? '' : answerSourceWhy(item));
         admit[key] = { ok, why };
         if (ok) can++;
         else if (!a) noSrc.push(item.id + '[' + (tc ? '教师异议待裁决' : (item.answerSource || '（缺字段）')) + ']');
@@ -999,8 +1002,11 @@ switch (action) {
         '。同一张卡在一个批次里只许出现一次（重复印题会让孩子对着答案册抄，判分失真）。');
     }
     const { file, json } = findIndexFile(opt.student, { subject: opt.subject, ids });
-    const known = {}, byId = {};
-    for (const { item, subject } of itemsOf(json)) { known[item.id] = subject; byId[item.id] = item; }
+    const known = {}, byId = {}, dirOf = {};
+    for (const { item, subject } of itemsOf(json)) {
+      known[item.id] = subject; byId[item.id] = item;
+      dirOf[item.id] = cardDirOf(file, json, subject, item);
+    }
     /* 报错带上最终选中的索引文件：多索引库里一眼看出"它到底在哪个库里找编号" */
     ids.forEach(id => { if (!(id in known)) throw new Error(json.student + ' 库中不存在编号 ' + id + '（在索引 ' + file + ' 里找不到）'); });
     const reviewBlocked = reviewAdmissionBlocks(ROOT, { student: opt.student });
@@ -1018,6 +1024,21 @@ switch (action) {
       console.error('   归档原因：' + outOfPool.map(id => byId[id].archivedReason || '（未记原因）').join('；'));
       console.error('   → 要恢复组卷资格：node _标记复习.mjs 撤归档 --student ' + json.student + ' --ids ' + outOfPool.join(','));
       process.exit(2);
+    }
+    // ── 题图同题门禁（2026-12-23）：M0159 事故根因——图框错了也能过旧门禁；图不是这道题就不得组卷。
+    //    没有核验台账的旧夹具/极简库跳过（`_体检` 会把缺台账判硬红）；一旦有台账就必须全过，且不提供 --force。
+    const sqCtx = loadSameQuestionContext(ROOT);
+    if (sqCtx.present) {
+      const sqBad = [];
+      for (const id of ids) {
+        const sq = sameQuestionCheck(sqCtx, json.student + '|' + id, byId[id], dirOf[id]);
+        if (!sq.ok) sqBad.push(id + '[' + sq.why + ']');
+      }
+      if (sqBad.length) {
+        console.error('✖ 题图同题门禁拦截（截图/题干/题目框未通过同题核验）：' + sqBad.join(' '));
+        console.error('   → 回原卷核对截图是否本题；重裁后用 `node _题图同题.mjs 登记 --key "学生|编号" --status verified --evidence "…"` 登记，再重跑本命令。');
+        process.exit(2);
+      }
     }
     // ── 盲解准入门禁（v1.8 铁律）：未盲解/不一致的题不得进组卷池，除非 --force ──
     const BLIND_OK = ['已通过', '已修正'];

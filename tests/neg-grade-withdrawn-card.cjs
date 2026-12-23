@@ -141,8 +141,9 @@ console.log('\n══ A · 撤卡侧：撤卡必须在批次上登记「已撤�
   const after = batchOf(f);
   A('★ A2 批次上出现 withdrawn[M0002]（撤卡必须碰组卷台账）',
     !!(after.withdrawn && after.withdrawn.M0002), JSON.stringify(after.withdrawn));
+  const todayLocal = (() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
   A('★ A3 withdrawn 带撤卡日期与原因（下次批改不必再扫留档目录）',
-    after.withdrawn && after.withdrawn.M0002 && after.withdrawn.M0002.at === '2026-12-22' &&
+    after.withdrawn && after.withdrawn.M0002 && after.withdrawn.M0002.at === todayLocal &&
     /合成：原卷学生答对系误录/.test(String((after.withdrawn.M0002 || {}).reason || '')),
     JSON.stringify(after.withdrawn && after.withdrawn.M0002));
   A('★★ A4 items 一个字节没动（题号是纸上印死的，删一条会让后面题号整体前移）',

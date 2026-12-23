@@ -402,6 +402,7 @@ const TMP_PREFIXES = [
   'gn-ingest-integrity-', // 录题完整性故障注入
   'gn-ingest-quick-', // 快录分阶段合成库
   'gn-review-queue-', // 租约与当前版本准入合成库
+  'gn-sameq-gate-', // 题图同题门禁合成库（_题图同题.mjs 回归）
   'gn-quick-ui-', // 快录浏览器几何与主题验收
   'ctb-txn-recovery-', // 事务恢复阻断故障注入
   'gn-layout-profile-', // 双主题浏览器布局验收

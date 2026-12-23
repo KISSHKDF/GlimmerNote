@@ -262,7 +262,10 @@ for (const key of keys) {
     cropPx: [pxW, pxH],
     srcPx: { w: ps.w, h: ps.h },
     scale: cs ? +(cs.w / nw).toFixed(4) : null,
-    note: '2026-12-03 逐卡独立复核定位后重裁（框已按复核结果纠正）',
+    /* 2026-12-23：之前无论谁为何重裁都写死 12-03 的旧说明 ⇒ 最新整改后的 sidecar 看起来像历史遗留。
+       现在沿用台账里的 by/note（定位依据）；老数据没有就退回原固定说明。 */
+    by: c.by || '原卷重裁',
+    note: c.note ? String(c.note).slice(0, 800) : '2026-12-03 逐卡独立复核定位后重裁（框已按复核结果纠正）',
   };
   writeJsonAtomic(sidecarAbs, rec, { indent: 1, newline: true });
 

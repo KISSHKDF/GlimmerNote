@@ -82,6 +82,9 @@ function revision(root, task, map, cache = new Map()) {
   // 整页的未判项也属于当前输入；仅核对卡片不能把整页欠账一并结清。
   const parts = [JSON.stringify([task.landedDigest || '', task.student, task.subject,
     task.landedCardIds, task.image, task.pageSummary, task.skipped, task.needsPageReview])];
+  /* 2026-12-23：跨页/拼页快录任务可显式登记逐卡原页（cardImages）；只有存在时才进摘要，
+     避免给所有历史任务加空字段而让已完成任务集体重开。 */
+  if (task.cardImages && typeof task.cardImages === 'object') parts.push('cardImages:' + JSON.stringify(task.cardImages));
   let blocked = false;
   for (const id of task.landedCardIds) {
     const row = map.get([task.student || '', task.subject || '', id].join('|'));
@@ -270,6 +273,13 @@ function verifyCompletion(root, e) {
   const ids = e.row.cardIds;
   if (!ids.length) throw new Error('本页仍有题待补判，没有卡片可登记双路完成');
   const keys = ids.map(id => e.row.student + '|' + id);
+  /* ★ 2026-12-23（M0159 事故补闸）：盲解只验"答案对不对"，不验"原卷截图是不是这道题"。
+     同题核验没通过时，双路盲解再漂亮也不得完成快录复核、更不得进池。 */
+  const sq = gateJson(root, '_题图同题.mjs', ['门禁', '--student', e.row.student, '--ids', ids.join(',')]);
+  if (sq.ok !== true || sq.checked !== ids.length || sq.passed !== ids.length) {
+    const why = Array.isArray(sq.problems) && sq.problems.length ? sq.problems.slice(0, 3).join('；') : '核验未过或结果不完整';
+    throw new Error('题图同题核验尚未完成或截图/题干/题目框已变化：' + why);
+  }
   const blind = gateJson(root, '_盲解复核.mjs', ['门禁', '--student', e.row.student, '--ids', ids.join(',')]);
   if (blind.ok !== true || !blind.cards || keys.some(k => blind.cards[k] !== '有效')) throw new Error('双路盲解尚未完成或指纹已失效');
   const receipts = laneReceipts(root, e.task);
@@ -308,6 +318,15 @@ function verifyCompletion(root, e) {
   const orig = fs.existsSync(ledgerFile) ? json(inside(root, ledgerFile)) : {};
   for (const id of ids) {
     const key = e.row.student + '|' + id;
+    /* 跨页任务：卡面原页可以与 task.image 不同，但必须在 task.cardImages 显式声明；
+       没有声明就仍只认 task.image，不能拿“同批另一页”绕过。 */
+    const ci = e.task.cardImages && e.task.cardImages[key];
+    if (ci && (!ci.rel || !/^[0-9a-f]{64}$/i.test(String(ci.sha256 || '')))) throw new Error('逐卡原页声明非法：' + id);
+    if (ci) {
+      const cp = path.resolve(root, ci.rel);
+      if (!fs.existsSync(cp) || hash(fs.readFileSync(inside(root, cp))) !== String(ci.sha256).toLowerCase()) throw new Error('逐卡原页声明的文件与 sha 不符：' + id);
+    }
+    const expectedSha = String((ci && ci.sha256) || e.task.image.sha256 || '').toLowerCase();
     const entry = (orig.cards || {})[key];
     if (!entry || !entry.page || !Array.isArray(entry.box) || entry.box.length !== 4 ||
       !entry.box.every(n => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1) ||

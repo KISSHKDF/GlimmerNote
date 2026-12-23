@@ -109,6 +109,13 @@ const lastLine = s => String(s || '').trim().split(/\r?\n/).filter(Boolean).slic
 const ledger = runTool('_原卷台账.mjs', ['门禁']);
 H('原卷台账门禁', ledger.code === 0, lastLine(ledger.out));
 
+/* 题图同题门禁（2026-12-23 建）：原卷台账只证明「框合法、图来自该页」，
+   不证明「框里是卡面这道题」。M0159 的事故根因正是这道语义闸缺位；
+   现在每张在册卡必须带含 imgSha/qSha/loc/evidence 的核验记录，任何改动即失效。 */
+const sameQ = tryJson('_题图同题.mjs', ['门禁', '--json']);
+H('题图同题门禁', sameQ.code === 0,
+  sameQ.json ? `同题核验 ${sameQ.json.passed || 0}/${sameQ.json.checked || 0}，未过 ${(sameQ.json.problems || []).length}` : lastLine(sameQ.out));
+
 const fig = runTool('_配图门禁.mjs', ['门禁']);
 H('配图门禁', fig.code === 0, lastLine(fig.out));
 

@@ -479,6 +479,8 @@ if (mode === 'fixture') {
     /* ★ 2026-12-22：撤过卡的题不能把整卷批改拖死（用户报障「不能录入对错」的根因）。
        零库依赖：自建 %TEMP% 合成库 + copyToolDeps 真跑 CLI，不碰真库、不需要 exe。 */
     ['neg-grade-withdrawn-card.cjs', '撤出题库的卡不再拖死整卷批改（跳过+报出，无证据仍拒）'],
+    /* ★ 2026-12-23（M0159 事故补闸）：货真价实的“同题”证据——截图/题干/红框/裁图框任一变化即失效。 */
+    ['neg-same-question-gate.cjs', '题图同题门禁：截图/题干/题框任一变更即失效，错题重裁后必须重核验'],
     ['neg-mastery-last-result.cjs', '最新错/半对不能被历史答对判为掌握'],
     ['neg-withdraw-flat.cjs', '撤卡从平铺索引实际移除而非仅修改副本'],
     ['neg-withdraw-transaction.cjs', '撤卡多文件事务、目录搬移与强杀恢复'],
@@ -967,6 +969,7 @@ const unitTests = [
      `_标记复习.mjs` 批改时凭该标记或 `_撤卡留档` 撤销记录**跳过并报出**，
      两条证据都没有则照旧响亮拒绝（"编号打错/索引选错"必须继续是硬错误）。32 断言含阴性自证。 */
   ['neg-grade-withdrawn-card.cjs'],
+  ['neg-same-question-gate.cjs'],
   ['neg-mastery-last-result.cjs'],
   ['neg-withdraw-flat.cjs'],
   ['neg-withdraw-transaction.cjs'],

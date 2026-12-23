@@ -47,8 +47,13 @@ function fixture(student, id, suffix) {
   fs.mkdirSync(path.dirname(store), { recursive: true }); fs.copyFileSync(image, store);
   const origFile = path.join(root, '_原卷台账.json');
   const orig = fs.existsSync(origFile) ? read(origFile) : { cards: {} };
-  orig.cards[student + '|' + id] = { page: path.relative(root, image).replace(/\\/g, '/'), box: [0, 0, 1, 1] };
+  const pageRel = path.relative(root, image).replace(/\\/g, '/');
+  orig.cards[student + '|' + id] = { page: pageRel, box: [0, 0, 1, 1] };
   put(origFile, orig);
+  /* 2026-12-23 起 `_复核队列` 完成前还要求题图同题核验；合成夹具补齐同题四件（占位字节即可，
+     本用例只验证门禁链，不验证图像像素语义）。 */
+  fs.writeFileSync(path.join(dir, '原卷截图.jpg'), Buffer.from('synthetic-shot-' + student + '-' + suffix));
+  put(path.join(dir, '_裁图记录.json'), { src: pageRel, out: '原卷截图.jpg', normBox: [0, 0, 1, 1] });
   const taskId = 't-20261206-010000-' + suffix;
   const task = path.join(root, '_录题', taskId + '.json');
   put(task, { schema: 'glimmernote.ingest-task/v1', taskId, ingestMode: 'quick', student, subject: '数学', landedAt: '2026-12-06', landedDigest: 'synthetic-' + suffix, landedCardIds: [id], image: { rel: path.relative(root, image).replace(/\\/g, '/'), sha256: sha(image) } });
@@ -63,6 +68,13 @@ function fixture(student, id, suffix) {
     ok(Q.scanReviewQueue(root).items.length === 0 && filesHash(root) === emptyHash, '空队列查询零写盘');
     const a = fixture('合成甲', 'M0001', 'aaaaaa');
     const b = fixture('合成乙', 'M0001', 'bbbbbb');
+    fs.mkdirSync(path.join(root, '_工具'), { recursive: true });
+    const sqIn = path.join(base, 'sameq-import.json');
+    put(sqIn, [
+      { key: '合成甲|M0001', status: 'verified', evidence: '合成夹具题图同题核验占位（测试用）' },
+      { key: '合成乙|M0001', status: 'verified', evidence: '合成夹具题图同题核验占位（测试用）' },
+    ]);
+    run('_题图同题.mjs', ['导入', '--from', sqIn]);
     const old = { ...read(a.task), taskId: 't-20261206-010000-cccccc' }; delete old.ingestMode;
     put(path.join(root, '_录题', old.taskId + '.json'), old);
     const before = filesHash(root);
