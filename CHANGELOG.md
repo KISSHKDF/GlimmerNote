@@ -47,7 +47,7 @@
 ### 回归断言
 
 - `node tools\lint.mjs` LINT=PASS；`node tests\run.mjs full` / `quick`、`portability.cjs`、`repo-hygiene.cjs` 均需在发布前通过（见本轮发布记录）。
-- 真数据：13 道基线门禁全 exit 0；`_体检` 硬门禁全绿；`_题图同题 门禁 --json` `{ok:true,checked:698,passed:698,failed:0}`；`_盲解复核 门禁 --json` `{ok:true,checked:705,okCount:705,problems:[]}`。
+- 真数据：13 道基线门禁全 exit 0；`_体检` 硬门禁全绿；`_题图同题 门禁 --json` `{ok:true,checked:698,passed:698,failed:0}`；`_盲解复核 门禁 --json` `{ok:true,live:698,okCount:698,problems:[]}`（`_体检` 的「盲解准入 705/705」含 7 张已归档）。
 
 
 ## [2026.12.22.01] - 2026-12-22 · 撤过卡的题不再拖死整卷「录入对错」
