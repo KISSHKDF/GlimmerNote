@@ -62,6 +62,7 @@ function card(over = {}) {
     causeCode: 'S1', causeNote: '把两个负数相加当成减法',
     kpoints: ['有理数加法'], difficulty: '易', hasFigure: false,
     confidence: 'high', sourceImageSha256: SHA, notes: '', teacherAnswer: '',
+    lookup: { queries: ['计算 −16−3 的值'], outcome: '无命中' },
   };
   for (const k of Object.keys(over)) {
     if (over[k] === '<<DEL>>') delete c[k]; else c[k] = over[k];

@@ -194,6 +194,7 @@ try {
     ['单科索引学科不符', { single: true }, ['--student', STUDENT, '--subject', '英语']],
     ['回传学科冲突', {}, exact, { subject: '英语' }],
     ['回传学生冲突', {}, exact, { student: '学生乙' }],
+    ['回传卡号冲突', {}, exact, { id: 'M0088' }],
   ]) {
     const f = fixFixture(tag, options);
     if (claim) writeJson(f.input, { cards: [{ questionText: '改后题', answer: '2', ...claim }] });
@@ -232,6 +233,19 @@ try {
       && /回滚未完成/.test(r.err) && !/已整体回滚|改卡完成/.test(r.text) && items(f)[0].answer === '1' && fs.readFileSync(f.stem, 'utf8').includes('改后题'), r.text);
   }
 
+  for (const [tag, bad] of [['漏卡字段', undefined], ['错误卡类型', {}], ['空卡对象', [null]]]) {
+    const f = fixture(tag); f.payload.result.cards = bad; writeJson(f.input, f.payload);
+    const before = tree(f.lib), r = run(normal, f);
+    A(tag + ' 不得误记为整页全对或崩溃', r.code === 1 && /cards/.test(r.err) && tree(f.lib) === before, r.text);
+  }
+  for (const [tag, patch] of [['显式清空检索', { lookup: null }], ['仅改来源', { answerSource: '官方答案' }],
+    ['检索词含归属', { lookup: { outcome: '无命中', queries: [STUDENT + '求和问题'] } }]]) {
+    const f = fixFixture(tag); const idx = readJson(f.index);
+    Object.assign(idx.subjects[SUBJECT].items[0], { answerSource: '独立判卷', lookup: { queries: [], outcome: '未联网' } });
+    writeJson(f.index, idx); writeJson(f.input, { cards: [{ questionText: '改后题', answer: '2', ...patch }] });
+    const before = tree(f.lib), r = run(normal, f, { fix: [] });
+    A(tag + ' 改卡按实际学生和合并后来源校验，不破坏旧记录', r.code === 1 && /lookup/.test(r.err) && tree(f.lib) === before, r.text);
+  }
   const dry = fixture('zero-dry'), dryBefore = tree(dry.lib), taskBefore = stamp(dry.taskFile);
   const dryResult = run(normal, dry, { dry: true });
   A('0 卡 --dry 成功且明确返回 dry', dryResult.code === 0 && dryResult.json?.dry === true, dryResult.text);

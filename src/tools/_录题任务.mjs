@@ -21,10 +21,8 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
 import { libraryRoot, toolPath, TOOL_DIR } from './_库根.mjs';
 import { writeJsonAtomic, readJsonStrict, acquireLibLock } from './_安全写.mjs';
 /* ★ 2026-11-03（批次 1 收尾 · P1-#1）：容错文本抽取的**唯一实现**在 `_配方.mjs`。
@@ -32,7 +30,8 @@ import { writeJsonAtomic, readJsonStrict, acquireLibLock } from './_安全写.mj
    这是 ESM 循环，但两个方向都只在**运行时**用对方的导出（不在模块体里调用），因此安全。
    ⚠ 前提是 `_配方.mjs` 有"被当脚本才执行入口"的闸（它以前没有：import 它就等于跑 main()
    并 exit —— 那样本模块的每个子命令都会当场失效）。两侧都别把 import 期副作用加回来。 */
-import { extractJsonText } from './_配方.mjs';
+import * as recipeEngine from './_配方.mjs';
+import { lookupIssues, lookupGateRequired } from './_来源.mjs';
 /* ★ 2026-11-04（M1·实测）：参数解析改走**唯一实现** `_参数.mjs`。 */
 import { parseArgs, COMMON_VALUE_FLAGS } from './_参数.mjs';
 
@@ -274,7 +273,7 @@ function cmdBind() {
      改前这里是裸 `JSON.parse`，而录题页自己写了一份"首个 { 到最后一个 }"的截取并自称"同一口径"
      —— 页面放行、CLI 拒收，同一次粘贴的结论取决于从哪进（两份实现必然漂移，本仓 L-286）。
      现在页面把原文原样交过来，容错只在这里（且由同一个函数）做。 */
-  const ex = extractJsonText(fs.readFileSync(abs, 'utf8'));
+  const ex = recipeEngine.extractJsonText(fs.readFileSync(abs, 'utf8'));
   if (!ex.ok) {
     console.error('✖ 第一层不通过：不是合法 JSON（' + ex.error.message + '）' +
       (ex.how === 'none' ? '\n  提示：内容里连花括号都没有（AI 可能只回了一段话，没给 JSON）。'
@@ -339,17 +338,13 @@ function cmdBind() {
     return 1;
   }
 
-  /* 第一层：格式 —— 交给 `_配方.mjs 校验`（唯一实现；它自己也会剥信封） */
-  const tmp = path.join(os.tmpdir(), 'gn-bind-' + Date.now() + '-' + crypto.randomBytes(3).toString('hex') + '.json');
-  fs.writeFileSync(tmp, JSON.stringify(env ? obj : result), 'utf8');
+  /* 直接调用配方的同一校验器。仅本机任务记录决定兼容版本，不认回传或命令行自报的版本。 */
   let fmtCode = 0, fmtOut = '';
   try {
-    fmtOut = execFileSync(process.execPath, [toolPath('_配方.mjs'), '校验', '--recipe', (rec.recipe && rec.recipe.id) || '', '--in', tmp, '--data', ROOT()],
-      { encoding: 'utf8', maxBuffer: 64e6, stdio: ['ignore', 'pipe', 'pipe'] });
-  } catch (e) {
-    fmtCode = e.status == null ? -1 : e.status;
-    fmtOut = String(e.stdout || '') + String(e.stderr || '');
-  } finally { try { fs.rmSync(tmp, { force: true }); } catch { /* 临时件删不掉不该掩盖校验结论 */ } }
+    // 延迟到绑定时再访问导出，历史配方引擎仍能独立组装任务、计算指纹。
+    const errors = recipeEngine.validateAgainst(rec.recipe && rec.recipe.id, result, rec.recipe);
+    if (errors.length) { fmtCode = 1; fmtOut = errors.join('\n'); }
+  } catch (e) { fmtCode = 1; fmtOut = e.message; }
 
   /* 第二层：与任务及原图匹配 —— 契约 §四 对它是**无条件**表述：
      信封 taskId == 记录 taskId；信封 imageSha256 == 记录图 sha；每张卡 sourceImageSha256 == 记录图 sha。 */
@@ -370,10 +365,10 @@ function cmdBind() {
       '）⇒ 第二层**无从核对**' + ((env && env.imageSha256) ? '（信封声明 imageSha256=' + String(env.imageSha256).slice(0, 12) + '… 也无从比对）' : '') +
       '；这份结果**不能当作已验证**（重新生成任务单时带上照片）');
   } else {
-    if (env && env.imageSha256 && String(env.imageSha256).toLowerCase() !== wantSha) {
+    if (env && String(env.imageSha256 || '').toLowerCase() !== wantSha) {
       reasons.push('信封 imageSha256=' + String(env.imageSha256).slice(0, 12) + '… ≠ 本任务原图 ' + wantSha.slice(0, 12) + '…');
     }
-    if (Array.isArray(result.cards)) {
+    if (Array.isArray(result?.cards)) {
       result.cards.forEach((c, i) => {
         const got = c && c.sourceImageSha256 ? String(c.sourceImageSha256).toLowerCase() : null;
         if (got && got !== wantSha) reasons.push('cards[' + i + '].sourceImageSha256=' + got.slice(0, 12) + '… ≠ 本任务原图 ' + wantSha.slice(0, 12) + '…');
@@ -382,6 +377,16 @@ function cmdBind() {
   }
   if (!env) {
     reasons.push('（提示）返回 JSON 没带信封 ⇒ 无法核对任务号，本次只核对原图 sha；旧格式仍按"仅格式校验"对待');
+  }
+
+  /* ★ 2026-12-26（检索留痕）：schema 只查 lookup 的形状；outcome↔answerSource 是否打架、
+     检索词有没有带学生化名 —— 与入库器共用 `_来源.mjs` 的 lookupIssues，避免两处判据漂移。 */
+  if (fmtCode === 0) {
+    const cs = Array.isArray(result.cards) ? result.cards : [];
+    cs.forEach((c, i) => {
+      if (c.lookup === undefined && !lookupGateRequired(rec.recipe)) return;
+      for (const m of lookupIssues(c, { student: rec.student || '' })) reasons.push('cards[' + i + '] ' + m);
+    });
   }
 
   /* 第三层：人工确认（只读展示；确认由 `确认` 子命令写） */
@@ -395,6 +400,7 @@ function cmdBind() {
   if (JSON_OUT) {
     process.stdout.write(JSON.stringify({
       taskId: rec.taskId, format: fmtCode === 0 ? 'pass' : 'fail', formatCode: fmtCode, extracted,
+      ...(fmtCode ? { formatErrors: fmtOut.split('\n').slice(0, 20) } : {}),
       /* envelope 三态（机器可读，P1-#2）：ok=信封齐且已识别 · absent=裸对象（旧格式）·
          malformed=有 envelope 但形状不对（走上面对分支，只可能出现在那条 early return 里）。 */
       envelope: env ? 'ok' : 'absent',

@@ -62,6 +62,7 @@ function card(over = {}) {
     causeCode: 'S1', causeNote: '移项没有变号', causeStage: '求解',
     kpoints: ['一元一次方程'], difficulty: '易', hasFigure: false,
     confidence: 'high', sourceImageSha256: SHA, notes: '', teacherAnswer: '',
+    lookup: { queries: ['解方程 2x+1=7'], outcome: '无命中' },
   };
   for (const k of Object.keys(over)) {
     if (over[k] === '<<DEL>>') delete c[k]; else c[k] = over[k];

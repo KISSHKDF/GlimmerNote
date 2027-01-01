@@ -377,7 +377,7 @@ const mkPage = (over) => {
 
   const card = (sha) => ({
     subject: SHA_TXT, title: '合成题', questionText: '1+1=?', studentAnswer: '3',
-    answerSource: '独立判卷', causeCode: 'K1', confidence: 'high', sourceImageSha256: sha, teacherAnswer: '',
+    answerSource: '独立判卷', causeCode: 'K1', confidence: 'high', lookup: { queries: [], outcome: '未联网' }, sourceImageSha256: sha, teacherAnswer: '',
   });
   const envelope = (taskId, imgSha) => ({
     envelope: { schema: 'glimmernote.ingest-result/v1', taskId, imageSha256: imgSha },
@@ -394,12 +394,12 @@ const mkPage = (over) => {
   const crossRun = bind(tidB, crossFile);
   A('A 的结果贴给 B ⇒ exit 3 且点名"信封 taskId"（错配必须被发现）',
     crossRun.code === 3 && /信封 taskId/.test(crossRun.out), 'exit=' + crossRun.code);
-  /* "切换当前配方不会改变旧任务校验"（建议书 §7 批次 1 判据）：绑定校验的格式层用的是
-     **任务记录**里的配方（rec.recipe.id），与"当前选了什么配方"无关 —— 精确断言这一行：
-     绑定校验调 _配方.mjs 校验 时 --recipe 取自 rec.recipe，argv 里没有外部配方入口。 */
+  /* 绑定校验只从本机任务取配方版本，参数不能降级。 */
   A('绑定校验的配方取自任务记录（rec.recipe.id），不接受外部配方参数',
-    /'校验', '--recipe', \(rec\.recipe && rec\.recipe\.id\)/.test(
-      fs.readFileSync(path.join(ROOT, 'src', 'tools', '_录题任务.mjs'), 'utf8')));
+    fs.readFileSync(path.join(ROOT, 'src', 'tools', '_录题任务.mjs'), 'utf8')
+      .includes('validateAgainst(rec.recipe && rec.recipe.id, result, rec.recipe)'));
+  const external = run(['_录题任务.mjs', '绑定校验', tid, '--in', okFile, '--data', LIB, '--recipe', 'ingest-single']);
+  A('误传不同配方不影响既有任务', external.code === 0 && /第三层未完成/.test(external.out));
 
   /* ═════════ B3 · 行为级：页面把用户粘的**原文**原样交出去（P1-#1） ═════════
      缺陷复现：旧 onCheck 自己截"首个 { 到最后一个 }"再交出去 ⇒ 下面 B3a/B3b 收到的 text

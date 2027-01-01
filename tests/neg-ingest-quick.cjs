@@ -86,7 +86,8 @@ try {
 
   const card = { subject: '数学', title: '合成加法', source: '合成题第1题', questionText: '计算 1+1 的值。', studentAnswer: '3', answer: '2',
     answerSource: '独立判卷', answerSourceNote: '合成用例：1+1=2，孩子写3；未联网检索', teacherAnswer: '', causeCode: 'S1', causeNote: '把1+1算成3',
-    kpoints: ['加法'], difficulty: '易', hasFigure: false, confidence: 'high', sourceImageSha256: sha, notes: '', answerMode: 'zone', answerSlots: [] };
+    kpoints: ['加法'], difficulty: '易', hasFigure: false, confidence: 'high', sourceImageSha256: sha, notes: '', answerMode: 'zone', answerSlots: [],
+    lookup: { queries: ['计算 1+1 的值'], outcome: '无命中' } };
   const payload = { envelope: { schema: 'glimmernote.ingest-result/v1', taskId: q.id, imageSha256: sha },
     result: { pageSummary: { totalQuestions: 1, judgedWrong: 1 }, cards: [card], skipped: [{ what: '全页', reason: '全部清晰可判，无跳过项' }] } };
   const file = put(path.join(TMP, 'cards.json'), payload);
@@ -169,7 +170,9 @@ try {
 
   const meta = read(path.join(ROOT, 'src', 'recipes', 'ingest-auto', 'meta.json'));
   const prompt = fs.readFileSync(path.join(ROOT, 'src', 'recipes', 'ingest-auto', 'prompt.md'), 'utf8');
-  A('auto 配方1.1.0消除红笔归属即跳过矛盾', meta.version === '1.1.0' && /红笔是谁写的不决定收不收/.test(prompt) && !/若红笔与孩子笔迹[\s\S]{0,60}放 `skipped`/.test(prompt));
+  const autoVer = String(meta.version || '').split('.').map(Number);
+  const autoVerOk = autoVer.length === 3 && (autoVer[0] > 1 || (autoVer[0] === 1 && (autoVer[1] > 1 || (autoVer[1] === 1 && autoVer[2] >= 0))));
+  A('auto 配方≥1.1.0消除红笔归属即跳过矛盾', autoVerOk && /红笔是谁写的不决定收不收/.test(prompt) && !/若红笔与孩子笔迹[\s\S]{0,60}放 `skipped`/.test(prompt));
 } catch (e) {
   A('执行异常', false, String(e && e.stack || e));
 } finally {

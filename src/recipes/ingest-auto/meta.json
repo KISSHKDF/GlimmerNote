@@ -1,6 +1,6 @@
 {
   "id": "ingest-auto",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "title": "自动口径录题（唯一入口：一张照片，AI 看图自判形态与口径）",
   "kind": "ingest",
   "summary": "拍一张照片（整页作业、整页试卷、单题特写都行）。程序不问「批没批改过」「几道题」——AI 自己看图判断题量与口径：红笔只作旁证，收录口径统一为「独立判卷判错即收」。判错的拆成多条记录，判不准与未作答进 skipped；红笔归属不决定收录。",
@@ -30,8 +30,12 @@
     "subject": true,
     "images": 1
   },
-  "updatedAt": "2026-12-06",
+  "updatedAt": "2026-12-26",
   "changelog": [
+    {
+      "version": "1.2.0",
+      "note": "2026-12-26：每张卡新增必填 `lookup`（检索留痕：queries / outcome / site / url / note）。把「先查公开题库再判卷」从口头要求变成可核验的输入：schema 必填、prompt/checklist 同步、入库器与绑定校验按版本硬门禁（旧任务 grandfather）；outcome 与 answerSource 打架、检索词带学生化名/路径/URL ⇒ 拒收。"
+    },
     {
       "version": "1.1.0",
       "note": "修正红笔归属与收录口径矛盾：疑似孩子自批也按独立判卷决定收录，不再仅凭红笔身份跳过已判错题。任务支持快录先入库、深入双路复核后移，内容契约与来源纪律保持。"

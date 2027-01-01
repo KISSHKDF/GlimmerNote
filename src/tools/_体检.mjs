@@ -356,6 +356,7 @@ try {
 /* ============ C. 台账健康（孤儿 / 覆盖率 / 快照债务） ============ */
 const idxKeys = new Set();
 let indexesRead = false;
+let lookupN = 0;
 try {
   const idxFiles = [];
   (function walk(d) {
@@ -367,10 +368,11 @@ try {
   })(ROOT);
   for (const f of idxFiles) {
     const j = JSON.parse(fs.readFileSync(f, 'utf8'));
-    if (Array.isArray(j.items)) for (const it of j.items) idxKeys.add(j.student + '|' + it.id);
-    if (j.subjects) for (const v of Object.values(j.subjects)) for (const it of (v.items || [])) idxKeys.add(j.student + '|' + it.id);
+    if (Array.isArray(j.items)) for (const it of j.items) { idxKeys.add(j.student + '|' + it.id); if (it.lookup) lookupN++; }
+    if (j.subjects) for (const v of Object.values(j.subjects)) for (const it of (v.items || [])) { idxKeys.add(j.student + '|' + it.id); if (it.lookup) lookupN++; }
   }
   indexesRead = true;
+  I('检索留痕 lookup', `${lookupN} / ${idxKeys.size} 张在册卡带 lookup（2026-12-26 起新配方卡必填；旧卡未回填）`);
   const lanes = JSON.parse(fs.readFileSync(path.join(ROOT, '_盲解双路.json'), 'utf8')).lanes || {};
   const orphan = Object.keys(lanes).filter(k => !idxKeys.has(k));
   I('盲解台账', `${Object.keys(lanes).length} 键 / 索引在册 ${idxKeys.size} 张` + (orphan.length ? `；孤儿 ${orphan.length}：${orphan.slice(0, 6).join(',')}（撤卡后未清理，只增不删属预期，量大了要归档）` : ''));

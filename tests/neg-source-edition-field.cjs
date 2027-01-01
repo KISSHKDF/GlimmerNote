@@ -33,7 +33,7 @@ const read = p => fs.readFileSync(path.join(E.REPO, p), 'utf8');
 const BASE_CARD = {
   subject: '数学', title: '探测卡', questionText: '1+1=?', studentAnswer: '3',
   answerSource: '独立判卷', causeCode: 'K1', confidence: 'high',
-  sourceImageSha256: '0'.repeat(64), teacherAnswer: '',
+  lookup: { queries: [], outcome: '未联网' }, sourceImageSha256: '0'.repeat(64), teacherAnswer: '',
 };
 
 console.log('测试环境：' + E.describe());

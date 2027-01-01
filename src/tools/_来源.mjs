@@ -126,3 +126,95 @@ export function isAcceptableSource(v, { independentProof = false } = {}) {
   if (parts.some(b => SOURCE_DUAL.includes(b))) return true;
   return false;
 }
+
+/* ═════════════════════════════════════════════════════════════════════════
+ * 检索留痕（lookup）—— 把「先搜公开题库再判卷」从口头流程变成可核验输入
+ *
+ * 单靠提示词和自由文本无法区分已检索、无匹配或离线判卷，故显式记录。
+ *
+ * 现在每张卡必须带一个 lookup：
+ *   { queries: ["纯题干检索词"], outcome: "命中一致|命中冲突|无命中|未联网",
+ *     site, url, note }
+ * 判据只认「有没有留下真实检索痕迹」以及「outcome 与 answerSource 是否打架」，
+ * 不评价检索质量（命中与否交给判卷）。允许 `未联网` 但没有 query 证据的情况下
+ * 答案来源仍不得声称官方答案。
+ *
+ * 本文件保持零副作用：不读库、不解析 argv；学生化名由调用方传入。
+ * ═════════════════════════════════════════════════════════════════════════ */
+export const LOOKUP_OUTCOMES = ['命中一致', '命中冲突', '无命中', '未联网'];
+
+/** 从这一版配方起 lookup 强制（老任务/老夹具 grandfather，不追打）。改这表要同步四份 meta.json。 */
+export const LOOKUP_VERSION_FLOORS = {
+  'ingest-page': '2.6.0', 'ingest-single': '2.5.0', 'ingest-independent': '1.1.0', 'ingest-auto': '1.2.0',
+};
+
+/** 这个任务记录对应的配方版本是否要求 lookup 硬门禁。 */
+export function lookupGateRequired(recipe) {
+  const id = recipe && recipe.id;
+  if (!Object.hasOwn(LOOKUP_VERSION_FLOORS, id)) return false;
+  const floor = LOOKUP_VERSION_FLOORS[id];
+  const version = String(recipe.version || '');
+  if (!/^[0-9]+[.][0-9]+[.][0-9]+$/.test(version)) return true;
+  const a = version.split('.').map(Number);
+  const b = floor.split('.').map(Number);
+  if (a.some(n => !Number.isSafeInteger(n))) return true;
+  for (let i = 0; i < 3; i++) { if (a[i] !== b[i]) return a[i] > b[i]; }
+  return true;
+}
+
+/** 返回 lookup 的问题清单（空数组 = 通过）。 */
+export function lookupIssues(c, { student = '', require = true } = {}) {
+  const issues = [];
+  const lk = c && c.lookup;
+  if (lk === undefined || lk === null) {
+    if (require) {
+      issues.push('缺 lookup（检索留痕）—— 先按题干文字检索公开题库并记下 queries，' +
+        '再填 outcome（命中一致/命中冲突/无命中/未联网）与必要的 site/url/note');
+    }
+    return issues;
+  }
+  if (typeof lk !== 'object' || Array.isArray(lk)) return ['lookup 必须是对象 {queries,outcome,site?,url?,note?}'];
+  for (const [key, limit] of Object.entries({ site: 120, url: 500, note: 300 })) {
+    if (lk[key] !== undefined && (typeof lk[key] !== 'string' || lk[key].length > limit)) issues.push('lookup.' + key + ' 必须是长度不超过 ' + limit + ' 的字符串');
+  }
+  if (Object.keys(lk).some(k => !['queries', 'outcome', 'site', 'url', 'note'].includes(k))) issues.push('lookup 含契约外字段');
+  const qs = Array.isArray(lk.queries) ? lk.queries : null;
+  if (!qs) {
+    issues.push('lookup.queries 必须是数组（写实际发过的纯题干检索词）');
+  } else {
+    if (lk.outcome !== '未联网' && qs.length === 0) {
+      issues.push('lookup.queries 为空 —— 查过却没留检索词不算留痕；没网就写 outcome:未联网');
+    }
+    if (qs.length > 6) issues.push('lookup.queries 最多 6 条，别把整页题目堆成检索词');
+    for (const q of qs) {
+      if (typeof q !== 'string' || q.trim().length < 4) { issues.push('lookup.queries 里有空串或过短的检索词'); continue; }
+      if (q.length > 300) issues.push('lookup.queries 每条最多 300 个字符');
+      if (/https?:|www\.|[\w一-龥]+\.(?:com|cn|net|org)\b/i.test(q)) issues.push('lookup.queries 只写题干文字，不要带网址：' + String(q).slice(0, 40));
+      if (/(?:[A-Za-z]:[\\/]|\\\\|_收件箱|_录题|\.(?:jpg|jpeg|png)\b)/i.test(q)) issues.push('lookup.queries 只写题干文字，不要带文件路径/原图文件名：' + String(q).slice(0, 40));
+      if (student && q.includes(student)) issues.push('lookup.queries 含学生化名「' + student + '」—— 检索词只能含题干文字（隐私红线）');
+    }
+  }
+  if (!LOOKUP_OUTCOMES.includes(lk.outcome)) {
+    issues.push('lookup.outcome 必须是 命中一致/命中冲突/无命中/未联网 之一');
+  }
+  const official = isOfficialSource(c && c.answerSource);
+  if (lk.outcome === '命中一致') {
+    if (!official) {
+      issues.push('lookup.outcome=命中一致，但 answerSource 不是官方答案 —— 命中且一致的题按规则应填 answerSource=官方答案（answerSourceNote 写站点 + 比对点），或改 outcome');
+    }
+    if (![lk.site, lk.url].some(v => typeof v === 'string' && v.trim())) {
+      issues.push('lookup.outcome=命中一致 必须在 lookup.site 或 lookup.url 留下可复核的出处');
+    }
+  } else if (lk.outcome === '命中冲突' || lk.outcome === '无命中' || lk.outcome === '未联网') {
+    if (official) {
+      issues.push('lookup.outcome=' + lk.outcome + '，却把 answerSource 写成了官方答案 —— 没命中/未联网/有冲突时不许声称官方答案');
+    }
+  }
+  if (lk.outcome === '命中冲突') {
+    const ctx = String(lk.note || '') + String(c.notes || '') + String(c.answerSourceNote || '');
+    if (!/冲突|不一致|打架|分歧/.test(ctx)) {
+      issues.push('lookup.outcome=命中冲突 时必须在 lookup.note 或 notes 写明分歧：哪个站点、说了什么、独立解法如何裁决');
+    }
+  }
+  return issues;
+}

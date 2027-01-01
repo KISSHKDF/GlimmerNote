@@ -43,6 +43,7 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'node:url';
 import { APP_ROOT, libraryRoot, toolPath, TOOL_DIR } from './_库根.mjs';
 import { createTask, newTaskId } from './_录题任务.mjs';
+import { lookupGateRequired } from './_来源.mjs';
 /* ★ 2026-11-04（M1·实测）：参数解析改走**唯一实现** `_参数.mjs`。 */
 import { parseArgs, COMMON_VALUE_FLAGS } from './_参数.mjs';
 /* ★ 2026-11-13（批次 4）：文本相似度抽到零副作用模块 —— 入库器的"疑似重复"提示也要用它。 */
@@ -444,11 +445,16 @@ function validateNode(node, schema, at, errs) {
   }
 }
 
-function validateAgainst(recipeId, obj) {
+export function validateAgainst(recipeId, obj, taskRecipe = null) {
   const { dir } = loadMeta(recipeId);
   const schemaFile = path.join(dir, 'schema.json');
   if (!isFile(schemaFile)) throw new Error('配方 ' + recipeId + ' 缺 schema.json —— 没有输出契约就无法校验');
   const schema = readJson(schemaFile);
+  // 每次读取独立 schema。旧任务只豁免新增的必填项，提供时仍查类型及所有子字段。
+  if (taskRecipe && taskRecipe.id === recipeId && !lookupGateRequired(taskRecipe)) {
+    const item = schema.properties?.cards?.items;
+    if (item?.required) item.required = item.required.filter(k => k !== 'lookup');
+  }
   const errs = [];
   validateNode(obj, schema, 'root', errs);
   return errs;
@@ -1825,7 +1831,7 @@ function cmdValidate() {
   let inferred = false;
   let why = '';
   if (!id) {
-    if (!(obj && obj.pageSummary)) { id = 'ingest-auto'; why = '无 pageSummary（按 auto 契约验，cards 逐条对 schema）'; }
+    if (!obj?.pageSummary || typeof obj.pageSummary !== 'object') { id = 'ingest-auto'; why = '无有效 pageSummary（按 auto 契约验，cards 逐条对 schema）'; }
     else if ('markedWrong' in obj.pageSummary && !('judgedWrong' in obj.pageSummary)) { id = 'ingest-page'; why = 'pageSummary.markedWrong'; }
     else { id = 'ingest-auto'; why = 'pageSummary.judgedWrong' + (('markedWrong' in obj.pageSummary) ? '（与 markedWrong 混用，按 auto 拒收契约外字段）' : ''); }
     inferred = true;

@@ -78,7 +78,7 @@ const payload = (cards) => ({
 });
 const card = (sha) => ({
   subject: '数学', title: '合成题', questionText: '1+1=?', studentAnswer: '3',
-  answerSource: '独立判卷', causeCode: 'K1', confidence: 'high', sourceImageSha256: sha, teacherAnswer: '',
+  answerSource: '独立判卷', causeCode: 'K1', confidence: 'high', lookup: { queries: [], outcome: '未联网' }, sourceImageSha256: sha, teacherAnswer: '',
 });
 const envelope = (taskId, imgSha, cards) => ({
   envelope: { schema: 'glimmernote.ingest-result/v1', taskId, imageSha256: imgSha },
@@ -237,6 +237,23 @@ A('6g 连花括号都没有 ⇒ 仍 exit 1，且点名"连花括号都没有"（
   A('6h 判据自证：同段原文"裸 JSON.parse 失败 / 页面旧截取成功" ⇒ 旧注释"与工具侧同口径"确为假口径（差值就是这次单点化掉的）',
     bareFails && sliceOk && a0 > 0 && b0 > a0, 'bareFails=' + bareFails + ' sliceOk=' + sliceOk);
 }
+
+/* 同一份回传：旧任务只豁免新增必填项，不能跳过其它字段，也不能影响下一份新任务。 */
+const legacy = card(SHA_A); delete legacy.lookup;
+const bound = (c) => run(['_录题任务.mjs', '绑定校验', tA, '--in',
+  put('version.json', envelope(tA, SHA_A, [c])), '--json']);
+const legacyRec = { ...recA, recipe: { ...recA.recipe, version: '2.5.0' } };
+put('_录题/' + tA + '.json', legacyRec);
+A('旧版任务可回传不带 lookup 的原卡', bound(legacy).code === 0);
+A('旧任务仍校验其它字段', bound({ ...legacy, title: 42 }).code === 1);
+A('旧任务主动提交的检索结果也不能与答案来源打架', bound({ ...legacy, lookup: { queries: ['合成加法题'], outcome: '命中一致', site: '题库' } }).code === 3);
+put('_录题/' + tA + '.json', recA);
+A('当前任务缺 lookup 仍拒绝', bound(legacy).code === 1);
+A('当前任务仍能用合规卡', bound(card(SHA_A)).code === 0);
+A('信封有任务号但缺照片指纹不能提示原图匹配', run(['_录题任务.mjs', '绑定校验', tA, '--in',
+  put('no-image.json', envelope(tA, '', [card(SHA_A)]))]).code === 3);
+const empty = run(['_录题任务.mjs', '绑定校验', tA, '--in', put('null.json', null), '--json']);
+A('空业务体返回可解析的格式错误，不崩溃', empty.code === 1 && /"format":"fail"/.test(empty.out));
 
 fs.rmSync(LIB, { recursive: true, force: true });
 console.log('');

@@ -429,7 +429,7 @@ async function waitFor(cdp, expr, ok, tries, gap) {
       result: {
         pageSummary: pageSummaryFor(shapeOf || t, 3),
         cards: [{ subject: '数学', title: '合成题', questionText: '1+1=?', studentAnswer: '3',
-          answerSource: '独立判卷', causeCode: 'K1', confidence: 'high', sourceImageSha256: sha, teacherAnswer: '' }],
+          answerSource: '独立判卷', causeCode: 'K1', confidence: 'high', lookup: { queries: [], outcome: '未联网' }, sourceImageSha256: sha, teacherAnswer: '' }],
         skipped: [{ what: '第2题', reason: '未作答' }],
       },
     });

@@ -45,7 +45,7 @@ import { mentionsUnderlineSense, hasUnderlineMark, hasUnderlineMarkEntity } from
 import { flatComplexFractions, flatComplexFractionMsg } from './_分数.mjs';
 /* ★ 2026-11-12（审计 F04）：`answerSource` 取值契约的**唯一真源**（原先 3 处代码 + 2 份配方 schema
    各写一份，且精确集/前缀集两种语义并存 ⇒ `_盲解复核` 自己写的带限定值会被本文件判非法）。 */
-import { isInContract, isRetiredSource, isOfficialSource } from './_来源.mjs';
+import { isInContract, isRetiredSource, isOfficialSource, lookupIssues, lookupGateRequired } from './_来源.mjs';
 import { blindAnswerFingerprint, markAnswerChange } from './_盲解答案.mjs';
 /* ★ 2026-11-13（批次 4 / 相似度判重）：录入时提示"库里可能已经有这道题了"（只提示，不拦）。 */
 import { findSimilar } from './_相似度.mjs';
@@ -749,6 +749,7 @@ function cmdFix() {
   try { hit = findFixTarget(root, cardId, student, subject); }
   catch (e) { return fail('改卡中止：' + e.message, 2); }
   if (c.student !== undefined && c.student !== hit.student) return fail('回传卡的 student 与目标学生不匹配，拒绝改卡', 2);
+  if (c.id !== undefined && c.id !== cardId) return fail('回传卡的 id 与目标卡号不匹配，拒绝改卡', 2);
   if (c.subject !== undefined && c.subject !== hit.subject) return fail('回传卡的 subject 与目标学科不匹配，拒绝改卡', 2);
 
   const oldDir = hit.item.dir || cardId;
@@ -771,6 +772,13 @@ function cmdFix() {
      改卡入口同样拒**复合分式压扁**——写盘前拦，别把压扁的题干改进来（与画线同风格）。 */
   const fractionProblem = assertFractionsStacked(c.questionText);
   if (fractionProblem) return fail('改卡中止：' + fractionProblem, 1);
+  // 未指定学生时以索引实际归属为准；只改来源也必须与原有检索记录相容。
+  function checkLookup(target) {
+    if (c.lookup === undefined && (c.answerSource === undefined || !target.item.lookup)) return [];
+    return lookupIssues({ ...target.item, ...c }, { student: target.student });
+  }
+  const lkIssues = checkLookup(hit);
+  if (lkIssues.length) return fail('改卡中止：' + lkIssues.join('；'), 1);
 
   /* ③ 找到原图：优先用回传的 sourceImageSha256 去台账/收件箱找；找不到就只改文本不动裁图 */
   let srcImg = null;
@@ -901,6 +909,8 @@ function cmdFix() {
         throw new Error('取锁后重读索引，卡 ' + cardId + ' 的目录已变——中止，请重跑');
       }
       hit = fresh;
+      const latestIssues = checkLookup(hit);
+      if (latestIssues.length) throw new Error(latestIssues.join('；'));
     }
 
     /* ④a 题干.html
@@ -1012,6 +1022,7 @@ function cmdFix() {
     if (c.difficulty !== undefined) it.difficulty = c.difficulty || '中';
     if (c.answerSource !== undefined) it.answerSource = c.answerSource || '未能确认';
     if (c.answerSourceNote !== undefined) it.answerSourceNote = c.answerSourceNote || '';
+    if (c.lookup !== undefined) it.lookup = c.lookup;
     /* 必须在覆盖旧红字之前比较；省略或仅归一化写法不同不使既有裁决失效。 */
     const inkChanged = typeof c.teacherAnswer === 'string' && normInk(c.teacherAnswer) !== normInk(it.teacherAnswer);
     it.teacherAnswer = typeof c.teacherAnswer === 'string' ? c.teacherAnswer : (it.teacherAnswer || '');
@@ -1258,7 +1269,10 @@ function cmdLand() {
     result = obj.result;
   }
 
-  const cards = Array.isArray(result.cards) ? result.cards : [];
+  if (!result || !Array.isArray(result.cards) || result.cards.some(c => !c || typeof c !== 'object' || Array.isArray(c))) {
+    return fail('回传 cards 必须是卡片对象数组；确实没有错题请显式提交 cards: []，未登记本页', 1);
+  }
+  const cards = result.cards;
   /* ★ 2026-11-16（试运行回填待办①）：**0 卡页是合法结果，不是失败**。
      试运行 P0153 批次实测：整页作答全对（红笔认可、独立验算无误）⇒ 转录+校验+确认全过，
      入库器却把 cards=[] 拒成 exit 1——"整页没有错题"这条**事实**无处落账，AGENT 只能
@@ -1454,6 +1468,12 @@ function cmdLand() {
           '"官方答案"必须能指着某个地方复核。查了却没命中就写「未能确认」，没查就如实写"未联网检索，来源：独立判卷"，**不许假装查过**');
       }
     }
+    /* ★ 2026-12-26（检索留痕硬门禁）：先查公开题库不再是只写在 prompt 里的建议 ——
+       每张新配方卡都要带 lookup { queries, outcome, site/url, note }，且 outcome 与 answerSource 不能打架。
+       判据唯一真源 = `_来源.mjs` 的 lookupIssues（与 _录题任务/自检共用）。老配方任务 grandfather。 */
+    for (const msg of lookupIssues(c, { student, require: lookupGateRequired(task && task.recipe) })) {
+      problems.push(id + ' ' + msg);
+    }
     /* ★ 2026-11-07（红字归属）：红字不一定是老师写的，必须说清是谁写的。
        ① inkAttribution 取值非法 ⇒ 拒（写错枚举值等于没说清）。
        ② 有红色批注（teacherAnswer 非空）却没声明归属 ⇒ 拒：省略 = 归属不明 = 连"是谁写的"都不可查。
@@ -1550,6 +1570,7 @@ function cmdLand() {
     srcBook: c.srcBook, srcEdition: c.srcEdition,
     questionText: c.questionText, studentAnswer: c.studentAnswer, answer: c.answer,
     answerSource: c.answerSource, answerSourceNote: c.answerSourceNote,
+    lookup: c.lookup,   // ★ 2026-12-26（检索留痕）：改了检索记录重提也是新内容；老内容无此字段时 JSON.stringify 会省略 ⇒ 旧摘要不变
     causeCode: c.causeCode, causeNote: c.causeNote, kpoints: c.kpoints,
     causeStage: c.causeStage,   // ★ 2026-11-13（批次 4）：改了阶段也算新内容，不许被幂等跳过
     difficulty: c.difficulty, hasFigure: c.hasFigure, confidence: c.confidence,
@@ -1591,6 +1612,9 @@ function cmdLand() {
     const freshTask = loadTask(taskId);
     if (freshTask.why) throw new Error(freshTask.why);
     if (!freshTask.task.confirmedAt) throw new Error('取锁后任务确认已失效，拒绝入库');
+    if (freshTask.task.recipe?.id !== task.recipe?.id || freshTask.task.recipe?.version !== task.recipe?.version) {
+      throw new Error('取锁期间录题配方已变，请重新核对任务并校验回传');
+    }
     if (String((freshTask.task.image || {}).sha256 || '').toLowerCase() !== String(imgSha).toLowerCase()) throw new Error('取锁期间任务原图已变，拒绝入库');
     task = freshTask.task;
     if (task.student && task.student !== student) throw new Error('学生与任务不匹配，拒绝入库');
@@ -1819,6 +1843,8 @@ function cmdLand() {
           blindStatus: '未盲解', blindSolveAt: '', blindSolver: '', blindNote: '', blindFingerprint: '',
           answerSource: c.answerSource || '未能确认',
           answerSourceNote: c.answerSourceNote || '',
+          /* ★ 2026-12-26（检索留痕）：先查公开题库的凭据随卡入库（查不到也留「无命中」）。 */
+          lookup: (c.lookup && typeof c.lookup === 'object' && !Array.isArray(c.lookup)) ? c.lookup : undefined,
           /* ★ 2026-11-05（PR #13 复审 ③）：老师红笔进索引；冲突挂 teacherConflict，组卷准入据此拦（见 _标记复习 准入） */
           teacherAnswer: typeof c.teacherAnswer === 'string' ? c.teacherAnswer : '',
           /* ★ 2026-11-07（红字归属）：红字是谁写的 —— 修前**全库无此字段**，归属在入库那刻丢失。
