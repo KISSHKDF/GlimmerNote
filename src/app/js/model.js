@@ -90,15 +90,24 @@
 
   M.applyState = function (state) {
     if (!state || !Array.isArray(state.data)) throw new Error('状态包形态异常（缺 data 数组）');
-    M.state = state;
-    M.cards = [];
-    M.keyOf = new WeakMap();          // card 对象 → "学生|编号"，供 blindFresh 查表（canGroup 只拿到 card）
-    for (const kid of state.data) for (const sub of (kid.subjects || [])) for (const card of (sub.items || [])) {
-      M.keyOf.set(card, kid.name + '|' + card.id);
-      M.cards.push({ key: kid.name + '|' + card.id, kid: kid.name, subject: sub.name, card });
+    // 先在局部构造并验证；坏卡不能让正在使用的题库变成半份新数据、半份旧统计。
+    const cards = [], keyOf = new WeakMap();
+    for (const kid of state.data) {
+      if (!kid || typeof kid.name !== 'string' || (kid.subjects != null && !Array.isArray(kid.subjects))) throw new Error('状态包形态异常：学生或学科列表无效');
+      for (const sub of (kid.subjects || [])) {
+        if (!sub || typeof sub.name !== 'string' || (sub.items != null && !Array.isArray(sub.items))) throw new Error('状态包形态异常：学科或题卡列表无效');
+        for (const [i, card] of (sub.items || []).entries()) {
+          if (typeof card?.id !== 'string' || !card.id.trim() || (card.reviews != null && !Array.isArray(card.reviews)) ||
+              (card.kpoints != null && !Array.isArray(card.kpoints))) {
+            throw new Error('状态包形态异常：' + kid.name + ' · ' + sub.name + ' 第 ' + (i + 1) + ' 张卡的编号、复习流水或考点无效，请核对后重读');
+          }
+          const key = kid.name + '|' + card.id;
+          keyOf.set(card, key); cards.push({ key, kid: kid.name, subject: sub.name, card });
+        }
+      }
     }
-    M.heat = M.heatValues();
-    M.health = M.healthOf(state);      // F-39：门禁降级必须显式（见上方 GATE_NAME 段注释）
+    const heat = M.heatValues(cards), health = M.healthOf(state);
+    Object.assign(M, { state, cards, keyOf, heat, health });
     M.emit();
   };
 
@@ -410,6 +419,37 @@
     if (key) return key;
     return String((c.causeLayer == null ? '' : c.causeLayer) + (c.causeCode == null ? '' : c.causeCode)).trim();
   };
+  /* 最近一周仍需巩固：只看最后有效的正式判分。同日按流水顺序取末次；不用入册日猜。 */
+  M.recentMisses = function (eligible = M.reviewPool().cards) {
+    const today = U.today(), found = [];
+    for (const ref of eligible) {
+      let last = null;
+      for (const r of (Array.isArray(ref.card.reviews) ? ref.card.reviews : [])) {
+        if (!r || !['对', '错', '半对'].includes(r.result)) continue;
+        const age = U.diffDays(r.date, today);
+        if (age !== null && age >= 0 && age < 7 && (!last || age <= last.age)) last = { ref, age, result: r.result };
+      }
+      if (last && last.result !== '对') found.push(last);
+    }
+    return found.sort((a, b) => a.age - b.age).map(r => r.ref);
+  };
+  /* 本机同考点练习只挑已有可练题；不生成新题、不改原题或学生范围。 */
+  M.relatedPractice = function (src) {
+    const points = c => [...new Set((Array.isArray(c.kpoints) ? c.kpoints : []).filter(k => typeof k === 'string' && k.trim()))];
+    const tags = new Set(points(src.card)), code = M.causeKey(src.card);
+    if (!tags.size) return [];
+    const rank = c => M.DIFFS.includes(c.difficulty) ? M.DIFFS.indexOf(c.difficulty) : 1;
+    const found = [];
+    for (const x of M.cardsOf()) {
+      const c = x.card;
+      if (x.kid !== src.kid || x.subject !== src.subject || c.id === src.card.id) continue;
+      if (c.causeConfirmed !== true || M.causeKey(c) === 'S4' || rank(c) > rank(src.card) + 1 || !M.canGroup(c)) continue;
+      const shared = points(c).filter(k => tags.has(k)).length;
+      if (shared) found.push({ x, shared, same: !!code && M.causeKey(c) === code });
+    }
+    return found.sort((a, b) => b.shared - a.shared || Number(b.same) - Number(a.same) || String(a.x.card.id).localeCompare(String(b.x.card.id), 'zh')).map(r => r.x);
+  };
+
   M.kpointRank = function (cards, minN) {
     const m = {}; for (const x of cards) for (const kp of ((x.card && x.card.kpoints) || [])) { if (kp == null || kp === '') continue; m[kp] = (m[kp] || 0) + 1; }   // F-17：null 不入榜
     return U.sortEntries(m).filter(e => !minN || e[1] >= minN);
@@ -863,8 +903,11 @@
     const ref = s.queue[s.idx];
     const k = ref.kid + '|' + ref.subject + '|' + ref.card.id;
     const ex = extra || {};
+    const requeued = !!ex.requeue && res === '错' && !ref._rq;
+    if (requeued) s.queue.push(Object.assign({}, ref, { _rq: 1 }));
     s.gradeLog = s.gradeLog || [];
     s.gradeLog.push({
+      requeued,
       key: k, id: ref.card.id, kid: ref.kid, subject: ref.subject,
       res, date: U.today(), by: gradByKid(),
       note: ex.note || '', causeConfirmedByNote: !!ex.causeConfirmedByNote,
@@ -881,7 +924,8 @@
     const s = M.session; if (!s || !s.queue[s.idx]) return;
     const ref = s.queue[s.idx];
     s.skipped = s.skipped || {};
-    s.skipped[ref.key] = 1;
+    // 只跳过队尾的第二次尝试，不等于这道题从未判分。
+    if (!s.results[ref.kid + '|' + ref.subject + '|' + ref.card.id]) s.skipped[ref.key] = 1;
     s.gradeLog = s.gradeLog || [];
     s.gradeLog.push({ kind: 'skip', key: ref.key, idxBefore: s.idx });
     s.idx++;
@@ -898,6 +942,10 @@
     s.results = rebuildResults(s);
     if (ev) {
       s.idx = Math.max(0, Math.min(s.idx, ev.idxBefore));
+      // 副本由判错事件加入，按后进先出与它一起撤销；不能删掉已经预选的其它题。
+      const tail = s.queue[s.queue.length - 1];
+      if (ev.requeued === true && tail?._rq && s.queue.length > s.idx + 1 &&
+          tail.kid === ev.kid && tail.subject === ev.subject && tail.card.id === ev.id) s.queue.pop();
       /* 撤掉「跳过」时，那道题的跳过标记也要清 —— 否则它仍被算作"已跳过"（BUG-06 同族）。 */
       if (ev.kind === 'skip' && s.skipped) delete s.skipped[ev.key];
     } else {
@@ -1022,6 +1070,8 @@
         const ids = list.map(x => x.id).join(',');
         const paperTitle = '屏幕复习·' + kid + subject + '·' + stamp;
         const payload = { student: kid, subject, ids, title: paperTitle, date: stamp, note: '复习流自动卷' };
+        // 组卷落盘后若回执丢失，跨日重启仍复用这个键；重试不另开一张待批改卷。
+        if (s.practiceId || s.startedAt) payload.session = (s.practiceId || s.startedAt) + '|' + JSON.stringify([kid, subject]);
         if (force) payload.force = '1';
         const r1 = await CTB.host.mark('组卷', payload);
         if (!r1 || r1.code !== 0) throw new Error('组卷失败：' + U.toolErrSummary(r1 && (r1.err || r1.out), new Set(list.map(x => x.id))));

@@ -14,19 +14,20 @@ let longOpen = false, maskOpen = false;
      （切主题 / autoReload 自动重读 / 落库后重绘 / 按 U 撤销）就被静默抹掉，
      判分时既看不到也不会随判分记入复习流水（探针实测 domBefore="我在这里拐错了" → domAfter=""）。
      现在按卡号存在 noteByKey 里：重绘原样回填，判分取用后清掉。 */
-  const noteByKey = {};
+  let noteByKey = {}, noteSession = null;
+  function inScope(s) {
+    return !!s && (M.isAll() || s.queue.every(ref => ref.kid === M.student()));
+  }
   /* ⚠ 2026-10-11（F-RB-9，高）：判分按钮的 onclick 是渲染时绑死在**那个 DOM 节点**上的。
      连点两下「对」时，第一下判完会重绘，但已脱离文档的旧节点仍然持有监听器，
      第二下就沿用到**下一题**上 ⇒ 实测 idx 0→2、results 两条「对」，
      而第二题用户**根本没翻开过答案**（等于凭空替孩子记了一个「对」并写进台账）。
      现在每颗按钮都带上渲染时那张卡的 key，grade() 先核对「还是不是同一张卡 / 答案是不是翻开着」。*/
   function grade(res, expectKey) {
-    const s = M.session; if (!s || M.sessionDone()) return;
+    const s = M.session; if (!inScope(s) || M.sessionDone()) return;
     if (!reveal) return;                                       // 没翻开答案不许判分
     const x = s.queue[s.idx]; if (!x) return;
     if (expectKey && x.key !== expectKey) return;              // 陈旧按钮（渲染后已换卡）
-    const k = x.kid + '|' + x.subject + '|' + x.card.id;
-    if (res === '错' && requeueWrong && !x._rq) { const copy = Object.assign({}, x, { _rq: 1 }); s.queue.push(copy); }
     /* ★ 2026-11-14（口述确认闭环 · 用户报障「224 题错因未经孩子口述确认」永远弹）：
        孩子判分时填了「转折点」＝ 他口述了当时怎么想、在哪拐错 —— 这正是「错因口述确认」的定义。
        在此把口述写回本场判定（endSession → 批改 --note 已带转折点），并标记该卡错因已确认；
@@ -38,6 +39,7 @@ let longOpen = false, maskOpen = false;
        而「同一张卡判两次」时第二次会整条覆盖第一次 ⇒ 第一次的口述与 by 一起丢。
        现在：每次判定是一条独立事件，note/by/口述都挂在事件上 ⇒ 撤销与覆盖都不丢。 */
     M.sessionGrade(res, {
+      requeue: requeueWrong,
       note: noteVal || '',
       causeConfirmedByNote: !!(noteVal && x.card.causeConfirmed === false),
     });
@@ -58,6 +60,19 @@ let longOpen = false, maskOpen = false;
   V.sub = () => M.session ? ('进行中 ' + Math.min(M.session.idx + 1, M.session.queue.length) + '/' + M.session.queue.length) : '选好范围，先答题再对答案';
 
   V.render = function (el) {
+    if (noteSession !== M.session) {
+      noteByKey = {}; noteSession = M.session; noteVal = ''; lastKey = null; reveal = false;
+    }
+    if (M.session && !inScope(M.session)) {
+      reveal = false; lastKey = null;
+      const owners = [...new Set(M.session.queue.map(x => x.kid))];
+      const scope = owners.length === 1 && M.students().includes(owners[0]) ? owners[0] : '全部';
+      el.innerHTML = '<div class="card empty ready"><b>另一位学生的复习尚未结束</b>' +
+        '<div class="e-sub">上次进度已保留。请回到原范围继续、保存或结束，当前不会记录判分。</div>' +
+        '<button class="btn primary" id="rvResumeScope">切回「' + U.esc(scope) + '」继续</button></div>';
+      U.$id('rvResumeScope').onclick = () => { M.student(scope); S.render(); };
+      return;
+    }
     const key = M.session && !M.sessionDone() && M.session.queue[M.session.idx] ? M.session.queue[M.session.idx].key : null;
     if (key !== lastKey) { reveal = false; lastKey = key; longOpen = false; maskOpen = false; }
     if (!M.session && historyMode) return drawCramHistory(el);
@@ -74,7 +89,7 @@ let longOpen = false, maskOpen = false;
     const pool = M.reviewPool(all);
     const cards = pool.cards;
     const due = pool.due.slice().sort((a, b) => M.dueInfo(b.card).overdue - M.dueInfo(a.card).overdue);
-    const unrev = pool.unrev.slice().sort((a, b) => (a.card.sourceDate || '').localeCompare(b.card.sourceDate || ''));
+    const unrev = pool.unrev.slice().sort((a, b) => String(a.card.sourceDate || '').localeCompare(b.card.sourceDate || ''));
     /* ⚠ 2026-10-25（同 bank.js:104 的同类错）：basketCards() 返回包装对象，必须取 .card。
        此前 `filter(M.canGroup)` 让"题源=组卷篮"永远空池。 */
     const basket = M.basketCards().filter(x => M.canGroup(x.card));
@@ -82,6 +97,7 @@ let longOpen = false, maskOpen = false;
        第 4 题源——从过准入的卡里随机抽，只在本屏对答案、不落库（session.quick 标记，结算屏分叉）。
        准入与既有三源同口径（只抽 M.canGroup 过了的卡），速测不落库但也不看未核验答案。 */
     const pools = { due: ['⏰ 到期优先', due], all: ['🗂 全部未复习', unrev], basket: ['🧾 已选题', basket], random: ['🎲 随机速测', cards] };
+    pools.recent = ['近 7 天错题', M.recentMisses(cards)];
     /* ★ 2026-12-10（W-4 考前冲刺，对标 RemNote 官方 Exam Scheduler）：
        **只有配了考试计划才出现这个题源** —— 没有考试的孩子不该看到一个永远空的入口。
        计划无效/已过期时**不**挂这个池（由首页与设置处显式提示，不在这里假装能用）。 */
@@ -93,20 +109,24 @@ let longOpen = false, maskOpen = false;
        下一行 `pools[src][1]` 直接 TypeError。侧栏切页不带参数（走 due）所以一直没暴露。
        这里加兜底：**任何未知题源都回落到 due**（含 localStorage 里残留的旧值），
        绝不让一个非法参数把整页打崩。 */
-    if (!pools[src]) src = 'due';
+    if (typeof src !== 'string' || !Object.hasOwn(pools, src)) src = 'due';
     /* ⚠ 自动切换必须**跳过 exam**（2026-12-10）：冲刺池在常规期只出到期题，空池是**正常语义**
        （说明"这一科现在没有该复习的"），不该被悄悄换成"全部未复习"——那会把没掌握的题
        当成冲刺计划的一部分塞给孩子，与 RemNote "final review period" 的口径相反。 */
-    if (src !== 'basket' && src !== 'exam' && pools[src][1].length === 0 && pools.due[1].length === 0 && pools.all[1].length) src = 'all';   // 到期池空着不拦人：自动切未复习
+    if (src === 'due' && pools.due[1].length === 0 && pools.all[1].length) src = 'all';   // 到期池空着不拦人：自动切未复习
     const subjects = ['全部', ...new Set(M.cardsOf().map(x => x.subject))];
-    let sj = U.lsGet('ctb2.rvSj', '全部');
+    let sj = p.subject || U.lsGet('ctb2.rvSj', '全部');
     if (!subjects.includes(sj)) { sj = '全部'; U.lsSet('ctb2.rvSj', sj); }
-    let cap = U.lsGet('ctb2.rvCap', 15);
+    const normalizeCap = v => Number.isFinite(v) && v > 0 ? U.clamp(Math.trunc(v), 1, 60) : 15;
+    let cap = normalizeCap(U.lsGet('ctb2.rvCap', 15));
+    let alternate = U.lsGet('ctb2.rvAlternate', true) !== false;
+    const scopedPool = key => key === 'exam' || sj === '全部' ? pools[key][1] : pools[key][1].filter(x => x.subject === sj);
 
     /* 正常退出/准入警示要与当前学科筛选同范围；否则题源列表已按学科缩小，说明却仍报全学科数字。 */
     function poolInScope() {
-      if (sj === '全部') return pool;
-      return Object.fromEntries(Object.entries(pool).map(([name, list]) => [name, list.filter(x => x.subject === sj)]));
+      const subject = src === 'exam' ? examPlan.subject : sj;
+      if (subject === '全部') return pool;
+      return Object.fromEntries(Object.entries(pool).map(([name, list]) => [name, list.filter(x => x.subject === subject)]));
     }
 
     /* 随机池：洗牌结果按 学生+学科+卡数 记忆（模块级缓存，见文件头注）——
@@ -127,10 +147,7 @@ let longOpen = false, maskOpen = false;
       }
       /* 考前冲刺：池子本身已按计划里的学科筛过 ⇒ **不再叠加**学科筛选
          （否则用户把学科切到别的科目就会得到一个"看着坏了"的空池）。 */
-      if (src === 'exam') return M.examPool(all);
-      let list = pools[src][1];
-      if (sj !== '全部') list = list.filter(x => x.subject === sj);
-      return list;
+      return scopedPool(src);
     }
     function poolNotes() {
       const scope = poolInScope();
@@ -146,7 +163,7 @@ let longOpen = false, maskOpen = false;
        用户读到的不是「为什么没题」而是「界面坏了」（探针实测 emptyEls=0、无 .ready、按钮 disabled）。 */
     function emptyBox() {
       const scope = poolInScope();
-      const others = Object.keys(pools).filter(k => k !== src && pools[k][1].length);
+      const others = Object.keys(pools).filter(k => k !== src && scopedPool(k).length);
       if (!all.length) return '<div class="empty ready"><div class="e-ic">📚</div><b>这个范围还没有题</b>' +
         '<div class="e-sub">当前学生档里一张错题卡都没有——不是被筛掉，是题库这个范围本来就是空的。先切到有数据的学生，或去题库浏览确认导入情况。</div>' +
         '<div class="e-act"><button class="btn sm" data-a="allStu">看全部学生</button><button class="btn sm" data-a="bank">去题库浏览</button></div></div>';
@@ -157,7 +174,7 @@ let longOpen = false, maskOpen = false;
         '<div class="e-sub">题源「' + U.esc(pools[src][0]) + '」' + (sj !== '全部' ? '配学科「' + U.esc(sj) + '」' : '') +
         '筛下来 0 题（本范围内可练共 <b class="num">' + scope.cards.length + '</b> 题）。换一个题源、或把学科切回「全部」就能开始。</div>' +
         '<div class="e-act">' + (sj !== '全部' ? '<button class="btn sm primary" data-a="sjAll">学科切回全部</button>' : '') +
-        (others.length ? '<button class="btn sm' + (sj === '全部' ? ' primary' : '') + '" data-a="pool" data-v="' + others[0] + '">切到「' + U.esc(pools[others[0]][0]) + '」（<b class="num">' + pools[others[0]][1].length + '</b> 题）</button>' : '') +
+        (others.length ? '<button class="btn sm' + (sj === '全部' ? ' primary' : '') + '" data-a="pool" data-v="' + others[0] + '">切到「' + U.esc(pools[others[0]][0]) + '」（<b class="num">' + scopedPool(others[0]).length + '</b> 题）</button>' : '') +
         '<button class="btn sm" data-a="bank">去题库浏览</button></div></div>';
     }
     function draw() {
@@ -166,12 +183,12 @@ let longOpen = false, maskOpen = false;
       el.innerHTML =
         '<div class="rv"><div class="card"><div class="card-h"><b>🔁 开始复习</b><span class="hint">先自己重做 → 翻开对答案 → 记录对错</span></div>' +
         '<div class="stack">' +
-        '<div><div class="small muted rv-lbl">题源</div><div class="seg" id="rvSrc">' +
-        Object.entries(pools).map(([k, v]) => '<button data-v="' + k + '"' + (k === src ? ' class="on"' : '') + '>' + v[0] + '<span class="cnt">' + v[1].length + '</span></button>').join('') + '</div></div>' +
-        '<div><div class="small muted rv-lbl">学科</div><div class="chips" id="rvSj">' +
+        '<div><div class="small muted rv-lbl">题源</div><div class="seg" id="rvSrc" style="flex-wrap:wrap">' +
+        Object.entries(pools).map(([k, v]) => '<button data-v="' + k + '"' + (k === src ? ' class="on"' : '') + '>' + v[0] + '<span class="cnt">' + scopedPool(k).length + '</span></button>').join('') + '</div></div>' +
+        '<div><div class="small muted rv-lbl">' + (src === 'exam' ? '学科 · 按考试计划：' + U.esc(examPlan.subject) : '学科') + '</div><div class="chips" id="rvSj"' + (src === 'exam' ? ' hidden' : '') + '>' +
         subjects.map(s => '<span class="chip' + (s === sj ? ' on' : '') + '" role="button" tabindex="0" data-v="' + U.esc(s) + '">' + U.esc(s) + '</span>').join('') + '</div></div>' +
          '<details class="advanced-options"><summary>调整练习选项</summary><div class="opt-row"><div class="opt-item">本次上限 <input type="number" id="rvCap" min="1" max="60" value="' + cap + '" class="rv-cap"> 题</div>' +
-        '<label class="opt-item"><input type="checkbox" id="rvIle" checked> 学科交错（同科不连排）</label>' +
+        '<label class="opt-item"><input type="checkbox" id="rvIle"' + (alternate ? ' checked' : '') + '> 学科交错（同科不连排）</label>' +
          '<label class="opt-item"><input type="checkbox" id="rvRq"' + (requeueWrong ? ' checked' : '') + '> 判错的题队尾再做一遍</label></div></details>' +
         (H.mode !== 'shell' ? '<div class="pp-note">当前是' + ({ server: '浏览器（服务端通道）', offline: '离线' }[H.mode] || '未知') + '模式：可以练习，但判分结果不能写入题库。请用 <b>拾光小册.exe</b> 桌面版保存本次复习。</div>' : '') +
         /* ★ 2026-12-10（W-4 考前冲刺）：考试计划入口。**只写 localStorage，不落库、不走壳通道**
@@ -204,6 +221,7 @@ let longOpen = false, maskOpen = false;
             ? U.esc(examPlan ? examPlan.text : '') + ' 本场是独立突击，保存后长期复习排程保持原样。'
             : src === 'due' ? '按建议复习日期排序，逾期较久的题优先。'
               : src === 'basket' ? '在题库选入的题，直接在屏幕上重做；也可以到组卷页打印。'
+                : src === 'recent' ? '近 7 天最后一次正式判分为错或半对，最近的排在前面。仅加练，不写复习记录、不改建议日。'
                 : src === 'random' ? '从可练的题里随机抽，答完只在本屏对答案，<b>不计入复习记录</b>，下次建议日期保持原样。'
                   : '未复习的题按入册顺序排列。') + '</div>' +
           poolNotes() +
@@ -230,7 +248,8 @@ let longOpen = false, maskOpen = false;
       };
       el.querySelectorAll('[data-a]').forEach(b => b.onclick = () => (acts[b.dataset.a] || (() => { }))(b));
       const capEl = U.$id('rvCap');
-      if (capEl) capEl.onchange = e => { cap = U.clamp(+e.target.value || 15, 1, 60); U.lsSet('ctb2.rvCap', cap); draw(); };
+      if (capEl) capEl.onchange = e => { cap = normalizeCap(+e.target.value); U.lsSet('ctb2.rvCap', cap); draw(); };
+      U.$id('rvIle').onchange = e => { alternate = e.target.checked; U.lsSet('ctb2.rvAlternate', alternate); };
       /* 两个控件必须允许分步填写。保留有学科但未填日期的草稿，由 model 显示 invalid；
          重入 setup 才能重算 examPlan/pools，不能只 draw 闭包里的旧题源。 */
       const exSj = U.$id('rvExamSj'), exDate = U.$id('rvExamDate');
@@ -251,10 +270,11 @@ let longOpen = false, maskOpen = false;
       if (rs) rs.onclick = () => { randomCache = null; draw(); };
       const st = U.$id('rvStart');
       if (st) st.onclick = () => {
+        if (M.session || U.$id('rvStart') !== st) return;
         const ile = U.$id('rvIle').checked;
         let list = q;
         if (ile) list = interleave(list);
-        M.startSession(list, { quick: src === 'random', cram: src === 'exam' });
+        M.startSession(list, { quick: src === 'random' || src === 'recent', cram: src === 'exam' });
         /* ★ 2026-11-09 随机速测：场级标记——结算屏据此走"不落库"分叉（不写台账、不弹"判定丢失"）。 */
         S.render();
       };
@@ -302,7 +322,7 @@ let longOpen = false, maskOpen = false;
     });
   }
   function interleave(list) {
-    const bySj = {}; for (const x of list) (bySj[x.subject] = bySj[x.subject] || []).push(x);
+    const bySj = Object.create(null); for (const x of list) (bySj[x.subject] = bySj[x.subject] || []).push(x);
     const out = []; let go = true;
     while (go) { go = false; for (const k in bySj) if (bySj[k].length) { out.push(bySj[k].shift()); go = true; } }
     return out;
@@ -319,6 +339,8 @@ let longOpen = false, maskOpen = false;
   /* ---------- 单卡屏 ---------- */
   function card(el) {
     const s = M.session, x = s.queue[s.idx], c = x.card;
+    const index = s.idx;
+    const current = () => M.session === s && s.idx === index && inScope(s);
     const total = s.queue.length;
     const cnt = { '对': 0, '半对': 0, '错': 0 };
     for (const k in s.results) cnt[s.results[k].res]++;
@@ -371,19 +393,20 @@ let longOpen = false, maskOpen = false;
 
     U.$id('rvAbort').onclick = async () => {
       /* 2026-10-25 换 S.confirm：壳里原生 confirm 不可见且冻结整页（见 shell.js S.confirm 注释） */
-      if (await S.confirm({ title: '退出并清空本场判定？', body: '未落库的判分将丢失。', ok: '退出并清空', danger: true })) { M.discardSession(); S.render(); }
+      if (current() && await S.confirm({ title: '退出并清空本场判定？', body: '未落库的判分将丢失。', ok: '退出并清空', danger: true }) && current()) { M.discardSession(); S.render(); }
     };
     /* ⚠ 2026-10-11（F-22）：此前 `splice(idx,1)` +「idx 回退」——跳过队尾那题时 idx 退 1，
        会**重新显示上一道已判过的题**（判定还在 results 里），用户以为跳题没生效。
        现在：用 skipped 集合标记、idx 单调前进（不改题目顺序，撤销栈的语义也保持不变）。 */
     U.$id('rvSkip').onclick = () => {
+      if (!current()) return;
       /* ★ 2026-12-01：跳过改走 `M.sessionSkip`（进统一事件栈）——
          修前跳过只动 s.skipped + idx，撤销栈认不出它 ⇒「跳过 → 撤销」会退回**上一题**
          而不是那道被跳过的题（语义错位）。 */
       M.sessionSkip();
       S.render();
     };
-    U.$id('rvUndo').onclick = () => { M.sessionUndo(); S.render(); };
+    U.$id('rvUndo').onclick = () => { if (current()) { M.sessionUndo(); S.render(); } };
     /* ★ 2026-10-31（codex D04，已复现）：**按钮可能不存在**（`c.img` 为 null 时不渲染 `rvImg`），
        而这里无条件取 `.onclick` ⇒ TypeError ⇒ S.render 的 try/catch 把整个做题界面换成
        "视图渲染出错"，且异常发生在翻答案/判分按钮绑定**之前**（连判分都点不了）。
@@ -393,7 +416,7 @@ let longOpen = false, maskOpen = false;
     if (rvImgBtn) rvImgBtn.onclick = () => S.lightbox([Object.assign({ src: H.asset(c.img), rel: c.img, title: c.id + ' 原卷（含笔迹，仅核对用）',
       chips: '<span class="tag warn">' + U.esc(c.id) + '</span>', q: c.question,
       hint: '判分前核对：红笔订正处即当时错误点。此图含答案，只在翻开后用。' }, M.origOf(c))]);
-    const rv = U.$id('rvReveal'); if (rv) rv.onclick = () => { reveal = true; S.render(); };
+    const rv = U.$id('rvReveal'); if (rv) rv.onclick = () => { if (!current()) return; reveal = true; S.render(); };
     /* ★ 批次 3 / UX-11：孩子模式开关。⚠ 仍按本文件的老教训判空——`$id` 取不到就是 null。 */
     const kidBtn = U.$id('rvKid'); if (kidBtn) kidBtn.onclick = () => S.toggleKidMode();
     /* ★ 批次 4 / 答案遮罩：风格切换按钮（同样判空） */
@@ -404,10 +427,10 @@ let longOpen = false, maskOpen = false;
       const nb = U.$id('rvNote');
       if (nb) {
         nb.value = noteVal;
-        nb.oninput = e => { noteVal = e.target.value; noteByKey[x.key] = noteVal; };
+        nb.oninput = e => { if (!current()) return; noteVal = e.target.value; noteByKey[x.key] = noteVal; };
       }
       /* 判分按钮带上「渲染时那张卡的 key」：换卡后的陈旧点击一律作废（F-RB-9） */
-      el.querySelectorAll('[data-grade]').forEach(b => b.onclick = () => grade(b.dataset.grade, x.key));
+      el.querySelectorAll('[data-grade]').forEach(b => b.onclick = () => current() && grade(b.dataset.grade, x.key));
       /* ★ 批次 4 / 答案遮罩：三个新控件的绑定（一律判空——本文件吃过"无条件取 .onclick"的亏） */
       const bLong = U.$id('rvLong'); if (bLong) bLong.onclick = () => { longOpen = !longOpen; S.render(); };
       const bUnmask = U.$id('rvUnmask'); if (bUnmask) bUnmask.onclick = () => { maskOpen = true; S.render(); };
@@ -468,7 +491,7 @@ let longOpen = false, maskOpen = false;
      ⚠ e.repeat：按住 1/N/U 会连发，此前会连判/连跳好几题（与 F-RB-9 同族）。 */
   let spaceHandled = false;
   document.addEventListener('keydown', e => {
-    if (!M.session || CTB.shell.currentRoute() !== 'review') return;
+    if (!inScope(M.session) || CTB.shell.currentRoute() !== 'review') return;
     if (!U.$id('view') || U.$id('drawerWrap').hidden === false || U.$id('lightbox').hidden === false || U.$id('paletteWrap').hidden === false) return;
     if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
     if (e.repeat) return;                                    // 按住不放不连发
@@ -529,7 +552,7 @@ let longOpen = false, maskOpen = false;
       (skippedN ? '<span class="muted rv-done-sk">（另 <span class="num">' + skippedN + '</span> 题跳过未判）</span>' : '') + '</b>' +
       '<div class="row rv-done-cnt">' + ztag('ok', '对', cnt['对'], 1) + ztag('warn', '半对', cnt['半对'], 1) + ztag('bad', '错', cnt['错'], 1) + '</div>' +
       '<div class="small muted rv-done-x">' + (s.quick
-        ? '🎲 随机速测——本屏判分只帮你核对思路，<b>不写入复习记录</b>（建议日与组卷池都没动）。要计入复习请用「到期优先 / 全部未复习」的场。'
+        ? '加练速测——本屏判分只帮你核对思路，<b>不写入复习记录</b>（建议日与组卷池都没动）。要计入复习请用「到期优先 / 全部未复习」的场。'
         : s.cram ? '📅 考前突击——仅保存本场练习，不改建议复习日、长期掌握、Elo 与正式复习统计。'
           : '「对」累计连对 2 次 = 已掌握；「错」下次建议回到 1 天档') + '</div>' +
       (heldRows.length ?
@@ -564,10 +587,10 @@ let longOpen = false, maskOpen = false;
         '<div class="small muted">跳过的题不会进本场判定（既不入账也不改变建议日），下次还会被捞出来。</div></div>' +
         '<button class="btn" id="rvRedoSkipped">只练这 ' + skippedN + ' 题</button></div></div>' : '') +
       '<div class="row"><button class="btn" id="rvMore">再来一场</button><span class="tb-sp"></span></div></div>';
-    const c1 = U.$id('rvCommit'); if (c1) c1.onclick = commit;
+    const c1 = U.$id('rvCommit'); if (c1) c1.onclick = () => { if (M.session === s && inScope(s)) return commit(); };
     const d1 = U.$id('rvDrop'); if (d1) d1.onclick = async () => {
       if (commitBusy) return S.toast('正在保存，请等待收据后再操作', 'warn');
-      if (await S.confirm({ title: '丢弃本次判分？', body: '未保存的判分将清空，题库和已有复习记录不会删除。', ok: '丢弃', danger: true })) { M.discardSession(); S.render(); }
+      if (M.session === s && inScope(s) && await S.confirm({ title: '丢弃本次判分？', body: '未保存的判分将清空，题库和已有复习记录不会删除。', ok: '丢弃', danger: true }) && M.session === s && !commitBusy) { M.discardSession(); S.render(); }
     };
     /* ★ 2026-10-31（codex D02，已复现）：**"离开本场"必须与"丢弃不写"同口径**。
        三个入口**无条件** `M.session = null` —— 判分（含 BUG-12 那种"已建批、待补批改"的
@@ -588,6 +611,7 @@ let longOpen = false, maskOpen = false;
         });
         if (!ok) return;
       }
+      if (M.session !== s || !inScope(s) || commitBusy) return;
       M.discardSession();
       if (typeof next === 'function') next();
       S.render();
@@ -620,6 +644,7 @@ let longOpen = false, maskOpen = false;
     /* ★ 2026-11-09 纵深闸：随机速测场永不落库。当前唯一入口 rvCommit 的渲染条件已含 !s.quick
        （不可达），这行防未来新增入口绕过结算屏分支直接落库。 */
     if (M.session && M.session.quick) return;
+    const submitting = M.session;
     /* ⚠ 2026-10-11（F-RB-2，高）：双击「落库」此前会**并发跑两遍 endSession**——
        两次都在第一个 await（mark('组卷')）之前读到了同一份 results，于是同一批题
        组了**两张卷**、回录两次（探针实测：组卷 ids=M0027,M0028 出现 2 次、批改 2 次）。
@@ -637,6 +662,7 @@ let longOpen = false, maskOpen = false;
       body: U.esc(M.healthText()) + '<br><br>这道门禁现在是「读不到」而不是「通过了」。继续落库可能被工具拒。',
       ok: '仍要落库', danger: true,
     })) return;
+    if (M.session !== submitting || !inScope(submitting) || commitBusy) return;
     commitBusy = true;
     const isCram = !!(M.session && M.session.cram);
     const cb = U.$id('rvCommit'); if (cb) { cb.disabled = true; cb.textContent = '⏳ 保存中…'; }

@@ -51,6 +51,7 @@
   /* 这几个不持久化：每次进来重新取，避免"昨天选中的图/卡今天还在"的错觉
      —— 静默带出来的残留选择比空着更危险（用户会以为是自己这次选的）。 */
   st.task = ''; st.verdict = null; st.inbox = null; st.picked = {}; st.batch = '';
+  st.loadingInbox = null; st.pickRevision = 0;
   st.typed = {}; st.packs = null;
   st.student = ''; st.studentScope = null;
   st.generating = false; st.batchScope = null;
@@ -73,6 +74,7 @@
   const SUBJECTS = ['数学', '语文', '英语', '物理', '化学', '生物', '历史', '地理', '政治'];
 
   V.sub = () => {
+    if (st.inbox && st.inbox.error) return '收件箱读取失败';
     const n = st.inbox ? st.inbox.total : 0;
     return n ? ('收件箱 ' + n + ' 张待处理') : '收件箱空着';
   };
@@ -133,8 +135,7 @@
      页面显示"把错题照片放进去"，用户会一直去反复丢照片，永远看不到真因（配方目录缺失 / node 报错 /
      壳通道失败）。判据与同文件 `onGenerate` 的 `okFlag` **逐字同口径**（同一族只许一个判据）：
      失败必须 throw ⇒ 由 catch 落进 `st.inbox.error` ⇒ paintInbox 渲染"读不到收件箱"+ 原因。 */
-  async function loadInbox(force) {
-    if (st.inbox && !force) return st.inbox;
+  async function loadInbox() {
     try {
       const r = await H.recipe('收件箱', { json: '1' });
       const okFlag = !(r && r.ok === false) && !(r && r.code && r.code !== 0);
@@ -144,11 +145,15 @@
       }
       const t = String((r && r.out) || '').replace(/^\uFEFF/, '').trim();
       if (!t) throw new Error('读收件箱失败：工具没有返回内容（退出码 ' + ((r && r.code) || '?') + '）');
-      st.inbox = JSON.parse(t);
+      const next = JSON.parse(t);
+      if (!next || next.ok === false || next.error || !Array.isArray(next.batches) ||
+          next.batches.some(b => !b || !Array.isArray(b.files) || b.files.some(f => !f || !f.rel || !f.sha256))) {
+        throw new Error((next && next.error) || '收件箱清单不完整，请重试');
+      }
+      return next;
     } catch (e) {
-      st.inbox = { batches: [], total: 0, error: String(e && e.message || e) };
+      return { batches: [], total: 0, error: String(e && e.message || e) };
     }
-    return st.inbox;
   }
 
   /* ---------- 视图 ---------- */
@@ -250,7 +255,7 @@
        主按钮一次走完 生成任务 → 落工作单 → 出派发指令（onGenerate(true) 的 autoPacket 分支）。
        改前是两个按钮、两步点，且两个按钮都因勾选写成单选而走不通。 */
     U.$id('igGen').onclick = () => onGenerate(true);
-    U.$id('igGen').disabled = st.generating;
+    syncGenerateButton();
     U.$id('igCheck').onclick = onCheck;
     const reviewReload = U.$id('igReviewReload');
     if (reviewReload) reviewReload.onclick = () => S.regen();
@@ -281,9 +286,9 @@
    * 按指纹兜底：勾选时那条路径若已失效，用收件箱列表里已缓存的 sha256 找回同内容的那一张。
    *   —— 这里**不调** `找图` 动作：壳的 RECIPE_ACTIONS 白名单（清单/收件箱/组装/校验/自检/指纹）
    *      没有它，加一个动作就得重编 exe；而本页本来就握着每张图的 sha256，纯内存查表足够。 */
-  function inboxFiles() {
+  function inboxFiles(inbox = st.inbox) {
     const out = [];
-    for (const b of ((st.inbox && st.inbox.batches) || [])) for (const f of (b.files || [])) out.push(f);
+    for (const b of ((inbox && inbox.batches) || [])) for (const f of (b.files || [])) out.push(f);
     return out;
   }
   async function revealShot() {
@@ -311,13 +316,34 @@
     }
   }
 
-  async function paintInbox() {
+  async function paintInbox(force) {
     const box = U.$id('igInboxBox');
-    if (!box) return;
-    const r = await loadInbox(false);
+    /* render 与 onShow 紧接着触发，同一面板只读一次。重画后以新面板为准，
+       旧请求即使最后才失败，也不能回写全局缓存或解除新面板的忙态。 */
+    if (!box || st.loadingInbox === box) return;
+    if (force || !st.inbox || st.loadingInbox) {
+      st.loadingInbox = box;
+      syncGenerateButton();
+      const next = await loadInbox();
+      if (st.loadingInbox !== box) return;
+      st.loadingInbox = null;
+      if (U.$id('igInboxBox') !== box) return;
+      /* 归档、移走或同名换图后，旧勾选都不能变成下一批的隐形任务。 */
+      const before = new Map(inboxFiles().map(f => [f.rel, f.sha256]));
+      const after = new Map(inboxFiles(next).map(f => [f.rel, f.sha256]));
+      for (const rel of Object.keys(st.picked)) {
+        if (!after.has(rel) || after.get(rel) !== before.get(rel)) delete st.picked[rel];
+      }
+      st.inbox = next;
+      syncGenerateButton();
+      if (S.refreshSub) S.refreshSub();
+    }
+    const r = st.inbox;
     if (r.error) {
       box.innerHTML = '<span class="tag bad">读不到收件箱</span> ' + U.esc(r.error) +
-        '<br><span class="small muted">若是浏览器模式打开，本页不能用（需要桌面壳：拾光小册.exe）。</span>';
+        '<br><span class="small muted">若是浏览器模式打开，本页不能用（需要桌面壳：拾光小册.exe）。</span>' +
+        '<button class="btn sm ghost" id="igRefresh">⟳ 重试</button>';
+      wireInboxButtons(box);
       return;
     }
     const archN = r.archivedCount || 0;
@@ -391,6 +417,7 @@
     paintPickCount();
     box.querySelectorAll('input[data-rel]').forEach(cb => {
       cb.onchange = () => {
+        st.pickRevision++;
         if (cb.checked) st.picked[cb.dataset.rel] = true;
         else delete st.picked[cb.dataset.rel];
         /* 只动自己那一行的高亮：全清再全画会让"别的行的勾"看起来闪一下 */
@@ -456,11 +483,7 @@
     const rf = box.querySelector('#igRefresh');
     if (rf) rf.onclick = async () => {
       rf.disabled = true; rf.textContent = '⟳ 刷新中…';
-      await loadInbox(true);
-      await paintInbox();
-      /* 顶栏那句「收件箱 N 张待处理」是 S.render 里取的派生值；
-         刷新后数字变了得让它重算，否则又是"列表已更新、标题还停在旧数字"（2026-10-30 实机抓到过）。 */
-      if (S.refreshSub) S.refreshSub();
+      await paintInbox(true);
     };
   }
 
@@ -468,9 +491,10 @@
      并把派发指令摆到用户面前 —— 用户的动作到这里就结束了（勾照片 → 选孩子 → 选学科 → 点一下）。
      改前这是两个按钮（先生成任务单、再点生成任务包），多一步纯属程序没接完。 */
   async function onGenerate(autoPacket) {
-    if (st.generating) return;
+    if (generationBlocked()) return;
     const btn = U.$id('igGen'); const box = U.$id('igTaskBox');
     const picked = Object.keys(st.picked).filter(k => st.picked[k]);
+    const pickRevision = st.pickRevision;
     /* 一次点击的一批任务共用归属；await 期间改下拉只影响下一批。 */
     const batchScope = Object.freeze({
       student: (U.$id('igStudent') && U.$id('igStudent').value) || '',
@@ -556,12 +580,19 @@
         const results = [];
         for (const rel of picked) {
           btn.textContent = '⏳ 生成中 ' + (results.length + 1) + '/' + picked.length + '…';
-          const one = await oneTicket(rel);
+          /* 主机超时等异常以 Promise 拒绝返回；与工具非零退出一样，只记这张失败。 */
+          const one = await oneTicket(rel).catch(e => ({ ok: false, err: String(e && e.message || e) }));
           results.push({ rel, ...one });
           if (one.ok && one.taskId) run.tasks.push({ taskId: one.taskId, rel });
         }
         run.results = results;
         if (run.tasks.length) run.previous = null;
+        /* 部分成功后直接重试只发失败项。等待时用户改过勾选或切了归属，不替他改下一批。 */
+        if (run.tasks.length && run.tasks.length < results.length && st.pickRevision === pickRevision &&
+            st.student === batchScope.student && st.subject === batchScope.subject) {
+          for (const task of run.tasks) delete st.picked[task.rel];
+          paintInbox();
+        }
         await renderMulti(results, run);
       }
     } catch (e) {
@@ -577,9 +608,18 @@
     }
     } finally {
       st.generating = false;
-      const current = U.$id('igGen');
-      if (current) { current.disabled = false; current.textContent = '📦 生成 AGENT 任务包'; }
+      syncGenerateButton();
     }
+  }
+
+  function generationBlocked() {
+    return !!(st.generating || st.loadingInbox || (st.inbox && st.inbox.error));
+  }
+  function syncGenerateButton() {
+    const btn = U.$id('igGen');
+    if (!btn) return;
+    btn.disabled = generationBlocked();
+    if (!st.generating) btn.textContent = '📦 生成 AGENT 任务包';
   }
 
   function batchVisible(run) {
@@ -723,7 +763,7 @@
           '<span class="small muted">把整批写成一份工作单，派发指令发给你的本机 AGENT，剩下不用你管。</span></div>' +
           '<div id="igPacketBox"></div>'
         : '') +
-      (failN ? '<div class="small muted">失败原因都在上面表里；修好（通常是照片被移走/改名）后重新勾选再生成。</div>' : '');
+      (failN ? '<div class="small muted">失败原因都在上面表里；请先核对任务记录，修好后只勾失败的照片再生成，避免重复。</div>' : '');
     const mk = U.$id('igMakePacket');
     if (mk) mk.onclick = () => makeWorkPacket(run);
     paintWorkPacket(run);
@@ -1202,6 +1242,6 @@
   /* 切到本页时重新读一次收件箱（用户刚丢完照片就切回来是最常见的动作）。
      经验包清单不强制重读（它是缓存，装了新包点选卡区的「⟳ 重新读经验包」）—— 免得每次切页起两次进程。 */
   V.onShow = function () {
-    loadInbox(true).then(paintInbox).then(() => { if (S.refreshSub) S.refreshSub(); });
     paintPacks();
+    return paintInbox(true);
   };})();

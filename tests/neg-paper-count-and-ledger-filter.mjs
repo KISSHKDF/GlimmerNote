@@ -174,18 +174,18 @@ console.log('\n═══ ③ 台账按学生过滤 ═══');
   A('真实判据与纸面一致：view 源码里确有 b.student === cur 的过滤',
     /all\.filter\(b\s*=>\s*b\.student\s*===\s*cur\)/.test(paperSrc));
   A('「全部」档列全部并标出归属', /U\.esc\(isAll\s*\?\s*'全部学生'\s*:\s*cur\)/.test(paperSrc));
-  A('空态文案说清是「这个孩子还没印过」而不是笼统「没有批次」',
-    /还没有印过卷子/.test(paperSrc));
+  A('空态文案说清是「这个孩子还没保存过」而不是笼统「没有批次」',
+    /还没有保存过试卷/.test(paperSrc));
 }
 
 /* ════════ ④ 台账行可读性（用户原话「整个看不懂」） ════════ */
 console.log('\n═══ ④ 台账行可读性 ═══');
-A('行内说人话：「日期 印的 N 道题」', /印的\s*'\s*\+\s*n\s*\+\s*' 道题'/.test(paperSrc));
+A('行内说人话：「日期 保存的 N 道题」', /保存的\s*'\s*\+\s*n\s*\+\s*' 道题'/.test(paperSrc));
 A('按钮文案从「✍ 回录」改成「✍ 录入对错」（自解释）', /录入对错/.test(paperSrc));
 A('状态从「待批改」改成「等你批改」（自解释）', /等你批改/.test(paperSrc));
 A('默认标题（「某某错题重做卷 日期·学科」这类模板标题）被识别为冗余并隐藏',
   paperSrc.includes('!/错题重做卷 \\d{4}-\\d{2}-\\d{2}·/.test(b.title)'));
-A('页头 hint 说清这页干什么用', /录入对错/.test(paperSrc) && /印过的卷子都记在这儿/.test(paperSrc));
+A('页头 hint 说清这页干什么用', /录入对错/.test(paperSrc) && /保存到待批改的试卷会记在这里；仅打印不会保存记录/.test(paperSrc));
 
 /* ════════ ⑤ 未入账就打印必须当场警告（2026-10-24 用户报障） ════════
  * 起因（用户原话）：「我组了一套卷子给孩子做了……可是我不知道应该在哪里把做完的结果录回系统，
@@ -378,8 +378,8 @@ console.log('\n═══ ⑦ 台账能找回当初那张卷 ═══');
   A('★ 待批改批次有「👁 看这张卷」入口（data-open 带批次号）',
     /data-open="P\d{8}-\d\d"/.test(rowPending) && /看这张卷/.test(rowPending));
   A('★ 已批改批次同样有入口（做完的卷也要能回看/重印）', /data-open="/.test(rowDone) && /看这张卷/.test(rowDone));
-  A('行里仍是人话「日期 印的 N 道题」+ 判分进度（没被新按钮挤掉）',
-    /印的 '\s*\+\s*n\s*\+\s*' 道题'/.test(paperSrc) && /已判 '/.test(paperSrc));
+  A('行里仍是人话「日期 保存的 N 道题」+ 判分进度（没被新按钮挤掉）',
+    /保存的 '\s*\+\s*n\s*\+\s*' 道题'/.test(paperSrc) && /已判 '/.test(paperSrc));
   A('入口在卷面页接上复原逻辑（点 data-open → batchToSheet/groupToSheet → preview）',
     /querySelectorAll\('\[data-open\]'\)/.test(paperSrc) && /V\.batchToSheet\(/.test(paperSrc) && /V\.groupToSheet\(/.test(paperSrc));
   A('复原卷的返回键回台账而不是回编卷（编卷屏是空篮子，会让人以为卷丢了）',

@@ -370,7 +370,7 @@ A('7.2 库内与备份里各 7 个对象（没有多出、没有残留）',
 /* 来源：task-13。`_原图台账.json` 是①真源（`sources`/`names` 扫 `_原图\` 复原不出来），
    但 `saveLedger` 原先写死 `{ backup: false }` ⇒ **零恢复点**（真库 `_备份-真源\` 下 0 份）。
    而且不能无脑改 `true`：一轮 `入库 --scan` 会写 20+ 次（每 50 个一次检查点 + 收尾），
-   keep=8 会被**同一轮运行**灌满，把入库前那份恢复点挤掉 —— 所以"收尾留一份、检查点不留"。 */
+   keep=8 会被**同一轮运行**灌满；有旧台账时必须在第一次覆盖前留一份，不能备份中间态。 */
 H('八、台账自己的恢复点（_备份-真源\\，keep=8）');
 const ledgerBackups = (lib) => {
   try { return fs.readdirSync(path.join(lib, '_备份-真源')).filter((n) => n.startsWith('_原图台账-') && n.endsWith('.json')).sort(); }
@@ -384,24 +384,28 @@ A('8.2 副本本身是可解析的台账（不是半截文件）',
   !!lbParsed && !!lbParsed.objects && Object.keys(lbParsed.objects).length === 7,
   lbParsed ? Object.keys(lbParsed.objects).length + ' 个对象' : '读不出/不合法');
 
-/* 一轮入库里的中间检查点**不许**产生恢复点：否则 keep=8 被同一轮灌满。 */
+/* 首轮原先没有台账：仍保留收尾前最近的检查点，且整轮只留一份。 */
 const LIB3 = E.allocTempDir('gn-testlib-');
-for (let i = 0; i < 60; i++) {
-  const p = path.join(LIB3, '_收件箱', '原卷', 'p' + String(i).padStart(2, '0') + '.jpg');
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  fs.writeFileSync(p, Buffer.alloc(64, i & 0xff));
+function addPages(lib, start, end) {
+  const dir = path.join(lib, '_收件箱', '原卷');
+  fs.mkdirSync(dir, { recursive: true });
+  for (let i = start; i < end; i++) fs.writeFileSync(path.join(dir, 'p' + String(i).padStart(3, '0') + '.jpg'), Buffer.alloc(64, i));
 }
+const ledgerFile = lib => path.join(lib, '_原图台账.json');
+const ledgerSize = file => Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).objects).length;
+const backupPath = (lib, name) => path.join(lib, '_备份-真源', name);
+addPages(LIB3, 0, 60);
 const big = run('_原图.mjs', ['入库', '--scan'], LIB3);
 A('8.3 60 个文件的一轮入库 exit 0 且确实走到了中间检查点（输出含"已处理 50/60"）',
   big.code === 0 && /已处理 50\/60/.test(big.out), 'exit=' + big.code + ' ｜ ' + (big.out.match(/已处理 \d+\/\d+/) || ['（没有检查点）'])[0]);
 const n3 = ledgerBackups(LIB3).length;
-A('8.4 一轮入库最多只留 1 份恢复点（检查点不备份 ⇒ 不会自我灌爆 keep=8）',
-  n3 === 1, n3 + ' 份' + (n3 > 1 ? '（>1 说明检查点也在留副本，keep=8 会被同一轮挤满）' : ''));
+A('8.4 首次大批入库只留 1 份检查点副本，不会自我灌爆 keep=8',
+  n3 === 1 && ledgerSize(backupPath(LIB3, ledgerBackups(LIB3)[0])) === 50 && ledgerSize(ledgerFile(LIB3)) === 60, n3 + ' 份');
 
 /* ── 阴性对照：源码级替身把 `backup` 掏回改前的 `false`，同一判据必须变红 ──
    两条链路必须**对称**：都先建台账（第一次入库时副本还不存在），再写第二次才该产生副本。 */
 const subDir = E.allocTempDir('gn-testlib-');
-for (const f of ['_原图.mjs', '_安全写.mjs', '_库根.mjs']) fs.copyFileSync(E.tool(f), path.join(subDir, f));
+E.copyToolDeps(['_原图.mjs'], subDir);
 const subPath = path.join(subDir, '_原图.mjs');
 const subSrc = fs.readFileSync(subPath, 'utf8');
 const subPatched = subSrc.replace('writeJsonAtomic(LEDGER, doc, { backup, indent: 1 });',
@@ -418,19 +422,52 @@ const mkOne = (lib) => {
 };
 const LIB4 = E.allocTempDir('gn-testlib-');   // 正跑（真工具）
 mkOne(LIB4);
-run('_原图.mjs', ['入库', '--scan'], LIB4);
+const firstReal = run('_原图.mjs', ['入库', '--scan'], LIB4);
 A('8.6 正跑对称链路：第一次入库后尚无副本，第二次之后应当有', (() => {
   const first = ledgerBackups(LIB4).length;
-  const second = (run('_原图.mjs', ['入库', '--scan'], LIB4), ledgerBackups(LIB4).length);
-  return first === 0 && second >= 1;
+  const second = run('_原图.mjs', ['入库', '--scan'], LIB4);
+  return firstReal.code === 0 && second.code === 0 && first === 0 && ledgerBackups(LIB4).length === 1;
 })());
 const LIB5 = E.allocTempDir('gn-testlib-');   // 阴性跑（替身）
 mkOne(LIB5);
-runAbs(subPath, ['入库', '--scan'], LIB5);
-runAbs(subPath, ['入库', '--scan'], LIB5);
+const firstMut = runAbs(subPath, ['入库', '--scan'], LIB5);
+const secondMut = runAbs(subPath, ['入库', '--scan'], LIB5);
 const n5 = ledgerBackups(LIB5).length;
 A('8.7 阴性对照：替身（backup:false）同样两跑 ⇒ 副本必须 0 份（原判据在这里必然变红）',
-  n5 === 0, n5 + ' 份');
+  firstMut.code === 0 && secondMut.code === 0 && ledgerSize(ledgerFile(LIB5)) === 1 && n5 === 0,
+  'exit=' + firstMut.code + '/' + secondMut.code + '，副本 ' + n5 + ' 份 ' + firstMut.err + secondMut.err);
+
+/* 有旧台账时，断言副本身份而不只数份数；50 和 100 两个检查点都不能覆盖入库前的字节。 */
+const LIB6 = E.allocTempDir('gn-testlib-');
+addPages(LIB6, 0, 1);
+const seed = run('_原图.mjs', ['入库', '--scan'], LIB6);
+const previous = fs.readFileSync(ledgerFile(LIB6));
+A('8.8 初始台账只有一条来源且没有旧副本', seed.code === 0 && ledgerSize(ledgerFile(LIB6)) === 1 && ledgerBackups(LIB6).length === 0);
+addPages(LIB6, 1, 110);
+const preview = run('_原图.mjs', ['入库', '--scan', '--dry'], LIB6);
+A('8.9 大批量预演不改台账、不消耗轮转', preview.code === 0 && fs.readFileSync(ledgerFile(LIB6)).equals(previous) && ledgerBackups(LIB6).length === 0);
+const result = run('_原图.mjs', ['入库', '--scan'], LIB6);
+const b6 = ledgerBackups(LIB6);
+A('8.10 实跑跨两次检查点，最终台账完整', result.code === 0 && /已处理 50\/110/.test(result.out) && /已处理 100\/110/.test(result.out) && ledgerSize(ledgerFile(LIB6)) === 110, result.err);
+A('8.11 唯一恢复点逐字节等于入库前台账，不能变成第 50/100 份中间态',
+  b6.length === 1 && fs.readFileSync(backupPath(LIB6, b6[0])).equals(previous),
+  '副本对象数=' + b6.map(n => ledgerSize(backupPath(LIB6, n))).join(','));
+
+/* 在第一次覆盖前让备份失败。重跑时已复制的对象会被复核后补登，仍需保住原来的台账。 */
+const LIB7 = E.allocTempDir('gn-testlib-');
+addPages(LIB7, 0, 1);
+const init7 = run('_原图.mjs', ['入库', '--scan'], LIB7);
+const before7 = fs.readFileSync(ledgerFile(LIB7));
+const blocked = path.join(LIB7, '_备份-真源');
+fs.writeFileSync(blocked, '合成障碍');
+addPages(LIB7, 1, 50);
+const failed = run('_原图.mjs', ['入库', '--scan'], LIB7);
+A('8.12 第 50 个对象处留档失败，不覆盖旧台账', init7.code === 0 && failed.code === 1 && /备份/.test(failed.err) && fs.readFileSync(ledgerFile(LIB7)).equals(before7));
+fs.unlinkSync(blocked);
+const retried = run('_原图.mjs', ['入库', '--scan'], LIB7);
+const b7 = ledgerBackups(LIB7);
+A('8.13 解除障碍后重试成功，仍仅留 1 份入库前台账', retried.code === 0 && ledgerSize(ledgerFile(LIB7)) === 50 &&
+  b7.length === 1 && fs.readFileSync(backupPath(LIB7, b7[0])).equals(before7), retried.err);
 
 console.log('\nRESULT=' + (fails ? 'FAIL(' + fails + ')' : 'PASS') + ' 断言=' + (oks + fails) + ' 失败=' + fails);
 process.exit(fails ? 1 : 0);

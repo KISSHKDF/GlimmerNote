@@ -143,7 +143,7 @@ console.log('\n═══ ③ 台账行：一行 = 一张卷（组聚合 / 单批
 
   A('★ 组行有合并录入键（data-gradegroup）', /data-gradegroup="Gx"/.test(rowGrp) && /合并录入对错/.test(rowGrp), '');
   A('★ 组行不带单批键（同一张纸只开一个抽屉）', !/data-grade="/.test(rowGrp), '');
-  A('★ 组行题数是聚合值（8+2=3 题？不对——total=3 是单元给的）', /印的 3 道题/.test(rowGrp), 'total=3');
+  A('★ 组行题数是聚合值（8+2=3 题？不对——total=3 是单元给的）', /保存的 3 道题/.test(rowGrp), 'total=3');
   A('★ 组行学科是去重拼接（数学+化学）', /数学\+化学/.test(rowGrp), '');
   A('★ 组行不再有「同卷 N 批」「同卷合并 ↑」小标签（用户定案：不摊批次给用户）',
     !/同卷 \d+ 批/.test(rowGrp) && !/同卷合并/.test(rowGrp), '');

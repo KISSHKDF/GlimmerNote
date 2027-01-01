@@ -509,7 +509,7 @@ async function main() {
     const candidates = edgeCandidates();
     if (!candidates.length || typeof WebSocket !== 'function') throw new Error('缺本机 Edge 或 Node 内置 WebSocket；FAIL，不能 SKIP');
     edgeAttempted = true;
-    edge = spawn(candidates[0], ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    edge = spawn(candidates[0], ['--headless=new', '--edge-skip-compat-layer-relaunch', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
       '--disable-extensions', '--disable-sync', '--disable-background-networking',
       '--user-data-dir=' + profile, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + debugPort,
       '--remote-allow-origins=*', 'about:blank'], { stdio: 'ignore', windowsHide: true });

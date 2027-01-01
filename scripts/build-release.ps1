@@ -112,9 +112,8 @@ if (-not $stale) {
   if (-not $stale) {
     try {
       $fv = (Get-Item $exePath).VersionInfo.FileVersion
-      # VERSION.json 的 2026.10.23.02 → 程序集 2026.10.23.2（末段去前导零）
-      $parts = $ver.Split('.')
-      $expectFv = ($parts[0..2] -join '.') + '.' + [int]$parts[3]
+      # 日期中的月、日和序号都可能有前导零，PE 资源用四段整数。
+      $expectFv = ([Version]$ver).ToString()
       if ([string]$fv -ne $expectFv) {
         Write-Host "  exe 里的 FileVersion=$fv ≠ VERSION.json=$expectFv，需要重编" -ForegroundColor Yellow
         $stale = $true

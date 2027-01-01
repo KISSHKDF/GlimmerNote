@@ -3,7 +3,7 @@
 (function () {
   const U = CTB.util, M = CTB.model, H = CTB.host, S = CTB.shell;
   const V = CTB.views.paper = {};
-  let sheet = null;           // {title, refs:[x], opts}
+  let sheet = null;           // {scope, title, refs:[x], opts}
   let mode = 'compose';       // compose | preview | ledger
   let composeDraft = null, gradeGeneration = 0, commitBusy = false;
 
@@ -12,6 +12,12 @@
   V.onParam = function (p) { if (p && p.reset) { mode = 'compose'; sheet = null; composeDraft = null; } };
 
   V.render = function (el) {
+    /* 顶栏切档只触发重绘。卷面属于生成它的选题槽（含「全部」），不能在新档
+       继续打印/保存旧卷；已发起的提交仍由 commitPaper 持有自己的卷和槽。 */
+    if (sheet && sheet.scope !== M.student()) {
+      if (mode === 'preview') mode = sheet.batch ? 'ledger' : 'compose';
+      sheet = null;
+    }
     if (mode === 'ledger') return ledgerView(el).catch(e => console.error('[paper] 台账渲染失败：', e));
     if (mode === 'preview' && sheet) return previewView(el);
     composeView(el);
@@ -156,7 +162,7 @@
          不能把不可复原的交错顺序印出去。 */
       if (U.$id('ppInter').checked) shuffleWithin(refs);
       else groupWithin(refs);
-      sheet = { title: U.$id('ppTitle').value.trim() || defTitle, refs, form: U.$id('ppForm').value, ans: U.$id('ppAns').checked };
+      sheet = { scope: M.student(), title: U.$id('ppTitle').value.trim() || defTitle, refs, form: U.$id('ppForm').value, ans: U.$id('ppAns').checked };
       mode = 'preview'; S.render();
     }
     bindLines();
@@ -265,7 +271,7 @@
     if (b) b.onclick = () => {
       const drop = new Set(rep.map(x => x.kid + '|' + x.card.id));
       M.basketSet(M.basket().filter(k => !drop.has(k)));
-      S.toast('已剔除 ' + rep.length + ' 题（近 ' + REPEAT_DAYS + ' 天印过）', 'ok');
+      S.toast('已剔除 ' + rep.length + ' 题（近 ' + REPEAT_DAYS + ' 天已保存过试卷）', 'ok');
       S.render();
     };
   }
@@ -342,7 +348,7 @@
          ⇒ 未入账就打印，必须在卷面上方**当场**警告：这是唯一能拦住"打完才发现没入账"的地方。 */
       (H.mode === 'shell' && !allCommitted && !fromBatch ? '<div class="pp-note" style="margin-bottom:14px">先点「保存到待批改」，再打印。保存后可在「历史试卷」录入对错；仅打印不会保存复习记录。</div>' : '') +
       /* 从台账复原时要说清"这就是当初那张卷"，否则用户会以为是新组的一张 */
-      (fromBatch ? '<div class="pp-note" style="margin-bottom:14px;border-left:4px solid var(--ok)">📒 这是台账批次 <b>' + U.esc(sheet.batch) + '</b> 的卷面复原（' + U.esc(sheet.title) + ' · ' + refs.length + ' 题）——题序就是当初印出去的那张，可直接打印/重印或对答案册。'
+      (fromBatch ? '<div class="pp-note" style="margin-bottom:14px;border-left:4px solid var(--ok)">📒 这是台账批次 <b>' + U.esc(sheet.batch) + '</b> 的卷面复原（' + U.esc(sheet.title) + ' · ' + refs.length + ' 题）——题序与保存时一致，可直接打印/重印或对答案册。'
         + (sheet.missing ? '其中 <b>' + sheet.missing + '</b> 题的卡已不在题库（题号照旧占位，不会串号）。' : '') + '要换题请回台账或重新组卷。</div>' : '') +
       '<details class="paper-guidance"><summary>打印与批改说明</summary><p>保存到待批改 → 打印试卷给孩子重做 → 对照答案册批改 → 在「历史试卷」录入对错。试卷只印干净题面和答题区，答案册须单独打印，交给家长保管。</p></details>' +
       /* ★ 2026-12-10（组卷难度按 ability 动态）：把"这份卷子对这个孩子有多难"**摆出来**。
@@ -385,12 +391,17 @@
   async function commitPaper() {
     if (commitBusy || !sheet || !sheet.refs || !sheet.refs.length) return;
     commitBusy = true;
-    const target = sheet, scope = M.student();
+    const target = sheet, scope = M.student(), startMode = mode, route = S.currentRoute();
+    /* 写入中的回执归原卷；但需要再次确认时不能顶掉新学生、新卷或新抽屉。 */
+    const canPrompt = () => {
+      const drawer = U.$id('drawerWrap');
+      return sheet === target && M.student() === scope && mode === startMode && S.currentRoute() === route && (!drawer || drawer.hidden);
+    };
     S.render();
-    try { await submitPaper(target, scope); }
+    try { await submitPaper(target, scope, canPrompt); }
     finally { commitBusy = false; if (S.currentRoute() === 'paper') S.render(); }
   }
-  async function submitPaper(sheet, basketScope) {
+  async function submitPaper(sheet, basketScope, canPrompt) {
     /* F-39：门禁降级（admit 读不到 ⇒ 界面用的是兜底盲解判据）时，入账前必须让用户知道
        ⚠ 2026-10-25 换 S.confirm：壳里原生 confirm 不可见且冻结整页（见 shell.js S.confirm 注释） */
     if (!M.healthOk() && !await S.confirm({
@@ -408,12 +419,15 @@
        这里只是**告知+给选择**，真正的硬门禁在工具侧 —— 它会 exit 2 拦下（需 --force 才放行）。
        为什么两道都要有：界面这道是让人当场知道，工具那道是保证任何入口（含命令行/别的界面）都逃不掉。 */
     await loadLedgerCache();
+    const repNow = repeatOfBasket(sheet.refs);
+    if ((_ledgerError || repNow.length) && !canPrompt()) {
+      return S.toast('「' + sheet.title + '」需要确认，尚未保存。请返回原卷重试。', 'warn', 9000);
+    }
     if (_ledgerError && !await S.confirm({
       title: '⚠ 防重复组卷提醒不可用，仍要尝试保存吗？',
-      bodyText: '当前无法读取完整组卷台账，界面不能判断题目是否刚刚印过。继续不会绕过工具侧防重复硬门禁；工具仍会重新读取台账并拒绝危险重复。请尽快修复或恢复台账。\n\n原因：' + _ledgerError,
+      bodyText: '当前无法读取完整组卷台账，界面不能判断题目是否刚刚保存过试卷。继续不会绕过工具侧防重复硬门禁；工具仍会重新读取台账并拒绝危险重复。请尽快修复或恢复台账。\n\n原因：' + _ledgerError,
       ok: '继续尝试', danger: true,
     })) return;
-    const repNow = repeatOfBasket(sheet.refs);
     if (repNow.length) {
       const rm = recentPrinted();
       const lines = repNow.slice(0, 12).map(x => {
@@ -516,13 +530,13 @@
         _ledgerCache = null;                       // 台账已变，下次进配卷屏重新读
         S.toast('已保存到待批改：' + Object.values(sheet.committed).join('、') +
           '。做完后到「历史试卷」录入对错；本次题目已从已选题中移出。', 'ok', 9000);
-        S.render();
         return;
       } catch (e) {
         /* F-30：错误文本里捞出来的编号必须**确实在本卷里**才允许剔除（此前会把批次号/无关卡号一起删）
            —— 壳/工具目前不返回结构化的 blocked 数组，这里做最小可用兜底：白名单限定在 sheet.refs 内，
            且只作用于失败的那一个批次。结构化契约见修复说明「需 Lead 接手」一节。 */
         const msg = String(e.message);
+        if (!canPrompt()) return S.toast('「' + sheet.title + '」保存未完成：' + msg, 'bad', 9000);
         const inPaper = new Set(sheet.refs.map(x => x.card.id));
         const ids = [...new Set(msg.match(/[MPLCEY]\d{4}/g) || [])].filter(id => inPaper.has(id));
         /* 防重复门禁单独一条路：它的错误码/文案可辨识，允许"确认后 --force 重试" */
@@ -739,7 +753,7 @@
       /* ⚠ 2026-10-11 实测教训：文件名**必须唯一**。原来固定叫「<日期>-<学生>-<重做卷>.pdf」，
          一旦该文件已存在、**而且正被 PDF 程序打开（文件被锁）**，PrintToPdfAsync 就返回 False
          （实测：用户那份 963KB 重做卷在 WPS 里开着 ⇒ 点打印必然失败，且报错毫无线索）。
-         加 HHmm 时间戳即永不相撞，也让"同一批打两次"各自留档。 */
+         沿用成品卷 HHmm 命名；同一分钟仍可能重名，由壳拒绝覆盖。 */
       const hm = (function () { const d = new Date(); return String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0'); })();
       const name = '组卷\\' + stamp + '-' + who + '-' + (kind === 'ans' ? '答案册' : '重做卷') + '-' + hm + '.pdf';
       /* 2026-11-21（页数编号）：卷名透传壳侧打印页眉；页脚页码由引擎逐页计（「第 x 页，共 y 页」）。
@@ -807,7 +821,7 @@
      原先把 批次号/状态/日期/学生·学科/标题/题数 全挤进一行 ellipsis 文本，且**不按学生过滤**——
      顶栏切到学生A却列着学生B的 4 个批次；那 4 条还共用同一个标题、同一日期，用户根本分不清哪张是哪张。
      现在：① 按当前学生档过滤（「全部」= 都列并标出归属）；② 一行分两层：
-        第 1 层是人话（「2026-10-11 印的 30 道题」+ 判分进度），第 2 层才是元信息（学科/批次号/标题）。
+        第 1 层是人话（「2026-10-11 保存的 30 道题」+ 判分进度），第 2 层才是元信息（学科/批次号/标题）。
         标题只有在**彼此不同时**才有意义 ⇒ 自动生成的「学生B错题重做卷 日期·学科」直接不显示。 */
   /* ★ 2026-11-21（合并录入）：同一次打印拆出的批次组（纯函数，门禁直接断言）。
      ★ 2026-11-22（显示层合并，用户定案「37 道题是一张卷子出来的，没必要在界面上分开展示」）：
@@ -819,19 +833,23 @@
      按「组号|学生」分桶（不靠台账相邻串链）：同一组号里若隔着别的学生的批次，
      同一学生的几批照样并上（实机验收踩过：相邻串链被隔断 ⇒ 按钮消失）。
      已作废批次不属于任何卷（撤批即删行，此状态仅防御）不进组。
-     返回 Map(printGroup → 该组全部批次数组，按传入顺序=台账顺序=打印顺序）。 */
+     返回 Map(行键 → 该组全部批次数组，按传入顺序=台账顺序=打印顺序）。 */
   V.printGroups = function (batches) {
     const byKey = new Map();
     for (const b of (batches || [])) {
       if (!b || !b.printGroup || b.status === '已作废') continue;
-      const k = b.printGroup + '|' + b.student;
+      const k = JSON.stringify([b.printGroup, b.student]);
       if (!byKey.has(k)) byKey.set(k, []);
       byKey.get(k).push(b);
     }
     const m = new Map();
     for (const arr of byKey.values()) {
       if (arr.length < 2) continue;                           // 组内只剩一批 ⇒ 旧行为单独一行
-      m.set(arr[0].printGroup, arr);
+      /* 「全部」里多个学生可能各有两科，共用同一次打印的组号。行键冲突时
+         用首批号消歧，合并录入也必须用这个行键，不能只按原组号取最后一组。 */
+      let key = arr[0].printGroup;
+      while (m.has(key)) key += '|' + arr[0].paperId;
+      m.set(key, arr);
     }
     return m;
   };
@@ -842,17 +860,17 @@
   V.ledgerUnits = function (batches, grpMap) {
     const covered = new Set();
     const leadOf = new Map();
-    for (const g of (grpMap || new Map()).values()) {
-      leadOf.set(g[0].paperId, g);
+    for (const [gid, g] of (grpMap || new Map())) {
+      leadOf.set(g[0].paperId, { gid, g });
       for (let i = 1; i < g.length; i++) covered.add(g[i].paperId);
     }
     const units = [];
     for (const b of (batches || [])) {
       if (covered.has(b.paperId)) continue;                   // 组内非首行：整行藏掉
       if (leadOf.has(b.paperId)) {
-        const g = leadOf.get(b.paperId);
+        const { gid, g } = leadOf.get(b.paperId);
         units.push({
-          lead: b, gid: g[0].printGroup, batches: g, n: g.length,
+          lead: b, gid, batches: g, n: g.length,
           total: g.reduce((a, x) => a + (x.items || []).length, 0),
           subjects: [...new Set(g.map(x => x.subject || ''))].join('+'),
         });
@@ -910,7 +928,7 @@
       : '';
     return '<div class="lg-row' + (done ? ' done' : '') + '" title="' + U.esc(b.paperId + '　' + (b.title || '')) + '">' +
       '<div class="lg-main">' +
-      '<div class="lg-t1"><b class="num">' + U.esc(String(seq)) + '</b>　' + U.esc(b.date || '') + ' 印的 ' + n + ' 道题' +
+      '<div class="lg-t1"><b class="num">' + U.esc(String(seq)) + '</b>　' + U.esc(b.date || '') + ' 保存的 ' + n + ' 道题' +
       (graded ? '<span class="muted small">（已判 ' + graded + '/' + n + '）</span>' : '') + '</div>' +
       '<div class="lg-t2">' + who + '<span class="tag gray">' + U.esc(grp ? u.subjects : (b.subject || '')) + '</span>' +
       '<span class="small muted num">' + U.esc((b.paperId || '').replace('P', '')) + '</span>' +
@@ -960,7 +978,7 @@
   async function ledgerView(el) {
     const myGen = ++lgGen;
     el.innerHTML = '<div class="card"><div class="card-h"><b>📒 组卷台账</b>' +
-      '<span class="hint">印过的卷子都记在这儿：点「👁 看这张卷」回看/重印当初那张卷，点「✍ 录入对错」把结果写进题库；点「↩ 撤销试卷」把整卷退回未组卷（任何时候可撤，已批改的也能撤）</span>' +
+      '<span class="hint">保存到待批改的试卷会记在这里；仅打印不会保存记录。点「👁 看这张卷」回看或重印，点「✍ 录入对错」把结果写进题库。已批改的卷也可以撤销。</span>' +
       '<span class="card-act"><button class="btn sm ghost" id="lgBack">← 回编卷</button></span></div>' +
       '<div id="lgBox" class="stack" style="gap:10px"><div class="skel" style="height:24px"></div><div class="skel" style="height:24px"></div></div></div>';
     const back = U.$id('lgBack');
@@ -1018,8 +1036,8 @@
         return { u: u, seq: dayCount[k] > 1 ? (daySeen[k] + '/' + dayCount[k]) : '唯一' };
       });
       const body = units.length ? numbered.map(x => V.ledgerRow(x.u, x.seq, isAll)).join('')
-        : '<div class="empty sm ready"><div class="e-ic">🧾</div><b>' + U.esc(cur) + '还没有印过卷子</b>' +
-        '<div class="e-sub">组一张重做卷并「入账」后，这里会列出每一卷的题数与批改状态。纸质重做仍是主路径（b1）。</div>' +
+        : '<div class="empty sm ready"><div class="e-ic">🧾</div><b>' + U.esc(cur) + '还没有保存过试卷</b>' +
+        '<div class="e-sub">在预览页点「保存到待批改」后，这里会列出试卷的题数与批改状态。</div>' +
         '<div class="e-act"><a class="btn sm" data-go="paper">去组卷 →</a></div></div>';
       const ok = put(head + body);
       if (!ok) return;                                   // 已被重渲染顶掉：不写、不绑事件
@@ -1038,7 +1056,7 @@
         const g = [...grpMap.values()].find(g2 => g2[0].paperId === pid);
         const ns = g ? V.groupToSheet(g) : V.batchToSheet(allById(pid));
         if (!ns) return S.toast('这个批次没有题目记录，没法复原卷面', 'warn');
-        sheet = ns; mode = 'preview'; S.render();
+        ns.scope = cur; sheet = ns; mode = 'preview'; S.render();
         const label = g ? g.map(x => x.paperId).join('+') : pid;
         S.toast('已从台账复原 ' + label + '：' + ns.refs.length + ' 题' + (ns.missing ? '（其中 ' + ns.missing + ' 题的卡已不在库里，题号照旧保留）' : '') + '——可直接打印', 'ok', 9000);
       });
@@ -1326,41 +1344,51 @@
       : '这张卷还没有录过结果：撤销后纸卷上做的内容将<b>无处回录</b>（孩子已经或快要做完的话，想清楚再撤）。';
     const label = isGroup ? batches.map(x => x.paperId).join('+') : paperId;
     const subjTxt = isGroup ? [...new Set(batches.map(x => x.subject || ''))].join('+') : (b && b.subject);
-    S.drawer({
+    /* 每次撤批独立落盘。重试从第一条未确认的批次继续，不能再撤已经删除的批次。 */
+    const ids = isGroup ? batches.map(x => x.paperId) : [paperId];
+    let next = 0;
+    const owner = S.drawer({
       title: '↩ 撤销试卷 · ' + label + (b ? '（' + kid0 + ' · ' + subjTxt + ' · ' + items.length + ' 题）' : ''),
       body: '<div class="pp-note" style="border-left:4px solid var(--bad)"><b>撤销 = 整卷退回</b>：' + (isGroup ? '这张卷（跨学科拆成了 ' + batches.length + ' 个批次，一起退）' : '这张卷') + '从台账移除，卷上的 ' + items.length +
         ' 道题<b>全部恢复为未组卷</b>，立刻可以组进新卷。' + stageText + '</div>' +
         '<div class="small muted" style="margin:12px 0 8px">这张卷上的题（左列＝纸面上印的题号）：</div>' +
         '<div class="stack" style="gap:6px;max-height:45vh;overflow:auto">' + V.revokeList(items, lookup, results) + '</div>' +
         '<div class="small muted" style="margin-top:10px">题卡本体（题干/答案/错因/原卷图）不动；纸质卷想留底可先「👁 看这张卷」重印一份。撤错了也不要紧：题目都在池子里，重新组卷即可。</div>',
-      footer: '<span class="small muted" style="flex:1">任何时候都可以撤，包括已批改的卷。</span>' +
+      footer: '<span id="rgProgress" class="small muted" style="flex:1">任何时候都可以撤，包括已批改的卷。</span>' +
         '<button class="btn" id="rgCancel">先不撤</button><button class="btn danger" id="rgSubmit">↩ 确认撤销整卷</button>',
       onMount: d => {
-        U.$id('rgCancel').onclick = S.closeDrawer;
-        U.$id('rgSubmit').onclick = async () => {
-          const btn = U.$id('rgSubmit');
-          if (btn) { btn.disabled = true; btn.textContent = '⏳ 撤销中…'; }
+        const btn = U.$id('rgSubmit');
+        U.$id('rgCancel').onclick = () => S.closeDrawer(owner);
+        btn.onclick = async () => {
+          if (btn.disabled || !S.drawerIsCurrent(owner)) return;
+          const start = next;
+          btn.disabled = true; btn.textContent = '⏳ 撤销中…';
           try {
             /* ★ 2026-11-22：组卷逐批撤（台账批次语义不变）；单批一次撤。任一批失败先停下报清楚。 */
-            const ids = isGroup ? batches.map(x => x.paperId) : [paperId];
-            const outs = [];
-            for (const pid of ids) {
+            for (; next < ids.length; next++) {
+              const pid = ids[next];
               const r = await H.mark('撤批', { paper: pid });
               /* ★ 2026-12-22：同批改——撤批失败的原文同样是"头部有判词、尾部是堆栈"，
                  slice(-300) 会把原因切掉。走 U.toolErrSummary。 */
               if (!r || r.code !== 0) throw new Error(U.toolErrSummary(String((r && (r.err || r.out)) || '撤销失败')));
-              outs.push(pid);
+              _ledgerCache = null;
+              if (sheet && (sheet.batch === pid || (sheet.batchIds || []).includes(pid) || Object.values(sheet.committed || {}).includes(pid))) sheet = null;
             }
-            S.closeDrawer();
-            const gone = new Set(ids);
-            if (sheet && (gone.has(sheet.batch) || (sheet.batchIds || []).some(x => gone.has(x)))) sheet = null;   // 正在回看的就是这张卷：别让它还顶着「已在台账 ✓」的旧身份
-            _ledgerCache = null;
+            S.closeDrawer(owner);
             S.toast('已撤销 ' + label + '：卷上 ' + items.length + ' 题恢复为未组卷，可重新组卷', 'ok', 9000);
-            S.render();
-            S.regenBackground();
           } catch (e) {
-            S.toast('撤销失败：' + e.message, 'bad', 10000);
-            const b2 = U.$id('rgSubmit'); if (b2) { b2.disabled = false; b2.textContent = '↩ 确认撤销整卷'; }
+            const progress = next ? '已撤销 ' + ids.slice(0, next).join('、') + '；未撤销 ' + ids.slice(next).join('、') + '。' : '';
+            S.toast(progress + '撤销失败：' + e.message, 'bad', 10000);
+            if (S.drawerIsCurrent(owner)) {
+              if (progress) U.$id('rgProgress').textContent = progress;
+              btn.disabled = false; btn.textContent = next ? '↩ 继续撤销剩余批次' : '↩ 确认撤销整卷';
+            }
+          } finally {
+            /* 部分成功同样刷新历史和状态；即使用户关闭抽屉，也能从未撤的批次继续。 */
+            if (next > start) {
+              if (S.currentRoute() === 'paper') S.render();
+              S.regenBackground();
+            }
           }
         };
       },

@@ -156,8 +156,8 @@ function loadLedger() {
  * ⚠ 但**不是每次写都留**（这才是当初写 `false` 的合理内核，不能一并丢掉）：
  * 一轮 `入库 --scan` 会写 20+ 次（每 50 个文件一次检查点 + 收尾一次），
  * 若每次都备份，`backupJson` 的 keep=8 会被**同一轮运行**的 8 个快照灌满，
- * 反而把**入库前**那份恢复点挤掉。所以：默认 `backup: true`（收尾那次留一份），
- * 中间检查点显式传 `{ backup: false }`。语义 = **每轮入库恰好一个恢复点**，
+ * 反而把**入库前**那份恢复点挤掉。所以：已有台账只在本轮第一次写盘前备份，
+ * 首次建库没有旧版，仍在收尾时备份最近的检查点（若有）。一轮最多一个恢复点，
  * keep=8 ⇒ 最近 8 轮，与其它真源"每次真实提交一份"完全一致。
  * 体积：真库台账约 300 KB × 8 ≈ 2.4 MB，可接受。
  */
@@ -328,6 +328,8 @@ function cmdIngest(argv) {
   say('  待处理：' + files.length + ' 个文件' + (swept ? '（清理上次残留 .tmp ' + swept + ' 个）' : ''));
 
   const doc = loadLedger();
+  const hadLedger = fs.existsSync(LEDGER);
+  let checkpointed = false;
   const tally = { copy: 0, exists: 0, dry: 0, skip: 0, error: 0 };
   const errors = [];
   let copiedBytes = 0;
@@ -351,14 +353,15 @@ function cmdIngest(argv) {
       doc.objects[r.sha] = o;
       if (r.status === 'copy') copiedBytes += r.bytes;
     }
-    /* 每 50 个落一次台账：中断后重跑是幂等的，不用从头再来。
-       ⚠ 中间检查点**不留 `_备份-真源\` 副本**（`{ backup: false }`）：一轮入库会走到这里 20+ 次，
-       每次留一份就会把 keep=8 灌满同一轮运行的快照、把入库前那份恢复点挤掉。
-       恢复点由收尾那次（`saveLedger(doc)`，默认 true）产生 —— 每轮恰好一份。详见 saveLedger 的注释。 */
-    if (!DRY && processed % 50 === 0) { saveLedger(doc, { backup: false }); say('  … 已处理 ' + processed + '/' + files.length); }
+    // 首个检查点就是对原台账的第一次覆盖，不能等到收尾才备份。
+    if (!DRY && processed % 50 === 0) {
+      saveLedger(doc, { backup: hadLedger && !checkpointed });
+      checkpointed = true;
+      say('  … 已处理 ' + processed + '/' + files.length);
+    }
   }
 
-  if (!DRY && (tally.copy || tally.exists)) saveLedger(doc);
+  if (!DRY && (tally.copy || tally.exists)) saveLedger(doc, { backup: !hadLedger || !checkpointed });
 
   say('  新增 ' + tally.copy + ' ｜ 已存在（幂等跳过）' + tally.exists + ' ｜ 新增字节 ' + mb(copiedBytes));
   if (tally.skip) say('  跳过（不是文件）：' + tally.skip);

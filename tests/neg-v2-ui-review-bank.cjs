@@ -40,7 +40,7 @@ const ROOT = path.resolve(__dirname, '..');
    页面里只要有一个卡住的 Promise，整条门禁就无限期挂住（实测卡过 20~40 分钟，只能人工 kill）。
    门禁必须永远能自己跑完。覆盖：CTB_CDP_TIMEOUT（毫秒，默认 20000）。 */
 function cdpTimeout() { const v = Number(process.env.CTB_CDP_TIMEOUT); return Number.isFinite(v) && v > 0 ? v : 20000; }
-const PORT = Number(process.env.CTB_PROBE_PORT || 9335);
+let PORT;
 /* ★ 2026-10-23：不再依赖"本机 7187 有个服务端在跑"（那可能是用户冻结区的老服务端，
    提供的是老前端，连上去必然对不上）。现在测试自己起一个独立实例，跑完自己关掉。
    显式给 CTB_SRV 时才尊重外部服务端。 */
@@ -191,8 +191,9 @@ async function reachable(u) { try { const r = await fetch(u, { signal: AbortSign
     process.exit(fails ? 1 : 0);
   }
 
+  PORT = Number(process.env.CTB_PROBE_PORT) || await E.freePort();
   const profile = path.join(os.tmpdir(), 'ctb-neg-rb-' + process.pid);
-  const proc = spawn(EDGE, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+  const proc = spawn(EDGE, ['--headless=new', '--edge-skip-compat-layer-relaunch', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--remote-debugging-port=' + PORT, '--user-data-dir=' + profile, '--window-size=1536,808', 'about:blank'], { stdio: 'ignore' });
   let home = null;
   for (let i = 0; i < 60 && !home; i++) {

@@ -473,7 +473,7 @@ async function negProof(libCspFor, libDeclText, wantApp) {
     }
     const edgeLog = fs.openSync(path.join(OUT, 'edge.stderr.log'), 'a');
     edge = spawn(cands[0], [
-      '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+      '--headless=new', '--edge-skip-compat-layer-relaunch', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
       '--disable-extensions', '--disable-sync', '--disable-background-networking',
       '--user-data-dir=' + PROFILE, '--remote-debugging-port=' + DBG_PORT,
       '--remote-allow-origins=*', 'about:blank',

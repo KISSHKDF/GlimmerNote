@@ -133,6 +133,21 @@
          · 但**必须说清**账面到期里有多少现在练不了，并给出与复习流一致的"可练到期"数。
        `M.dueBuckets` 是唯一口径真源（AGENTS.md 红线 8：一份事实只住一个家）。 */
     const dueB = M.dueBuckets(cards);
+    const eligible = M.reviewPool(cards).cards;
+    const recentCount = M.recentMisses(eligible).length;
+    const today = U.today(), counts = Array(7).fill(0);
+    for (const x of eligible) {
+      const delta = U.diffDays(today, x.card.nextDue || '');
+      if (delta >= 1 && delta <= 7) counts[delta - 1]++;
+    }
+    const upcoming = counts.reduce((a, b) => a + b, 0);
+    const nextWeek = '<div class="card" id="stNextWeek" style="margin-bottom:16px">' +
+      '<div class="card-h"><b>未来 7 天 · 复习预告</b><span class="hint">按现有建议日，共 ' + upcoming + ' 题</span></div>' +
+      '<div class="row" style="flex-wrap:wrap">' + counts.map((n, i) => '<div style="flex:1;min-width:4em"><span class="small muted">' +
+        (i ? U.fmtMd(U.addDays(today, i + 1)) : '明天') + '</span><div class="num"><b>' + n + '</b> 题</div>' +
+        '<div class="pbar"><i style="background:var(--brand);width:' + Math.round(n * 100 / Math.max(1, ...counts)) + '%"></i></div></div>').join('') + '</div>' +
+      '<div class="row" style="margin-top:12px"><span class="small muted">仅计可练题，不含今天和逾期题。判分后会变化。</span>' +
+      '<span class="tb-sp"></span>' + (recentCount ? '<button class="btn sm" id="stRecent">加练近 7 天错题 · ' + recentCount + ' 题</button>' : '') + '</div></div>';
     riskList.sort((a, b) => b.dd.overdue - a.dd.overdue);
     /* ⚠ 2026-10-11：到期环在 due=0 时一律显示 **0%**，会被读成"都掌握了"，
        而真实原因往往是"从未产生过到期日"（本库实测：201 张在册题 nextDue 全为空）。
@@ -163,6 +178,7 @@
       '<button class="btn sm" id="stPdf" title="不依赖打印机：直接生成单文件 PDF 落到 组卷\\ 下">📄 存为 PDF</button>' +
       '<span class="small muted">报告记录当前情况，不含答案，不会修改题库。</span>' +
       '</div>' +
+      nextWeek +
       V.shadowPanel(M.state && M.state.fsrsShadow) +
       '<div class="grid g3" style="margin-bottom:16px">' +
       '<div class="card"><div class="card-h"><b>错因分布</b><span class="hint">知识 / 逻辑 / 习惯</span></div>' +
@@ -224,6 +240,8 @@
       '</div></div>' +
       '</div></div>';
 
+    const recent = U.$id('stRecent');
+    if (recent) recent.onclick = () => S.route('review', { queue: 'recent', subject: '全部' });
     el.querySelectorAll('[data-code]').forEach(b => b.onclick = () => S.route('bank', { code: b.dataset.code }));
     el.querySelectorAll('[data-kp]').forEach(b => b.onclick = () => S.route('bank', { kp: b.dataset.kp }));
     el.querySelectorAll('[data-risk]').forEach(a => a.onclick = () => S.route('review', { queue: 'due' }));

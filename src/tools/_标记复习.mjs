@@ -14,7 +14,8 @@
  *
  * 用法（node _标记复习.mjs <动作> [参数]）：
  *   组卷  --student 学生B --ids M0001,M0006 [--subject 数学] [--date 2026-10-06] [--title 卷名] [--note 备注]
- *        [--interleave] [--leech-at N]
+ *        [--interleave] [--leech-at N] [--session 稳定会话ID]
+ *        （屏幕复习按最终题序传 --session，不能与 --interleave 同用；重试复用同一批次。）
  *        （v2.7：**默认只记账、不重排**——印刷顺序的唯一权威是调用方给出的 ids 顺序，
  *          台账 items 必须与印出来的卷面逐题一致：孩子按卷面做、家长按答案册批、回录按台账显示，
  *          三处顺序一旦各说各话，批改结果就会贴到别的题上（2026-10-15 P20261015-01 实测事故）。
@@ -291,18 +292,41 @@ function itemsOf(j) {
 
 function validLedgerShape(ledger) {
   if (!ledger || typeof ledger !== 'object' || Array.isArray(ledger) || !Array.isArray(ledger.batches)) return false;
+  const papers = new Set(), sessions = new Set();
+  if (ledger.revokedSessions !== undefined) {
+    if (!Array.isArray(ledger.revokedSessions)) return false;
+    for (const id of ledger.revokedSessions) {
+      if (!validPaperSession(id) || sessions.has(id)) return false;
+      sessions.add(id);
+    }
+  }
   return ledger.batches.every((b) => {
     if (!b || typeof b !== 'object' || Array.isArray(b)) return false;
     /* 台账键直接参与防重复比较；只用 trim() 验非空却保留原值，会让
        " 学生名 " / " M0001 " 通过形状检查、随后又匹配不到规范卡键。拒绝非规范空白，
        不在读取时静默改写历史真源。 */
     if (typeof b.paperId !== 'string' || !b.paperId.trim() || b.paperId !== b.paperId.trim()) return false;
+    if (papers.has(b.paperId)) return false;
+    papers.add(b.paperId);
+    if (b.sessionId !== undefined) {
+      if (!validPaperSession(b.sessionId) || sessions.has(b.sessionId)) return false;
+      sessions.add(b.sessionId);
+    }
     if (typeof b.student !== 'string' || !b.student.trim() || b.student !== b.student.trim()) return false;
     if (typeof b.date !== 'string') return false;
     try { if (validDate(b.date, '组卷台账批次 date') !== b.date) return false; } catch { return false; }
     return Array.isArray(b.items) && b.items.length > 0 && b.items.every((id) =>
       typeof id === 'string' && !!id.trim() && id === id.trim());
   });
+}
+
+function validPaperSession(id) {
+  return typeof id === 'string' && id.length > 0 && id.length <= 4096 && id === id.trim() && !/[\u0000-\u001f]/.test(id);
+}
+/* 卷面位置有意义：学生、学科、题号和顺序必须一致。跨日重试组卷时日期是提交日，不能作为幂等键。 */
+function samePaper(batch, student, subject, ids) {
+  return batch.student === student && (batch.subject || '') === subject &&
+    batch.items.length === ids.length && batch.items.every((id, i) => id === ids[i]);
 }
 
 function loadLedger() {
@@ -607,19 +631,19 @@ function intervalOf(res, pass) {
  *  修前这里直接 `addDays(last.date, …)` ⇒ 撤批会把毒日期重新毒化进 nextDue。
  *  现在对**已存的**日期先做同一条校验：非法就跳过重算并清空 nextDue（响亮提示），
  *  不让"撤一次批"变成"重新生成一遍毒日期"。 */
-function recomputeNextDue(it) {
-  const revs = revsOf(it);
-  if (!revs.length) { it.nextDue = ''; return ''; }
+function recomputeNextDue(it, revs = revsOf(it)) {
+  if (!revs.length) { it.nextDue = ''; return { pass: 0, interval: null }; }
   const last = revs[revs.length - 1];
   const pass = passStreak(revs);
+  const interval = intervalOf(last.result, pass);
   try {
-    it.nextDue = addDays(last.date, intervalOf(last.result, pass));
+    it.nextDue = addDays(last.date, interval);
   } catch (e) {
     console.error('⚠ ' + it.id + ' 的复习记录里存着非法日期 ' + JSON.stringify(last.date) +
       '（历史遗留毒数据）：nextDue 已清空，请核对这条记录。原始报错：' + e.message);
     it.nextDue = '';
   }
-  return it.nextDue;
+  return { pass, interval: it.nextDue ? interval : null };
 }
 
 /* ★ 2026-11-04（外部复核实测 F08e）：reviews[] 上限。CHANGELOG 2026.11.04.01 声称
@@ -736,6 +760,11 @@ function actGrading(paperId, resultsStr, date, note, by, ledgerBeforeSync = null
     }
     parsed[key] = pair.slice(i + 1).trim();
   }
+  /* 允许分次批改，但不能把卷外的判分静默丢掉后返回成功。撤卡仍保留在原卷 items 中。 */
+  const gradedIds = Object.keys(parsed);
+  if (!gradedIds.length) throw new Error('批改结果为空：请至少提交一个编号及结果');
+  const outside = gradedIds.filter(id => !b.items.includes(id));
+  if (outside.length) throw new Error('批改编号 ' + outside.join(',') + ' 不在批次 ' + paperId + ' 中，未回录');
   const log = [];
   /* ★ 2026-12-22：本批次里「已被撤出题库」的卡——判分跳过它们（见 withdrawnEvidence 的长注释）。
      跳过必须**响亮可见**（逐条打印原因 + 次数），不许静默当成"这题不存在"：
@@ -766,14 +795,22 @@ function actGrading(paperId, resultsStr, date, note, by, ledgerBeforeSync = null
     const before = prev ? prev.result : null;
     /* revlog：判分前抓 before 快照（重复回录同一批次也照记——流水允许同卡同批多行，undo 配对靠 paperId） */
     const rlBefore = revlogBeforeOf(it);
+    /* 首次判分前保存入库时的建议日。它并非原卷日期；更正、补录不覆盖，旧数据没有起点就不猜。 */
+    if (!prevList.length && it.nextDue) {
+      try { it.reviewInitialDue = validDate(it.nextDue, '首次建议日'); }
+      catch { delete it.reviewInitialDue; }
+    }
     const merged = prevList.filter(r => r.paper !== paperId).concat([{ date: day, paper: paperId, result: res, note: note || '', by: byOf(by) }]);
     const capped = capReviews(merged);
-    if (capped.length < merged.length) console.log('   ' + id + REVIEWS_CAP_NOTE);
+    if (capped.length < merged.length) {
+      console.log('   ' + id + REVIEWS_CAP_NOTE);
+      delete it.reviewInitialDue;   // 已裁掉早期历史，撤完可见记录不再等于从未复习
+    }
     it.reviews = capped;
     if (res === '错' && before !== '错') it.errorCount = num(it.errorCount) + 1;
     if (res !== '错' && before === '错') it.errorCount = Math.max(1, num(it.errorCount) - 1);
-    const pass = passStreak(revsOf(it));
-    it.nextDue = addDays(day, intervalOf(res, pass));
+    /* capReviews 已按日期排序。补录旧卷可以改变连对，但不能把排程基准退回旧卷的日期和结果。 */
+    const { pass, interval } = recomputeNextDue(it, capped);
     /* revlog：本次判分的正向记录（intervalAfter/dueAfter 用落库后的新值） */
     revlogAppend({
       ts: new Date().toISOString(),
@@ -783,7 +820,7 @@ function actGrading(paperId, resultsStr, date, note, by, ledgerBeforeSync = null
       rating: res === '对' ? 1 : res === '半对' ? 2 : 3,
       result: res,
       intervalBefore: rlBefore.intervalBefore,
-      intervalAfter: intervalOf(res, pass),
+      intervalAfter: interval,
       dueBefore: rlBefore.dueBefore,
       dueAfter: it.nextDue,
       errorCountBefore: rlBefore.errorCountBefore,
@@ -1001,11 +1038,28 @@ switch (action) {
       throw new Error('组卷 --ids 里有重复编号：' + [...new Set(dupIds)].join(',') +
         '。同一张卡在一个批次里只许出现一次（重复印题会让孩子对着答案册抄，判分失真）。');
     }
+    const sessionId = typeof opt.session === 'string' ? opt.session.trim() : opt.session;
+    if (sessionId !== undefined && !validPaperSession(sessionId)) {
+      throw new Error('组卷 --session 须为 1 至 4096 字符的非空会话键，不能含控制字符');
+    }
+    if (sessionId && opt.interleave && !opt['no-interleave']) throw new Error('组卷 --session 请按最终题序传入，不支持 --interleave');
+    const date = opt.date ? validDate(opt.date, '组卷 --date') : today();
+    const ledger = loadLedger();
+    if (sessionId && (ledger.revokedSessions || []).includes(sessionId)) throw new Error('该复习会话的试卷已撤销，请重新开始复习');
+    /* 与建卷共用库锁，收据丢失后复用已提交批次；不重新跑新卷准入，也不改原始日期和水印。 */
+    const previous = sessionId && ledger.batches.find(b => b.sessionId === sessionId);
+    if (previous && (previous.status === '已作废' || previous.status === '已撤销')) throw new Error('该复习会话的试卷已作废或撤销');
     const { file, json } = findIndexFile(opt.student, { subject: opt.subject, ids });
     const known = {}, byId = {}, dirOf = {};
     for (const { item, subject } of itemsOf(json)) {
       known[item.id] = subject; byId[item.id] = item;
       dirOf[item.id] = cardDirOf(file, json, subject, item);
+    }
+    const subject = opt.subject || known[ids[0]];
+    if (previous) {
+      if (!samePaper(previous, opt.student, subject, ids)) throw new Error('组卷 session 身份冲突：学生、学科或题目顺序不一致');
+      console.log('已入账 ' + previous.paperId + '（幂等重试 · ' + previous.status + '）');
+      break;
     }
     /* 报错带上最终选中的索引文件：多索引库里一眼看出"它到底在哪个库里找编号" */
     ids.forEach(id => { if (!(id in known)) throw new Error(json.student + ' 库中不存在编号 ' + id + '（在索引 ' + file + ' 里找不到）'); });
@@ -1091,9 +1145,6 @@ switch (action) {
         process.exit(2);
       }
     }
-    const subject = opt.subject || known[ids[0]];
-    /* ★ 2026-11-04（F02）：组卷 --date 四入口之一。非法日期直接抛错 ⇒ 事务整体回滚。 */
-    const date = opt.date ? validDate(opt.date, '组卷 --date') : today();
     /* ── 作答契约门禁（2026-10-25 建）：答案不全 / 图上作答未登记 的题不得进组卷池 ──
        用户同一天三条报障：「M0066 答案好像不全」「M0011 在图上写出答案，所以组卷时这类题目
        不需要再留答题区」「M0084 给出的下横线长度根本不够写答案」。这三类缺陷的共同特征是
@@ -1199,7 +1250,6 @@ switch (action) {
       if (changed) console.log(`交错组卷：为避开「相邻同族考点」重排 ${changed} 题（--interleave 显式开启；不加则按调用方顺序记账）`);
       if (sameAdj) console.log(`交错组卷·显式短卷：仍有 ${sameAdj} 处相邻同族（剩余素材全同族，禁用静默退回——本卷按同族短卷处理）`);
     }
-    const ledger = loadLedger();
     /* ── 防重复组卷门禁（2026-10-24 用户报障）──
        用户原话：「我给学生A出了两次试卷，发现第一次试卷与第二次试卷题目是一样的。系统没有主动让我避开已经出过并做过的错题。」
        实测：P20261021-01 与 P20261024-01 两批 **交集 30/30**（同一套题按不同顺序印了两遍）。
@@ -1280,6 +1330,7 @@ switch (action) {
     const dup = ids.filter(id => pend[json.student] && pend[json.student].has(id));
     const batch = {
       paperId, date, student: json.student, subject,
+      sessionId,
       title: opt.title || (date + '-' + json.student + '-' + subject + '-错题重做卷'),
       /* ★ 2026-11-21（合并录入）：同一次界面组卷拆出的多个学科批次共用一个组号。
          台账页凭它把这几行合并成一个「录入对错」（卷面题号连排，与打印出的那张纸一致）。
@@ -1408,9 +1459,15 @@ switch (action) {
          ⇒ 「建议复习日」与真实复习历史脱节，首页「只看到期」筛选会偏。
          现在只对本卷确实删去流水的卡按剩余记录重算（唯一实现 recomputeNextDue）。 */
       recomputeNextDue(item);
+      if (!item.reviews.length && item.reviewInitialDue !== undefined) {
+        item.nextDue = validDate(item.reviewInitialDue, '撤批恢复首次建议日');
+        delete item.reviewInitialDue;
+      }
     }
     replayElo(json);
     ledger.batches = ledger.batches.filter(x => x.paperId !== opt.paper);
+    /* 撤批删行，保留会话键即可拦住仍在途的旧重试，不影响新场次重练。 */
+    if (b.sessionId) (ledger.revokedSessions ||= []).push(b.sessionId);
     writeJson(LEDGER, ledger);
     const rows = syncIndex(json, pendingMap(ledger));
     json.updatedAt = today();
@@ -1755,6 +1812,46 @@ switch (action) {
     if (!opt.file) throw new Error('同步需要 --file 指向首页导出的 ctb-sync-*.json');
     if (!fs.existsSync(opt.file)) throw new Error('文件不存在：' + opt.file);
     const pkg = readJson(opt.file);
+    const ledger = loadLedger();
+    const ledgerBeforeSync = JSON.parse(JSON.stringify(ledger));
+    const byId = new Map(ledger.batches.map(b => [b.paperId, b]));
+    const added = [], merged = [], changes = new Map();
+    /* 批次号只在一座库内唯一。逐卷核对不可变身份，整包通过后才写盘。 */
+    if (pkg.papers !== undefined && !Array.isArray(pkg.papers)) throw new Error('同步包 papers 必须是数组');
+    for (const nb of (pkg.papers || [])) {
+      if (!validLedgerShape({ batches: [nb] })) throw new Error('同步包批次身份无效：须含规范 paperId、student、date 与非空 items');
+      const { paperId, student, date } = nb;
+      if (changes.has(paperId)) throw new Error('同步包批次号重复：' + paperId);
+      const subject = nb.subject || '', items = nb.items.map(id => id.toUpperCase());
+      if (typeof subject !== 'string' || new Set(items).size !== items.length) throw new Error('同步包学科无效或题号重复：' + paperId);
+      const ex = byId.get(paperId);
+      if (ex && (ex.date !== date || !samePaper(ex, student, subject, items))) {
+        throw new Error('同步包批次身份冲突：' + paperId + ' 的学生、学科、日期或题目顺序与台账不一致');
+      }
+      if (nb.results != null && (typeof nb.results !== 'object' || Array.isArray(nb.results))) {
+        throw new Error('同步包批次 ' + paperId + ' 的 results 须为按题号记录的对象');
+      }
+      /* 只交给 actGrading 发生变化的题，避免把旧题的日期、笔记、判分人改成此次同步值。 */
+      const pairs = [], seen = new Set();
+      for (const [key, result] of Object.entries(nb.results || {})) {
+        const id = key.toUpperCase();
+        if (!items.includes(id)) throw new Error('同步包编号 ' + id + ' 不在批次 ' + paperId + ' 中');
+        if (seen.has(id)) throw new Error('同步包批次 ' + paperId + ' 有重复编号：' + id);
+        seen.add(id);
+        if (result == null || result === '') continue;
+        if (!OK_RES.includes(result)) throw new Error('同步包非法结果：' + id + '=' + result);
+        if (ex?.results?.[id] !== result) pairs.push(id + '=' + result);
+      }
+      const gradedAt = nb.gradedAt ? validDate(nb.gradedAt, '同步包 gradedAt') : null;
+      changes.set(paperId, { pairs: pairs.join(','), day: gradedAt || ex?.gradedAt || date });
+      if (ex) {
+        if (pairs.length) merged.push(paperId);
+      } else {
+        ledger.batches.push({ paperId, date, student, subject, items, title: nb.title || '', status: nb.status || '待批改',
+          results: {}, gradedAt, source: '首页(待同步)', note: nb.note || '' });
+        added.push(paperId);
+      }
+    }
     // v2.2：首页可以标记「撤归档」，动作随同步包回来落库（网页只标记、写盘走本工具）。
     for (const ua of (Array.isArray(pkg.unarchive) ? pkg.unarchive : [])) {
       if (!ua || !ua.student || !Array.isArray(ua.ids) || !ua.ids.length) continue;
@@ -1762,49 +1859,12 @@ switch (action) {
       console.log(`撤归档（${ua.student}）：${r.rows.join(' ; ') || '无变化'}`);
       r.skipped.forEach(x => console.log('   ↔ ' + x));
     }
-    const ledger = loadLedger();
-    const ledgerBeforeSync = JSON.parse(JSON.stringify(ledger));
-    const byId = {};
-    for (const b of ledger.batches) byId[b.paperId] = b;
-    const added = [], merged = [];
-    for (const nb of (pkg.papers || [])) {
-      /* ★ 2026-11-04（外部复核实测 F08b）：同步包缺 `date` 的批次绕过防重复门禁。
-         修前直接 `ledger.batches.push({date: nb.date, …})`：缺日期照入库，而防重复门禁
-         是 `if (!b.date || …) continue` ⇒ 该批次的题**永远不进**窗口比较 ⇒ 永远不被拦。
-         回录还用 `b.gradedAt || b.date` 可为 undefined ⇒ 毒日期路径。
-         现在响亮拒绝整个包（同步包是首页导出的整体，单条缺日期说明导出端有毛病，
-         静默补日期反而伪造不可追溯的数据）。回录日期也过同一条校验。 */
-      if (!nb || typeof nb !== 'object') throw new Error('同步包里有不是对象的 papers 条目：' + JSON.stringify(nb).slice(0, 80));
-      if (!nb.date || !DATE_RE.test(String(nb.date).trim()) || (() => { try { validDate(nb.date, '同步包 date'); return false; } catch { return true; } })()) {
-        throw new Error('同步包里的批次 ' + (nb.paperId || '（缺 paperId）') + ' 缺 date 或日期不合法：' +
-          JSON.stringify(nb.date === undefined ? null : nb.date) +
-          '。缺日期的批次会**永久绕过**防重复组卷门禁（门禁比不了窗口），已拒绝整个包 —— 请在首页修好日期再导出。');
-      }
-      const results = {};
-      if (nb.results) for (const [k, v] of Object.entries(nb.results)) if (v) results[k.toUpperCase()] = v;
-      const ex = byId[nb.paperId];
-      if (ex) {                                                          // 已存在：只增量并入新结果（首页批改标记回传）
-        ex.results = ex.results || {};
-        let ch = 0;
-        for (const [k, v] of Object.entries(results)) { if (ex.results[k] !== v) { ex.results[k] = v; ch++; } }
-        if (ch) merged.push(nb.paperId);
-        continue;
-      }
-      ledger.batches.push({
-        paperId: nb.paperId, date: validDate(nb.date, '同步包 date'), student: nb.student, subject: nb.subject || '',
-        title: nb.title || '', items: (nb.items || []).map(s => s.toUpperCase()), status: nb.status || '待批改',
-        results, gradedAt: nb.gradedAt ? validDate(nb.gradedAt, '同步包 gradedAt') : null, source: '首页(待同步)', note: nb.note || ''
-      });
-      byId[nb.paperId] = ledger.batches[ledger.batches.length - 1];
-      added.push(nb.paperId);
-    }
-    writeJson(LEDGER, ledger);
-    const todo = [...new Set([...added, ...merged])];
-    for (const pid of todo) {
-      const b = byId[pid];
-      const pairs = Object.entries(b.results || {}).map(([k, v]) => k + '=' + v).join(',');
+    if (added.length) writeJson(LEDGER, ledger);
+    /* 保持历史 Elo 事件顺序：先处理新卷，再处理既有卷的增量。 */
+    for (const pid of [...added, ...merged]) {
+      const { pairs, day } = changes.get(pid);
       if (!pairs) continue;
-      const r = actGrading(pid, pairs, validDate(b.gradedAt || b.date, '同步回录日期'), '同步包回录', undefined, ledgerBeforeSync);
+      const r = actGrading(pid, pairs, day, '同步包回录', undefined, ledgerBeforeSync);
       console.log('批次 ' + pid + ' 已回录（' + r.batch.status + '）');
       r.log.forEach(l => console.log('   ' + l.id + ' ' + l.res + ' → ' + l.status + ' · 建议复习 ' + l.nextDue));
     }

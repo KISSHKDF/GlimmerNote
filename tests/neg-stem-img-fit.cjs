@@ -152,7 +152,7 @@ const MEASURE = `(() => {
 async function measure(edge, variants) {
   const { killProcessTree } = await import(pathToFileURL(E.tool('_子进程超时.mjs')).href);
   const port = await E.freePort();
-  const proc = spawn(edge, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+  const proc = spawn(edge, ['--headless=new', '--edge-skip-compat-layer-relaunch', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--remote-debugging-port=' + port, '--user-data-dir=' + path.join(fixture, 'edge-profile'),
     '--window-size=1100,1600', 'about:blank'], { stdio: 'ignore', windowsHide: true, detached: process.platform !== 'win32' });
   /* 先订阅 close，避免关闭后才监听而错过事件；exit 不保证子进程句柄已释放。 */

@@ -2099,7 +2099,8 @@ namespace CTBShell2
                     HostBridge.Log("print FAILED: " + ex.Message);
                     resp = "{\"ok\":false,\"error\":\"" + EscJs(ex.Message) + "\"}";
                 }
-            }                else if (op == "pdf")
+            }
+            else if (op == "pdf")
             {
                 /* 2026-10-11 新增（用户报障「点打印没反应」的**根治性替代路**）：
                    用户目标是「打出来给孩子纸面重做」，而打印对话框能否成功还取决于打印机/驱动。
@@ -2116,10 +2117,19 @@ namespace CTBShell2
                 }
                 else
                 {
+                    /* 成品名只到分钟。提前报重名；并发时仍由同目录 File.Move 保证不覆盖。 */
+                    const string collision = "同名 PDF 已存在，原文件已保留。请等到下一分钟再试。";
+                    string dir = Path.GetDirectoryName(abs);
+                    string tmpPdf = Path.Combine(dir, "." + Guid.NewGuid().ToString("N") + ".tmp.pdf");
+                    Action cleanup = () =>
+                    {
+                        try { File.Delete(tmpPdf); }
+                        catch (Exception ex) { HostBridge.Log("pdf: 临时文件清理失败：" + ex.Message); }
+                    };
                     try
                     {
-                        string dir = Path.GetDirectoryName(abs);
-                        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                        if (File.Exists(abs)) throw new IOException(collision);
+                        Directory.CreateDirectory(dir);
                         var tcs = new System.Threading.Tasks.TaskCompletionSource<bool>();
                         /* 2026-11-21（用户要求「孩子试卷与家长答案册都要有页数编号」）：
                            原来传 null（默认设置）= 无页眉页脚 ⇒ 多页卷的 PDF 和纸面都没有页码，
@@ -2134,6 +2144,7 @@ namespace CTBShell2
                         string docTitle = ExtractStringTop(raw, "title");
                         BeginInvoke((Action)(async () =>
                         {
+                            if (tcs.Task.IsCanceled) return;   // 排队期间已超时，不再发起打印
                             /* 2026-11-21 实测（部署壳日志）：设置构造原本放在外面的分派线程
                                （Task.Run），env 的 RCW 跨线程 QI ICoreWebView2Environment6 抛
                                InvalidCastException（Unable to cast to …Environment6）⇒ 每次都
@@ -2161,21 +2172,33 @@ namespace CTBShell2
                             }
                             try
                             {
-                                bool okPdf = await wv.CoreWebView2.PrintToPdfAsync(abs, psPdf);
+                                bool okPdf = await wv.CoreWebView2.PrintToPdfAsync(tmpPdf, psPdf);
                                 HostBridge.Log("pdf: PrintToPdfAsync -> " + okPdf + " " + abs);
                                 tcs.TrySetResult(okPdf);
                             }
                             catch (Exception ex) { HostBridge.Log("pdf FAILED: " + ex.Message); tcs.TrySetException(ex); }
+                            /* 引擎不支持取消：超时后即使迟到写完，也只能清理临时文件。 */
+                            finally { if (tcs.Task.IsCanceled) cleanup(); }
                         }));
-                        if (!tcs.Task.Wait(60000)) resp = "{\"ok\":false,\"error\":\"生成 PDF 超时（60s）\"}";
-                        else if (!tcs.Task.Result) resp = "{\"ok\":false,\"error\":\"PrintToPdfAsync 返回 false\"}";
-                        else resp = "{\"ok\":true,\"path\":\"" + EscJs(rel) + "\",\"bytes\":\"" + (File.Exists(abs) ? new FileInfo(abs).Length : 0) + "\"}";
+                        if (!tcs.Task.Wait(60000))
+                        {
+                            tcs.TrySetCanceled();
+                            throw new TimeoutException("生成 PDF 超时（60s）");
+                        }
+                        if (!tcs.Task.Result) throw new IOException("PrintToPdfAsync 返回 false");
+                        var pdf = new FileInfo(tmpPdf);
+                        if (!pdf.Exists || pdf.Length == 0) throw new IOException("未生成有效的 PDF 文件，请重试");
+                        long bytes = pdf.Length;
+                        File.Move(tmpPdf, abs);
+                        resp = "{\"ok\":true,\"path\":\"" + EscJs(rel) + "\",\"bytes\":\"" + bytes + "\"}";
                     }
                     catch (Exception ex)
                     {
                         HostBridge.Log("pdf FAILED: " + ex.Message);
-                        resp = "{\"ok\":false,\"error\":\"" + EscJs(ex.Message) + "\"}";
+                        string error = ex is IOException && File.Exists(abs) ? collision : ex.GetBaseException().Message;
+                        resp = "{\"ok\":false,\"error\":\"" + EscJs(error) + "\"}";
                     }
+                    finally { cleanup(); }
                 }
             }
             else if (op == "printDirect")

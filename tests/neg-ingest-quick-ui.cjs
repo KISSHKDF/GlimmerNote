@@ -244,7 +244,7 @@ async function browserGeometry() {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-quick-ui-'));
   const profile = path.join(out, 'profile'), activeFile = path.join(profile, 'DevToolsActivePort');
   const cssFile = path.join(ROOT, 'src/app/css/app.css'), originalCss = fs.readFileSync(cssFile, 'utf8');
-  const browser = spawn(edge, ['--headless=new', '--disable-gpu', '--disable-background-networking', '--no-first-run',
+  const browser = spawn(edge, ['--headless=new', '--edge-skip-compat-layer-relaunch', '--disable-gpu', '--disable-background-networking', '--no-first-run',
     '--no-default-browser-check', '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { stdio: 'ignore', windowsHide: true });
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   let c;

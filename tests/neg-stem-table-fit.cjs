@@ -171,7 +171,7 @@ function edgeMeasure(cssText, tagLabel) {
     {
       const prof = path.join(dir, 'edge-profile');
       const r = spawnSync(edge, [
-        '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+        '--headless=new', '--edge-skip-compat-layer-relaunch', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
         '--user-data-dir=' + prof, '--virtual-time-budget=8000', '--dump-dom', pathToFileURL(path.join(dir, 'page.html')).href,
       ], { encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
       html = String(r.stdout || '');

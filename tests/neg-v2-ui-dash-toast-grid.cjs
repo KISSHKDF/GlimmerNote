@@ -39,7 +39,7 @@ const path = require('path');
 const os = require('os');
 
 const E = require('./_测试环境.cjs');   // 测试自带服务端
-const PORT = Number(process.env.CTB_PROBE_PORT || 9333);
+let PORT;
 /* ★ 2026-10-23：不再依赖"本机 7187 有个服务端在跑"（那可能是用户冻结区的老服务端，
    提供的是老前端，连上去必然对不上）。现在测试自己起一个独立实例，跑完自己关掉。
    显式给 CTB_SRV 时才尊重外部服务端。 */
@@ -128,30 +128,11 @@ class Cdp {
     process.exit(0);
   }
 
-  /* ★ 2026-11-14：9333 探针端口的**残留 Edge 清理**（链上跑才暴露的坑）。
-     上轮 quick 被打断/崩溃时，headless Edge（--remote-debugging-port=9333）不会被
-     本进程 cleanup 收走 ⇒ 下一轮链上 spawn 新 Edge，9333 被旧进程占着，新实例 CDP
-     起不来 ⇒ 走「未就绪」分支（修前只打 [EXC] 无 RESULT 行 ⇒ 对账"未申报"判红）。
-     修法两层：① spawn 前按命令行认领并杀掉「msedge.exe 且 profile=ctb-neg-v2-ui-*」
-     的残留（只杀测试自己的，不动用户浏览器）；② 未就绪路径也打 RESULT=FAIL 断言=N。 */
-  try {
-    /* wmic 在 Win11 新版已移除（实测 ENOENT）⇒ Get-CimInstance 经 powershell 查询。
-     ⚠ 引号层级（三次实测）：execSync(字符串) 走 cmd.exe——嵌双引号断（'Name=' is not…），
-       带管道的裸命令也断（'Where-Object' is not…，cmd 把 | 先吃掉）。
-       可行形态：**execFileSync + 参数数组**（不经 cmd，PowerShell 拿到原样参数）。 */
-    const out = require('child_process').execFileSync('powershell',
-      ['-NoProfile', '-Command',
-        '(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq \'msedge.exe\' }).ForEach({ Write-Output ([string]$_.ProcessId + [char]124 + $_.CommandLine) })'],
-      { encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'ignore'] });
-    for (const line of out.split(/\r?\n/)) {
-      if (!line.includes('ctb-neg-v2-ui-') || !line.includes('--remote-debugging-port=' + PORT)) continue;
-      const pid = Number(String(line).trim().split('|')[0]);
-      if (pid && pid !== process.pid) { try { process.kill(pid); console.log('[清理] 杀掉残留 Edge pid=' + pid); } catch { } }
-    }
-  } catch (e) { /* 查询不可用或无残留 ⇒ 继续；未就绪路径有显式红兜底 */ }
+  // 独立空闲端口，不接管旧实例，也不因其它测试使用同端口而误杀。
+  PORT = Number(process.env.CTB_PROBE_PORT) || await E.freePort();
 
   const profile = path.join(os.tmpdir(), 'ctb-neg-v2-ui-' + process.pid);
-  const proc = spawn(EDGE, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+  const proc = spawn(EDGE, ['--headless=new', '--edge-skip-compat-layer-relaunch', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--remote-debugging-port=' + PORT, '--user-data-dir=' + profile, '--window-size=1920,1010', 'about:blank'],
     { stdio: 'ignore' });
 

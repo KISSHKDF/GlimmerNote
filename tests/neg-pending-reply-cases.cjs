@@ -55,6 +55,7 @@ const SCRIPT_URL = 'file:///' + SCRIPT.replace(/\\/g, '/');
 const probe = path.join(require('os').tmpdir(), 'ctb-classify-probe-' + process.pid + '.mjs');
 fs.writeFileSync(probe, `
 import { classify, CASES } from ${JSON.stringify(SCRIPT_URL)};
+import { required } from ${JSON.stringify(require('url').pathToFileURL(path.join(REPO, 'src', 'tools', '_应做动作.mjs')).href)};
 const cases = ${JSON.stringify([
   // ── 正例：每类至少一条 ──
   { expect: 'A', id: 'A1', kind: '未批空白', answer: '这道题的题号上打了一个斜杠，代表着这道题不用做' },
@@ -77,7 +78,7 @@ const cases = ${JSON.stringify([
 const out = [];
 for (const c of cases) {
   const r = classify({ id: c.id, kind: c.kind, answer: c.answer });
-  out.push({ id: c.id, expect: c.expect, got: r.case ? r.case.id : null, name: r.case ? r.case.name : null, matchedBy: r.matchedBy, verdict: r.case ? r.case.verdict : null, disposition: r.case ? r.case.disposition : null, auto: r.case ? r.case.auto : null, needHuman: r.case ? r.case.needHuman : null });
+  out.push({ id: c.id, absent: required(r.case?.verdict, false), present: required(r.case?.verdict, true), expect: c.expect, got: r.case ? r.case.id : null, name: r.case ? r.case.name : null, matchedBy: r.matchedBy, verdict: r.case ? r.case.verdict : null, disposition: r.case ? r.case.disposition : null, auto: r.case ? r.case.auto : null, needHuman: r.case ? r.case.needHuman : null });
 }
 console.log(JSON.stringify({ out, caseCount: CASES.length }));
 `, 'utf8');
@@ -124,7 +125,8 @@ console.log('\n── ④ 自动化边界：撤卡/建卡不自动 ──');
 /* B 类（判对）在册时必须撤卡 ⇒ 必须留给人 */
 const b = res.out.find(r => r.id === 'B1');
 ok('B 类（判对）标了必须留给人', !!(b && b.needHuman && /撤卡/.test(b.needHuman)), b && b.needHuman);
-ok('B 类不在册时处置是「无需处置」', !!(b && /无需处置/.test(b.disposition)), b && b.disposition);
+ok('B 类按在册与否分流，不在册时必须无需处置', !!b && b.verdict === '对' && b.disposition === '按在册与否分流' && b.absent === '无需处置', b);
+ok('B 类在册时必须要求撤卡，由人工处理', !!b && b.present === '撤卡' && /待人工/.test(b.needHuman), b);
 /* C 类（判错）不在册时需补建卡 ⇒ 建卡必须留给人 */
 const c = res.out.find(r => r.id === 'C1');
 ok('C 类（判错）标了建卡必须留给人', !!(c && c.needHuman && /建卡/.test(c.needHuman)), c && c.needHuman);

@@ -580,6 +580,12 @@ if (mode === 'fixture') {
            改回同步读必须挂住）—— 它需要本机 csc.exe，缺失时用例自己 SKIP。 */
     ['neg-libfind-convergence.cjs', '题库发现单一真源：8 工具已收敛 / 共享模块零副作用 / 行为正反对照（13 断言）'],
     ['neg-answer-source-convergence.cjs', '`answerSource` 契约单一真源：带限定值在册 / 老师定案不在册 / 阴性自证（13 断言）'],
+    ['neg-lookup-gate.cjs', '检索留痕 lookup：必填、答案来源与入库/绑定接入'],
+    ['neg-review-focus.cjs', '近七天练习、同考点、切档和断点重试'],
+    ['neg-ingest-resilience.cjs', '换图失选、刷新乱序与批量任务失败重试'],
+    ['neg-paper-resilience.cjs', '预览归属、同组跨学生与部分撤卷续做'],
+    ['neg-grade-resilience.cjs', '同步卷身份、越界判分、倒序批改和会话幂等'],
+    ['neg-backup-resilience.cjs', '恢复失败回退、同名路径和备份轮转隔离'],
     ['neg-runtime-artifacts.cjs', '运行期产物白名单一份真源：verify-deploy 不再硬编码 + deploy/rollback 同函数（16 断言）'],
     ['neg-shell-subprocess-timeout.cjs', '壳子进程超时判据可达性真实证伪：永不退出的 node 必须被 124 结束（9 断言）'],
     ['neg-orig-fallback.cjs', '原图兜底寻址：路径失效后按内容从保全库找回（不判红）/内容对不上不许顶替（25 断言）'],
@@ -1159,6 +1165,7 @@ const unitTests = [
      透传卷名 + 页脚本地路径被清（隐私）/ H.pdf 透传 title / 试卷·答案册·家长报告三个消费点
      各带名头 / 阴性自证（壳退回 null、掏开关、掉 title 都必须红）。 */
   ['neg-pdf-page-number.cjs'],
+  ['neg-pdf-overwrite.cjs'],
   /* ★ 2026-11-21（合并录入）：同一次打印拆成的多批（跨学科组卷）在台账合成一个「录入对错」，
      题号按打印的整张纸连排、提交按批次拆开落库——后台批次模型零改动。守四段：
      组号只拆 ≥2 批时签发 / 分组判据三条 / lead 行合并键 + covered 行摘键 / 抽屉题号连排
@@ -1227,6 +1234,12 @@ const unitTests = [
      本用例守三条边界（只跑一路不写 / 两路指纹不等不写 / **已有非空值一律不覆盖**），
      在自建合成库上真跑工具，并已做变异自证（掏掉"不覆盖"规则 → 用例当场红）。 */
   ['neg-answer-source-autofill.cjs'],
+  ['neg-lookup-gate.cjs'],
+  ['neg-review-focus.cjs'],
+  ['neg-ingest-resilience.cjs'],
+  ['neg-paper-resilience.cjs'],
+  ['neg-grade-resilience.cjs'],
+  ['neg-backup-resilience.cjs'],
   /* ★ 2026-10-30 外部安全审计（Codex 那轮 11 项）的整改护栏。每条都自带"掏掉修复必红"的阴性自证，
      所以它们是**真的会红**的门禁，不是"装个样子能绿"。 */
   /* S03+S07：桌面壳导航白名单 / 消息桥来源 / 重解析点。

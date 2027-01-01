@@ -7,7 +7,7 @@ const E = require('./_测试环境.cjs');
 const fs = require('fs');
 const path = require('path');
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
-const PORT = 9333;
+let PORT;
 /* ★ 2026-10-23：自带服务端（原来要求本机 7187 有服务端在跑，可能是用户冻结区的老服务端） */
 let __srv = null;
 let URL = process.env.CTB_SRV ? process.env.CTB_SRV + '/index.html' : '';
@@ -57,6 +57,7 @@ let cdp = null, child = null, profile = null;
 
 /** 主流程：只做断言与取值。收尾（关 CDP / 杀 Edge / 删 profile / 停服务端）全在下面的 finally。 */
 async function main() {
+  PORT = await E.freePort();
   if (!URL) {
     __srv = await E.startServer();
     URL = __srv.base + '/index.html?ctbPort=' + __srv.port;
@@ -65,11 +66,11 @@ async function main() {
   /* ★ 2026-11-02：profile 不再落仓库 `_probe\`（那是"过程件落库"，实测积到 16 394 文件 / 1.29 GB），
      改落 %TEMP% 并经 E.allocTempDir 登记 —— 前缀带 pid ⇒ 被 SIGKILL 后下一轮启动清扫也认得出。 */
   profile = E.allocTempDir('v2fix-profile-');
-  child = spawn(EDGE, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+  child = spawn(EDGE, ['--headless=new', '--edge-skip-compat-layer-relaunch', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--remote-debugging-port=' + PORT, '--user-data-dir=' + profile, URL], { stdio: 'ignore', detached: false });
   let home = null;
   for (let i = 0; i < 40 && !home; i++) {
-    try { const ts = await listTargets(); home = ts.find(t => /index\.html/.test(t.url) && t.type === 'page'); } catch (e) { }
+    try { const ts = await listTargets(); home = ts.find(t => String(t.url).split('#')[0] === URL && t.type === 'page'); } catch (e) { }
     if (!home) await sleep(500);
   }
   /* 早退也必须走 finally：原来这条路径直接 `process.exit(2)`，把 profile 和 Edge 留在盘上。

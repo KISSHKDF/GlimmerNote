@@ -18,7 +18,7 @@ class Cdp {
   if (!edge) throw new Error('找不到 Edge，无法执行布局验收');
   const srv = await E.startServer();
   const debugPort = await port(), profile = fs.mkdtempSync(path.join(os.tmpdir(), 'gn-layout-profile-'));
-  const child = spawn(edge, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=' + debugPort, '--user-data-dir=' + profile, 'about:blank'], { stdio: 'ignore', windowsHide: true });
+  const child = spawn(edge, ['--headless=new', '--edge-skip-compat-layer-relaunch', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=' + debugPort, '--user-data-dir=' + profile, 'about:blank'], { stdio: 'ignore', windowsHide: true });
   let c;
   try {
     let target;

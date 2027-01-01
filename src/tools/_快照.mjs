@@ -19,10 +19,11 @@
  *   铁律：**任何写操作型工具，未知参数必须 exit 2 打印用法**，绝不"猜一个分支跑"。
  */
 import { execFileSync } from 'child_process';
+import { randomUUID } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { readJsonStrict, writeBytesAtomic, acquireLibLock } from './_安全写.mjs';
+import { readJsonStrict, writeBytesAtomic, acquireLibLock, backupJsonBase } from './_安全写.mjs';
 import { libraryRoot } from './_库根.mjs';
 
 /* ★ 2026-10-23 程序与数据分家：ROOT 是**库根**（数据 + 库所在的 git 仓库），不是工具目录。
@@ -129,17 +130,21 @@ function* batches(arr, n = 100) { for (let i = 0; i < arr.length; i += n) yield 
      1. **恢复前把当前内容存进 `_备份-真源\`**（万一恢复错，还能退回来）
      2. **恢复后必须过形状守卫**（`readJsonStrict`），形状不对 ⇒ 判定失败并自动退回原文件
      3. **--dry 先看再恢复**（默认建议先跑一次 --restore-list 看清楚版本） */
+const preRestorePrefix = name => name.replace(/(\.\w+)$/, '-pre-restore-$1') + '.';
+
 function normalizeTarget(input) {
   if (!input) return '';
-  let p = input.trim().split('\\').join('/');
-  if (fs.existsSync(path.join(ROOT, p))) return p;
-  // 允许只给文件名：到 DATA_PATHS 里找唯一匹配
-  const base = p.split('/').pop();
-  const all = git('ls-files', '--', ...DATA_PATHS).split(/\r?\n/).filter(Boolean);
-  const hit = all.filter(f => f.split('/').pop() === base);
+  const p = input.trim().split('\\').join('/');
+  // 指定了目录就按原路径恢复；即使目标已丢失，也不能跳去另一位学生的同名索引。
+  if (p.includes('/') || fs.existsSync(path.join(ROOT, p))) return p;
+  // 仅裸文件名允许唯一匹配。无 Git 时仍可从目标旁的写前副本恢复。
+  let all;
+  try { all = git('ls-files', '-z', '--', ...DATA_PATHS).split('\0').filter(Boolean); }
+  catch { return p; }
+  const hit = all.filter(f => f.split('/').pop() === p);
   if (hit.length === 1) return hit[0];
   if (hit.length > 1) {
-    console.error(`✖ "${base}" 匹配到 ${hit.length} 个文件，请给完整相对路径：`);
+    console.error(`✖ "${p}" 匹配到 ${hit.length} 个文件，请给完整相对路径：`);
     hit.slice(0, 10).forEach(f => console.error('    ' + f));
     process.exit(2);
   }
@@ -228,7 +233,14 @@ if (args.includes('--restore')) {
     const bdir = path.join(path.dirname(abs), '_备份-真源');
     if (fs.existsSync(bdir)) {
       const key = path.basename(abs);
-      const cands = fs.readdirSync(bdir).filter(f => f.startsWith(key.replace(/\.json$/, '')) || f.includes(key))
+      const base = key.replace(/\.json$/i, '');
+      const cands = fs.readdirSync(bdir).filter(f => {
+        const owner = backupJsonBase(f);
+        if (owner !== null) return owner === base;
+        if (f.includes('-pre-restore-')) return f.startsWith(preRestorePrefix(key)) && f.endsWith('.bak');
+        // 兼容手工命名的旧副本与恢复前留档；不接受裸前缀或任意位置的子串相同。
+        return f === key || f.startsWith(key + '.bak') || (f.startsWith(base + '-') && /\.(?:json|bak)$/.test(f));
+      })
         .map(f => ({ f, t: fs.statSync(path.join(bdir, f)).mtimeMs }))
         .sort((a, b) => b.t - a.t);
       if (cands.length) { fromGit = false; src = path.join(bdir, cands[0].f); srcDesc = '`_备份-真源\\' + cands[0].f; }
@@ -263,15 +275,27 @@ if (args.includes('--restore')) {
    因为"当前这份"可能正是被写坏的那份（那正是我们要恢复掉的东西）。
    故取 git 里最近一个**可解析**的版本作基准；找不到就退化为"只验合法 JSON"。 */
   let preCopy = null, baseObj = null;
-  if (fs.existsSync(abs)) {
+  // 只有确实不存在时才能跳过留档。目录受阻、文件占用、I/O 失败都必须在覆盖前中止。
+  try { preCopy = fs.readFileSync(abs); }
+  catch (e) {
+    if (e.code !== 'ENOENT') { console.error('  ✖ 现内容留档失败，未恢复：' + e.message); process.exit(1); }
+  }
+  if (preCopy !== null) {
+    const bdir = path.join(path.dirname(abs), '_备份-真源');
+    const stamp = new Date().toISOString().replace(/\D/g, '') + '-' + randomUUID();
+    const name = preRestorePrefix(path.basename(abs)) + stamp + '.bak';
+    const tmp = '.pre-restore-' + stamp + '.tmp';
     try {
-      const bdir = path.join(path.dirname(abs), '_备份-真源');
       fs.mkdirSync(bdir, { recursive: true });
-      const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-      preCopy = fs.readFileSync(abs);
-      fs.writeFileSync(path.join(bdir, path.basename(abs).replace(/(\.\w+)$/, `-pre-restore-$1`) + '.' + stamp + '.bak'), preCopy);
+      // 同秒重试也要各留一份；临时件写完整后才允许被当作候选副本。
+      fs.writeFileSync(path.join(bdir, tmp), preCopy, { flag: 'wx', flush: true });
+      fs.renameSync(path.join(bdir, tmp), path.join(bdir, name));
       console.log('  已把当前内容存进 _备份-真源\\（pre-restore）');
-    } catch (e) { console.error('  ⚠ 现内容留档失败：' + e.message); }
+    } catch (e) {
+      if (e.code !== 'EEXIST') { try { fs.unlinkSync(path.join(bdir, tmp)); } catch { } }
+      console.error('  ✖ 现内容留档失败，未恢复：' + e.message);
+      process.exit(1);
+    }
   }
   // 同构基准：在 git 历史里往回找第一个能解析的 JSON 版本（跳过被写坏的那些）
   /* ★ 2026-11-04（H3）：**两个基准都要留着**。
@@ -360,15 +384,25 @@ if (args.includes('--restore')) {
     }
   }
   /* 安全网 2：原子写并逐字节核对。撤卡留档含图片，不能经 UTF-8 解码再编码。 */
+  function undoRestore() {
+    try {
+      if (preCopy !== null) {
+        writeBytesAtomic(abs, preCopy);
+        console.error('  ✔ 已自动退回恢复前版本（文件内容已还原）');
+      } else {
+        fs.unlinkSync(abs);
+        console.error('  ✔ 恢复前文件不存在，已删除刚写入的版本');
+      }
+    } catch (e) { console.error('  ✖ 退回也失败：' + e.message + '（请人工核对恢复目标与 _备份-真源\\）'); }
+  }
+  let written = false;
   try {
     writeBytesAtomic(abs, content);
+    written = true;
     if (!fs.readFileSync(abs).equals(content)) throw new Error('写回字节与恢复来源不一致');
   } catch (e) {
     console.error('  ✖ 恢复写入或字节校验失败：' + e.message);
-    if (preCopy) {
-      try { writeBytesAtomic(abs, preCopy); console.error('  ✔ 已自动退回恢复前版本（文件内容已还原）'); }
-      catch (e2) { console.error('  ✖ 退回也失败：' + e2.message + '（请手动从 _备份-真源\\ 恢复）'); }
-    }
+    if (written) undoRestore();  // 原子替换未成功时，旧文件本就没动。
     process.exit(1);
   }
   console.log('  ✔ 恢复字节校验通过（' + content.length + ' 字节与来源完全一致）');
@@ -379,13 +413,7 @@ if (args.includes('--restore')) {
     else if (textBase > 0 && nowW < textBase * 0.5) why = '内容大幅缩水（基准 ' + textBase + ' → 现 ' + nowW + ' 个非空白字符，低于一半）';
     if (why && !forceRestore) {
       console.error('  ✖ 恢复内容未通过校验：' + why + '。若这是**有意**恢复的旧小版本，加 --force-restore --confirm-force=' + path.basename(abs) + '。');
-      if (preCopy) {
-        try { writeBytesAtomic(abs, preCopy); console.error('  ✔ 已自动退回恢复前版本（文件内容已还原）'); }
-        catch (e2) { console.error('  ✖ 退回也失败：' + e2.message + '（请手动从 _备份-真源\\ 恢复）'); }
-      } else {
-        try { fs.unlinkSync(abs); } catch { }
-        console.error('  ✔ 恢复前文件不存在，已删除刚写入的版本');
-      }
+      undoRestore();
       process.exit(1);
     }
     if (why) console.log('  ⚠ --force-restore：' + why + '，按显式意图放行。');
@@ -401,16 +429,16 @@ if (args.includes('--restore')) {
       if (!baseObj) {
         console.log('  ✔ 校验通过（合法 JSON；无可解析的历史基准可比，仅验合法性）');
       } else {
-        const sameKind = Array.isArray(baseObj) === Array.isArray(now);
-        const bothObj = baseObj && now && typeof baseObj === 'object' && typeof now === 'object' && !Array.isArray(baseObj) && !Array.isArray(now);
+        const kind = v => v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v;
+        const sameKind = kind(baseObj) === kind(now);
         // ★ 键集合 + **每个键的类型**都要一致。
         //   只比键名不够：`{batches:[...]}` 与 `{batches:"..."}` 键名相同但类型不同，
         //   下游照样炸（这正是 BUG-01/02 那种"形状漂移"）。故取类型签名比对。
-        const sig = o => Object.keys(o).sort().map(k => k + ':' + (Array.isArray(o[k]) ? 'array' : typeof o[k])).join(',');
-        const sameKeys = bothObj ? (sig(baseObj) === sig(now)) : true;
+        const sig = o => Object.keys(o).sort().map(k => k + ':' + kind(o[k])).join(',');
+        const sameKeys = !sameKind || kind(now) !== 'object' || sig(baseObj) === sig(now);
         if (!sameKind || !sameKeys) {
           const desc = !sameKind
-            ? `顶层类型变了（基准 ${Array.isArray(baseObj) ? '数组' : typeof baseObj} → 现 ${Array.isArray(now) ? '数组' : typeof now}）`
+            ? `顶层类型变了（基准 ${kind(baseObj)} → 现 ${kind(now)}）`
             : `结构漂移（基准 ${sig(baseObj)} → 现 ${sig(now)}）`;
           throw new Error('形状漂移：' + desc);
         }
@@ -503,10 +531,7 @@ if (args.includes('--restore')) {
       }
     } catch (e) {
       console.error('  ✖ 恢复内容未通过校验：' + e.message);
-      if (preCopy) {
-        try { writeBytesAtomic(abs, preCopy); console.error('  ✔ 已自动退回恢复前版本（文件内容已还原）'); }
-        catch (e2) { console.error('  ✖ 退回也失败：' + e2.message + '（请手动从 _备份-真源\\ 恢复）'); }
-      } else console.error('  （无恢复前留档可退回，请人工核对）');
+      undoRestore();
       process.exit(1);
     }
   }

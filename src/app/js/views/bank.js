@@ -107,11 +107,11 @@
     }
     const overdue = f.sort === 'due' ? new Map(cs.map(x => [x, M.dueInfo(x.card).overdue || 0])) : null;
     const cmp = {
-      new: (a, b) => (b.card.sourceDate || '').localeCompare(a.card.sourceDate || ''),
-      old: (a, b) => (a.card.sourceDate || '').localeCompare(b.card.sourceDate || ''),
+      new: (a, b) => String(b.card.sourceDate || '').localeCompare(a.card.sourceDate || ''),
+      old: (a, b) => String(a.card.sourceDate || '').localeCompare(b.card.sourceDate || ''),
       err: (a, b) => (b.card.errorCount || 1) - (a.card.errorCount || 1),
       id: (a, b) => a.card.id.localeCompare(b.card.id),
-      due: (a, b) => overdue.get(b) - overdue.get(a) || (a.card.nextDue || '~').localeCompare(b.card.nextDue || '~'),
+      due: (a, b) => overdue.get(b) - overdue.get(a) || String(a.card.nextDue || '~').localeCompare(b.card.nextDue || '~'),
     }[f.sort];
     const list = cs.slice().sort(cmp);
     filterCache = { state: M.state, cards: M.cards, signature, list };
@@ -287,13 +287,13 @@
       S.toast('新选入 ' + (M.basketCount() - before) + ' 题，已选共 ' + M.basketCount() + ' 题', 'ok');
     };
   };
-  function startReview(list) {
+  function startReview(list, options) {
     if (M.session) {
       S.toast('上次复习还在，已打开原进度。请先继续、保存或结束本场，再开始新练习。', 'warn', 7000);
       S.closeDrawer(); S.route('review'); return;
     }
     if (!list.length) return S.toast('已选题里暂时没有可练的题，请先查看题目的复核状态。', 'warn');
-    M.startSession(list); S.closeDrawer(); S.route('review');
+    M.startSession(list, options); S.closeDrawer(); S.route('review');
   }
   V.onParam = function (p) {
     if (!p) return;
@@ -498,6 +498,7 @@
   function openCard(x) {
     if (!x) return;
     const c = x.card;
+    const related = M.relatedPractice(x).slice(0, 5);
     const pendingRel = M.pendingOpen().filter(p => p.cardId === c.id && p.student === x.kid);
     const figKey = x.kid + '|' + c.id, fig = (M.state.figState || {})[figKey], blindFresh = (M.state.blindFresh || {})[figKey];
     const owner = S.drawer({
@@ -543,7 +544,7 @@
           '<span class="tag ' + (r.result === '对' ? 'ok' : r.result === '半对' ? 'warn' : 'bad') + '">' + U.esc(r.result) + '</span>' +
           '<span class="small num">' + U.esc(r.paper || '') + '</span><span class="small muted">' + U.esc(r.note || '') + '</span></div>').join('') + '</div>'
           : '<div class="empty sm ready"><div class="e-ic">🔁</div><b>还没有复习记录</b>' +
-          '<div class="e-sub">这张卡还没进过复习流。做一场复习（答 → 判 → 落库）或打印重做卷，记录就会出现在这里。</div>' +
+          '<div class="e-sub">保存屏幕复习的判分，或先保存试卷再录入对错，才会出现复习记录。仅打印不会记账。</div>' +
           '<div class="e-act"><a class="btn sm" data-go="review">去做一场复习 →</a></div></div>') +
         '</div>' +
         (pendingRel.length ? '<div class="sect"><h4>关联待办（' + pendingRel.length + '）</h4>' + pendingRel.map(p =>
@@ -555,6 +556,7 @@
         (c.img || c.stem ? '<button class="btn sm" id="dvImg">🔍 大图看原卷</button>' : '') +
         '<button class="btn sm" id="dvPrint">🖨 打印版预览</button>' +
         (c.md ? '<button class="btn sm" id="dvMd">📄 错题记录.md</button>' : '') +
+        (related.length ? '<button class="btn sm" id="dvRelated" title="同一学生、同一学科，仅从已核验的题库中选取，不改复习计划">同考点加练 ' + related.length + ' 题</button>' : '') +
         '<button class="btn sm' + (M.basketHas(x) ? ' ok' : '') + '" id="dvBasket" aria-pressed="' + M.basketHas(x) + '">🧾 ' + (M.basketHas(x) ? '移出试卷' : '选入试卷') + '</button>' +
         (M.canGroup(c) ? '<button class="btn sm primary" id="dvReview">🔁 单题复习</button>' : '<span class="small muted" style="margin-left:auto">' + U.esc(M.admitWhy(c) || '盲解未过') + '，组卷/复习会被工具拦</span>'),
       onMount: d => {
@@ -571,6 +573,12 @@
         const bMd = d.querySelector('#dvMd'); if (bMd) bMd.onclick = () => showMd(c, owner);
         const bB = d.querySelector('#dvBasket'); if (bB) bB.onclick = () => { M.basketToggle(x); S.closeDrawer(); S.render(); };
         const bR = d.querySelector('#dvReview'); if (bR) bR.onclick = () => startReview([x]);
+        const more = d.querySelector('#dvRelated');
+        if (more) more.onclick = () => {
+          const current = M.cardsOf().find(y => V.starKey(y) === V.starKey(x));
+          if (!current) return S.toast('当前学生或题目已变更，请重新选择。', 'warn');
+          startReview(M.relatedPractice(current).slice(0, 5), { quick: true });
+        };
         d.querySelectorAll('[data-pend]').forEach(p => p.onclick = () => { S.closeDrawer(); S.route('pending', { anchor: 'pd-' + p.dataset.pend }); });
       },
     });

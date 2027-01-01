@@ -256,7 +256,7 @@ async function measureAll(variants, bodyHtml) {
   try {
     const CDP_PORT = await freePort();
     const profile = path.join(dir, 'edge-profile');
-    const proc = spawn(edge, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    const proc = spawn(edge, ['--headless=new', '--edge-skip-compat-layer-relaunch', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
       '--remote-debugging-port=' + CDP_PORT, '--user-data-dir=' + profile,
       '--window-size=' + PAGE_CONTENT_W + ',1600', 'about:blank'], { stdio: 'ignore' });
     let home = null;

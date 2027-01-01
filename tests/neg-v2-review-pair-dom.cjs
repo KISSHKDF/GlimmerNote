@@ -121,7 +121,7 @@ async function dumpDom(lib, edge) {
   if (!up) { stop(); return { ok: false, why: '服务端 30s 没起来：' + srvOut.slice(-300) }; }
   const domFile = path.join(lib, '_dom.html');
   const ud = path.join(lib, '_edge-profile');   // 每次用例自带 profile：不碰用户的 Edge 数据
-  const p = spawn(edge, ['--headless=new', '--disable-gpu', '--window-size=1700,1400', '--virtual-time-budget=9000',
+  const p = spawn(edge, ['--headless=new', '--edge-skip-compat-layer-relaunch', '--disable-gpu', '--window-size=1700,1400', '--virtual-time-budget=9000',
     '--user-data-dir=' + ud, '--dump-dom',
     'http://127.0.0.1:' + port + '/#pending'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let dom = '';

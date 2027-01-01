@@ -63,6 +63,12 @@ function describe(v) {
   return typeof v;
 }
 
+/** 轮转与恢复共用：从末尾拆时间戳（兼容秒级旧版和撞名序号），不能凭前缀认领别的真源。 */
+export function backupJsonBase(name) {
+  const m = /^(.+)-\d{8}-\d{6}(?:\d{3})?(?:-\d+)?\.json$/.exec(name);
+  return m ? m[1] : null;
+}
+
 /** 写前备份：把旧文件复制到 `_备份-真源\<名>-<时间戳>.json`，同名只留最近 keep 份 */
 export function backupJson(file, { keep = DEFAULT_KEEP, dir } = {}) {
   // 只有新文件和空文件可以跳过备份。读取或复制失败时不能继续替换旧文件。
@@ -92,7 +98,7 @@ export function backupJson(file, { keep = DEFAULT_KEEP, dir } = {}) {
   // 轮转：同名只留最近 keep 份（防备份目录自己涨成灾）
   try {
     // 同毫秒的 -1.json 会排在 .json 前面，当前这份必须单独保留。
-    const mine = fs.readdirSync(bakDir).filter(n => n !== path.basename(dst) && n.startsWith(base + '-') && n.endsWith('.json')).sort();
+    const mine = fs.readdirSync(bakDir).filter(n => n !== path.basename(dst) && backupJsonBase(n) === base).sort();
     for (const n of mine.slice(0, Math.max(0, mine.length + 1 - keep))) { try { fs.unlinkSync(path.join(bakDir, n)); } catch { } }
   } catch { }
   return dst;

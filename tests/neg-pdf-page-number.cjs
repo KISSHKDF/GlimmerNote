@@ -21,7 +21,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const E = require('./_测试环境.cjs');
+const REPO = path.resolve(__dirname, '..');
 
 let worst = 0, passed = 0;
 function A(name, ok, detail) {
@@ -29,17 +29,17 @@ function A(name, ok, detail) {
   else { worst++; console.log('[FAIL] ' + name + (detail ? '  → ' + detail : '')); }
 }
 
-const P_CS   = path.join(E.REPO, 'src', 'shell', 'CTBShellV2.cs');
-const P_HOST = path.join(E.REPO, 'src', 'app', 'js', 'host.js');
-const P_PAPER = path.join(E.REPO, 'src', 'app', 'js', 'views', 'paper.js');
-const P_STATS = path.join(E.REPO, 'src', 'app', 'js', 'views', 'stats.js');
+const P_CS   = path.join(REPO, 'src', 'shell', 'CTBShellV2.cs');
+const P_HOST = path.join(REPO, 'src', 'app', 'js', 'host.js');
+const P_PAPER = path.join(REPO, 'src', 'app', 'js', 'views', 'paper.js');
+const P_STATS = path.join(REPO, 'src', 'app', 'js', 'views', 'stats.js');
 
 /** 判据本体（纯函数）：四份真源码 → 是否合格。阴性自证直接喂变异源码复用同一份判据。 */
 function judge(cs, hostJs, paperJs, statsJs) {
   const r = [];
   const push = (name, ok) => r.push({ name, ok });
   /* ① 壳：页码主链路 */
-  push('壳 pdf op 不再传 null（PrintToPdfAsync(abs, psPdf)）', /PrintToPdfAsync\(abs,\s*psPdf\)/.test(cs));
+  push('壳 pdf op 不再传 null（PrintToPdfAsync(tmpPdf, psPdf)）', /PrintToPdfAsync\(tmpPdf,\s*psPdf\)/.test(cs));
   push('壳显式启用页眉页脚（ShouldPrintHeaderAndFooter = true）', /psPdf\.ShouldPrintHeaderAndFooter\s*=\s*true/.test(cs));
   push('页眉 = 前端透传卷名（HeaderTitle ← ExtractStringTop(raw, "title")）',
     /ExtractStringTop\(raw,\s*"title"\)/.test(cs) && /psPdf\.HeaderTitle\s*=/.test(cs));
@@ -68,7 +68,7 @@ function judge(cs, hostJs, paperJs, statsJs) {
   return r;
 }
 
-console.log('测试环境：' + E.describe());
+console.log('测试环境：仅检查壳和前端源码，不加载题库');
 const cs = fs.readFileSync(P_CS, 'utf8');
 const hostJs = fs.readFileSync(P_HOST, 'utf8');
 const paperJs = fs.readFileSync(P_PAPER, 'utf8');
@@ -79,9 +79,9 @@ for (const { name, ok } of judge(cs, hostJs, paperJs, statsJs)) A(name, ok);
 
 console.log('\n══ ④ 阴性自证：掏掉任何一环 ⇒ 判据必须红 ══');
 {
-  /* 变异 1：壳改回 PrintToPdfAsync(abs, null)（= 旧行为，无页码） */
-  const m1 = cs.replace(/bool okPdf = await wv\.CoreWebView2\.PrintToPdfAsync\(abs, psPdf\);/,
-    'bool okPdf = await wv.CoreWebView2.PrintToPdfAsync(abs, null);');
+  /* 变异 1：壳改回 PrintToPdfAsync(tmpPdf, null)（= 旧行为，无页码） */
+  const m1 = cs.replace(/bool okPdf = await wv\.CoreWebView2\.PrintToPdfAsync\(tmpPdf, psPdf\);/,
+    'bool okPdf = await wv.CoreWebView2.PrintToPdfAsync(tmpPdf, null);');
   A('变异点命中（壳改回 null）', m1 !== cs, '');
   const j1 = judge(m1, hostJs, paperJs, statsJs);
   A('★ 壳退回 null ⇒ 「不再传 null」判据红（这条判据确实有牙齿）', j1[0].ok === false, j1.filter(x => !x.ok).length + ' 条红');
@@ -90,7 +90,7 @@ console.log('\n══ ④ 阴性自证：掏掉任何一环 ⇒ 判据必须红 
   A('变异点命中（页眉页脚开关被掏）', m2 !== cs, '');
   const j2 = judge(m2, hostJs, paperJs, statsJs);
   A('★ 掏掉页眉页脚开关 ⇒ 「显式启用」判据红', j2[1].ok === false, '');
-  A('★ 掏掉开关不牵连 UI 线程判据（两判据独立）', j2[4].ok === true && j2[5].ok === true, '');
+  A('★ 掏掉开关不牵连 UI 线程判据（两判据独立）', j2[6].ok === true && j2[7].ok === true, '');
   /* 变异 3：壳不接收 title（页眉统一印应用名，卷与册无法区分） */
   const m3 = cs.replace(/string docTitle = ExtractStringTop\(raw, "title"\);/, '');
   A('变异点命中（壳不接收 title）', m3 !== cs, '');

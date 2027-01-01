@@ -71,6 +71,7 @@ function loadModel(state, todayOverride) {
   load('model.js');
   const M = CTB.model;
   M.__store = store;
+  M.__util = CTB.util;
   if (state) M.applyState(state);
   return M;
 }
@@ -180,10 +181,25 @@ console.log('\n== ⑥ 接线：review 的 exam 题源 + dash 的入口 ==');
   const DASH = read('views/dash.js');
   A('★ review 的 pools 里挂了 exam（且只有计划可用时）',
     /examUsable\)\s*pools\.exam\s*=/.test(REVIEW) && /M\.examPlan\(\)/.test(REVIEW), '');
-  A('★ 自动兜底不许把 exam 换成 all（冲刺空池是正常语义）',
-    /src !== 'exam'/.test(REVIEW), '');
-  A('★ exam 题源不叠加学科筛选（池子已按计划学科筛过）',
-    /if \(src === 'exam'\) return M\.examPool\(all\)/.test(REVIEW), '');
+  // 真正开场，验证空池不会被其它科目的「全部未复习」取代，非空时不叠加上次学科。
+  function examSetup(near) {
+    const state = makeState();
+    for (const sub of state.data[0].subjects) for (const c of sub.items) { c.nextDue = '2027-01-20'; c.reviewCount = 0; }
+    const model = loadModel(state, TODAY);
+    model.__store.set(model.EXAM_KEY, JSON.stringify({ subject: '数学', date: addDaysStr(TODAY, near ? 1 : 10) }));
+    model.__store.set('ctb2.rvSj', JSON.stringify('英语'));
+    const document = require('./neg-student-workflows.cjs').dom();
+    const shell = { routeParam: () => ({ queue: 'exam' }), render() {}, kidMode: () => false, maskStyle: () => 'full' };
+    const CTB = { model, util: model.__util, shell, host: { mode: 'shell' }, views: {} };
+    CTB.util.$id = id => document.getElementById(id);
+    vm.runInNewContext(REVIEW, { CTB, document });
+    CTB.views.review.render(document.view);
+    const start = document.getElementById('rvStart'); if (start) start.click();
+    return { session: model.session, selected: document.view.querySelector('#rvSrc button.on')?.dataset.v };
+  }
+  const empty = examSetup(false), final = examSetup(true);
+  A('★ 自动兜底不许把 exam 换成 all（冲刺空池是正常语义）', empty.selected === 'exam' && !empty.session, empty.selected);
+  A('★ exam 题源不叠加学科筛选（池子已按计划学科筛过）', final.session?.cram && final.session.queue.map(x => x.card.id).join() === 'M0001,M0002', final.selected);
   A('★ 考试计划写入 localStorage 的键来自 model（唯一真源，不是各写一份）',
     /U\.lsSet\(M\.EXAM_KEY/.test(REVIEW) && /M\.EXAM_KEY/.test(read('model.js')), '');
    A('★ 清空学科时删掉计划（不留无学科计划）', /U\.lsDel\(M\.EXAM_KEY\)/.test(REVIEW), '');
